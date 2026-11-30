@@ -1957,17 +1957,21 @@ describe("boardGuide: board_version 4, an http observation that reads a JSON bod
     await rm(dir, { recursive: true, force: true });
   });
 
-  const jsonDeclaration = (pointers: Record<string, string>) =>
+  // With a word to look for too, unless `words` is null: then the pointers
+  // are all it reads off the body.
+  const jsonDeclaration = (pointers: Record<string, string>, words: string[] | null = ["v1"]) =>
     declaration({
       board_version: 4,
-      observe: [{ key: "rel", kind: "http", url: API, words: ["v1"], ...pointers }],
+      observe: [
+        { key: "rel", kind: "http", url: API, ...(words === null ? {} : { words }), ...pointers },
+      ],
     });
 
   // The guide for one observation with these pointers, its script written to
   // W; then the node command of its block, run as the shell gives it its
   // arguments, on a status and a body left in W as curl would leave them.
-  const reader = async (pointers: Record<string, string>) => {
-    const d = jsonDeclaration(pointers);
+  const reader = async (pointers: Record<string, string>, words: string[] | null = ["v1"]) => {
+    const d = jsonDeclaration(pointers, words);
     const guide = boardGuide(guideInput({ anchor: dir, board: declared(d) }));
     const blocks = blocksIn(guide);
     const write = blocks.find((b) => b.includes("printf '%s\\n' '")) as string;
@@ -2027,6 +2031,24 @@ describe("boardGuide: board_version 4, an http observation that reads a JSON bod
     );
     // The name the script of basou 1.1.0, which reads no pointer, had.
     expect(file).not.toBe("http-read-ed36163ef2ae.cjs");
+  });
+
+  it("reads the body for its pointers when they are all it reads off it, with no word or pattern declared", async () => {
+    for (const pointers of [
+      { json_count_pointer: "/assets" },
+      { json_capture_pointer: "/tag" },
+      { json_count_pointer: "/assets", json_capture_pointer: "/tag" },
+    ]) {
+      const read = await reader(pointers, null);
+      const value = await read(JSON.stringify({ assets: [1, 2, 3], tag: "v1.2.3" }));
+      expect(value, JSON.stringify(pointers)).toEqual({
+        status: 200,
+        redirects: 0,
+        final_url: API,
+        ...("json_count_pointer" in pointers ? { json_count: 3 } : {}),
+        ...("json_capture_pointer" in pointers ? { json_capture: "v1.2.3" } : {}),
+      });
+    }
   });
 
   it("counts the entries of an array or the members of an object, 0 for an empty one, and gives null for nothing or another type", async () => {

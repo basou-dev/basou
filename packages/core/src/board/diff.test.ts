@@ -678,7 +678,8 @@ describe("diffDeclarations", () => {
     ]);
     // The groups in another order, as the measures in another order: nothing.
     expect(diffDeclarations(groups(a, b), groups(b, a))).toEqual([]);
-    // Added or taken away whole, and two that name the same keys compared whole.
+    // Added or taken away whole, and two that name the same keys (which only a
+    // record written by hand holds: a declaration refuses them) compared whole.
     expect(diffDeclarations(none, groups(a))).toEqual([{ at: "observe_groups", change: "added" }]);
     expect(diffDeclarations(groups(a), none)).toEqual([
       { at: "observe_groups", change: "removed" },

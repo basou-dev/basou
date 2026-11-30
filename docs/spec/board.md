@@ -49,8 +49,8 @@ Conventions on this page:
   `review_gaps.by_verdict`; [What may grow](#7-what-may-grow)), or a key of
   the record's input, which is not `board.yaml` and so has no
   `board_version` (a cell's `unconfirmed`). A basou before that release does
-  not know it: it refuses such a key in the input, and reads a record that
-  holds one. **Until basou x.y** names the
+  not know it: it refuses it in the record's input, where the input can hold
+  it, and reads a record that holds it. **Until basou x.y** names the
   first release that no longer gives a key of `review_gaps.by_verdict`,
   which may go away.
 
@@ -103,9 +103,9 @@ Both shapes carry a version, and every version ever written is read:
   none of these can say `board_version: 3`, and is then read by basou 1.1
   too; a board shared through git with hosts that run an earlier basou stays
   at 3 until every host runs 1.2.0 or later. Moving a board from 3 to 4
-  changes no value it measures, but moves the digest, which covers the
-  version ([5.13](#513-the-digest)): the first measurement after it shows
-  `board_version` among the values that moved.
+  changes no measure's value and no observation's, but moves the digest,
+  which covers the version ([5.13](#513-the-digest)): the first
+  measurement after it shows `board_version` among the values that moved.
 - `record_version` 2 holds the observations and the stages' `look` and
   `notes` of a board of version 2.
 - `record_version` 3 may hold a declaration of `board_version` 3, or of a
@@ -601,7 +601,7 @@ never part of a command.
 | `github_ci` | 2 | `repo`, `workflow`, `branch` | a string: how the latest run of the workflow on the branch ended (`success`, `failure`), or its status while it runs (`in_progress`); null with an error when there is no run |
 | `github_check` | 3 | `repo`, `check`, `branch` | a string: how the newest check run of that name on the head commit of the branch ended, or its status while it runs; null with an error when the head commit has none |
 | `page_version` | 2 | `url` | a string: the first `v<major>.<minor>.<patch>` the page shows (`"v1.2.3"`, with what follows a `-`) that is not right after a letter, a digit, `_` or `.`, once its generator meta tags are taken out; null with an error when there is none |
-| `http` | 3 | `url`, `words`, `count_pattern`, `capture_pattern` | an object ([below](#http)) |
+| `http` | 3 | `url`, `words`, `count_pattern`, `capture_pattern`, and from 4 `json_count_pointer`, `json_capture_pointer` | an object ([below](#http)) |
 | `manual` | 2 | `how` | what the operator answers, as any JSON value |
 
 - **What record refuses**, from basou 0.72.0: a string of a kind above that
@@ -651,7 +651,7 @@ no `observe_groups`), and an empty list is refused.
 
 | Key | Required | Since | Holds |
 |---|---|---|---|
-| `keys` | yes | 4 | a non-empty list of the keys of observations the board declares, each a dotted id and none twice in the group |
+| `keys` | yes | 4 | a non-empty list of the keys of observations the board declares, each a dotted id and none twice in the group; not the same keys, in whatever order, as another group's |
 | `notes` | yes | 4 | a non-empty list of non-empty strings: what to mind when making each observation the group names |
 
 ```yaml
@@ -663,7 +663,10 @@ observe_groups:
 
 The notes mean what an observation's own `notes` mean, for each observation
 the group names, beside its own `notes`, which still hold. A key may be in
-more than one group. The guide prints each group's notes once, before the
+more than one group, but no two groups name the same keys: a group has no
+name but its keys, so one that names the same keys as an earlier group, in
+whatever order, is refused (`observe_groups[1].keys: the same keys as
+observe_groups[0]`). The guide prints each group's notes once, before the
 observations, and points to them from each observation it names; the board
 page draws them once, under the table of observations, and marks each
 observation a group names. A group takes no key but these two; a later
@@ -743,8 +746,11 @@ The value recorded:
   array or object counts 0.
 - **A number beyond -9007199254740991 to 9007199254740991 is null**, not the
   number JavaScript rounds it to (`9007199254740993` reads as
-  `9007199254740992`; `1e400` as infinity), so no rounded number is
-  recorded. Take a large id as a string, with a `capture_pattern`.
+  `9007199254740992`; `1e400` as infinity), so no integer beyond that range
+  is recorded rounded. A number within it is recorded as `JSON.parse` reads
+  it, the nearest a double holds: a fraction may be rounded
+  (`9007199254740990.5` reads as `9007199254740990`, `1e-400` as `0`). Take
+  a large id as a string, with a `capture_pattern`.
 - **The body is read as JSON once**, as for the other reads (whole, as
   UTF-8, with a leading byte order mark taken off). A member given twice is
   its last, as `JSON.parse` reads it. A body that is not JSON gives a null

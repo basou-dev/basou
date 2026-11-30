@@ -16,7 +16,8 @@ All notable changes to **basou** are recorded here. The project follows
   - `observe_groups`: notes shared by several observations, each group naming
     them by `keys`. The guide prints each group's notes once and points to
     them from each observation it names; the board page draws them once
-    under the table of observations. An empty list is refused.
+    under the table of observations. An empty list is refused, and so is a
+    group that names the same keys as an earlier one, in whatever order.
   - an `http` observation's `json_count_pointer` and `json_capture_pointer`:
     JSON pointers (RFC 6901, written as a `json_length` measure's `pointer`)
     into a body that is JSON. The value then holds `json_count`, how many

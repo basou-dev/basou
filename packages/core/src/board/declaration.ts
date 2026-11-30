@@ -1341,9 +1341,20 @@ function crossCheck(raw: Record<string, unknown>, context: BoardDeclarationConte
         else errors.push(`observe[${i}].words[${j}]: duplicate word (first at words[${first}])`);
       });
     }
-    // Each key a group names is an observation's, once in the group.
+    // Each key a group names is an observation's, once in the group, and no
+    // two groups name the same keys, in whatever order: a group has no name
+    // but its keys, which would then not tell the two apart.
+    const groupsByKeys = new Map<string, number>();
     for (const [i, group] of entries(raw, "observe_groups") ?? []) {
       if (!Array.isArray(group.keys)) continue;
+      if (group.keys.every((key: unknown) => typeof key === "string")) {
+        const named = [...new Set(group.keys as string[])].sort().join("\0");
+        const first = groupsByKeys.get(named);
+        if (first === undefined) groupsByKeys.set(named, i);
+        else {
+          errors.push(`observe_groups[${i}].keys: the same keys as observe_groups[${first}]`);
+        }
+      }
       const seen = new Set<string>();
       group.keys.forEach((key: unknown, j) => {
         if (typeof key !== "string" || !DOTTED_ID_PATTERN.test(key)) return;

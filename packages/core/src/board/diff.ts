@@ -288,7 +288,8 @@ function byName(list: unknown, field: string): Map<string, unknown> | undefined 
 // The groups of observe_groups by the keys each names, in their order and
 // joined by ", ", which name a group as it has no name of its own; undefined
 // when an entry is not an object with a list of strings as its keys, or two
-// name the same keys: such a list is compared whole.
+// name the same keys (a declaration refuses that; a record written by hand
+// may hold it): such a list is compared whole.
 function byKeys(list: unknown): Map<string, unknown> | undefined {
   if (!Array.isArray(list)) return undefined;
   const out = new Map<string, unknown>();

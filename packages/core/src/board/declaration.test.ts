@@ -2679,6 +2679,27 @@ describe("parseBoardDeclaration: board_version 4, observe_groups", () => {
   });
 });
 
+describe("parseBoardDeclaration: board_version 4, two groups of the same keys", () => {
+  it("refuses a group that names the same keys as an earlier one, in whatever order, and takes groups that share some", () => {
+    const groups = (...keys: string[][]) =>
+      boardV4({ observe_groups: keys.map((k, i) => ({ keys: k, notes: [`note ${i}`] })) });
+    const pair = ["github_release", "release.assets"];
+    expect(errorsOf(parse(groups(pair, [...pair].reverse(), ["npm_cli"], pair)))).toEqual([
+      "observe_groups[1].keys: the same keys as observe_groups[0]",
+      "observe_groups[3].keys: the same keys as observe_groups[0]",
+    ]);
+    // A key listed twice in a group is told on its own, and the group is
+    // still the same keys as one that lists it once.
+    expect(errorsOf(parse(groups(["npm_cli"], ["npm_cli", "npm_cli"])))).toEqual([
+      "observe_groups[1].keys: the same keys as observe_groups[0]",
+      "observe_groups[1].keys[1]: 'npm_cli' is listed twice",
+    ]);
+    const shared = parse(groups(pair, ["github_release"], ["github_release", "npm_cli"]));
+    if (!shared.ok) throw new Error(shared.errors.join("\n"));
+    expect(shared.declaration.observe_groups).toHaveLength(3);
+  });
+});
+
 describe("parseBoardDeclaration: board_version 4, an http observation's JSON pointers", () => {
   const withPointers = (pointers: Record<string, unknown>) =>
     boardV4({ observe: observingV4({ "release.assets": pointers }) });
