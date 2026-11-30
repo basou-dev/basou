@@ -935,6 +935,17 @@ export type BoardPageStrings = {
     count: string;
     capture: string;
     captureNone: string;
+    /** What a JSON pointer read: the count, the value as JSON, or none. */
+    jsonCount: string;
+    jsonCountNone: string;
+    jsonCapture: string;
+    jsonCaptureNone: string;
+    /** Under an observation's name: the lanes whose sections draw it too, `{list}`. */
+    lanes: string;
+    /** Marks an observation a group of observe_groups names: `{n}` is the group's number. */
+    groupMark: string;
+    /** Over the notes of observe_groups, drawn once under the table. */
+    groups: string;
     /** In place of what an http value reads off its body, when the status is not 2xx. */
     bodyNotRead: string;
     /** Marks an observation whose value or error moved since the previous record. */
@@ -1020,6 +1031,10 @@ export type BoardPageStrings = {
   matrix: {
     lane: string;
     moved: string;
+    /** In a part cell's title: what of its condition could not be confirmed, `{text}`. */
+    unconfirmed: string;
+    /** The legend's entry for the mark on a part cell with what is left to confirm. */
+    unconfirmedKey: string;
     /** The legend's entry for the mark on a cell that moved since the previous record. */
     movedKey: string;
     /** A cell that moved, listed under the matrix: `{lane}`, `{stage}`, `{before}`, `{after}`. */
@@ -1032,6 +1047,8 @@ export type BoardPageStrings = {
     notStarted: string;
     attention: string;
     measures: string;
+    /** Over the observations drawn in the lane. */
+    observed: string;
     live: string;
     blocked: string;
     unverified: string;
@@ -1148,7 +1165,7 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     liveLanes: "Lanes in operation",
     liveLanesOf: "of {n} lanes",
     blocked: "Blocked cells",
-    unverified: "Unverified cells",
+    unverified: "Cells to confirm",
     openTracks: "Open tracks",
     sessions: "Sessions in the trail",
     sessionsNotVerified: "{n} not verified",
@@ -1169,6 +1186,13 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     count: "count {n}",
     capture: "capture {value}",
     captureNone: "no capture",
+    jsonCount: "json_count {n}",
+    jsonCountNone: "no json_count",
+    jsonCapture: "json_capture {value}",
+    jsonCaptureNone: "no json_capture",
+    lanes: "drawn in {list}",
+    groupMark: "notes [{n}]",
+    groups: "Notes for several observations",
     bodyNotRead: "body not read",
     changed: "changed",
     added: "new",
@@ -1246,6 +1270,8 @@ const BOARD_PAGE_EN: BoardPageStrings = {
   matrix: {
     lane: "Lane",
     moved: "was {state} in the previous record",
+    unconfirmed: "not confirmed: {text}",
+    unconfirmedKey: "partly, the rest to confirm",
     movedKey: "Moved since the previous record",
     movedCell: "{lane} {stage}: {before} \u2192 {after}",
     anomalies: "Out of order",
@@ -1256,9 +1282,10 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     notStarted: "No stage done or begun",
     attention: "Blocked, shelved or unverified",
     measures: "Measured",
+    observed: "Observed outside",
     live: "in operation",
     blocked: "blocked",
-    unverified: "has unverified cells",
+    unverified: "has cells to confirm",
   },
   composition: { none: "No ratios are declared." },
   turns: { none: "Nothing is waiting on the operator.", source: "source: {source}" },
@@ -1371,7 +1398,7 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     liveLanes: "稼働に届いたレーン",
     liveLanesOf: "{n} レーン中",
     blocked: "止まっているセル",
-    unverified: "未確認のセル",
+    unverified: "確かめを待つセル",
     openTracks: "未完トラック",
     sessions: "証跡の session",
     sessionsNotVerified: "verified でないもの {n}",
@@ -1392,6 +1419,13 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     count: "件数 {n}",
     capture: "capture {value}",
     captureNone: "capture なし",
+    jsonCount: "json_count {n}",
+    jsonCountNone: "json_count なし",
+    jsonCapture: "json_capture {value}",
+    jsonCaptureNone: "json_capture なし",
+    lanes: "描くレーン: {list}",
+    groupMark: "共通の注意 [{n}]",
+    groups: "いくつかの観測に共通の注意",
     bodyNotRead: "本文は読まない",
     changed: "変化",
     added: "新規",
@@ -1467,6 +1501,8 @@ const BOARD_PAGE_JA: BoardPageStrings = {
   matrix: {
     lane: "レーン",
     moved: "前回は {state}",
+    unconfirmed: "確かめていない: {text}",
+    unconfirmedKey: "部分到達（残りは確かめを待つ）",
     movedKey: "前回の記録から動いた",
     movedCell: "{lane} の {stage}: {before} \u2192 {after}",
     anomalies: "順序の破れ",
@@ -1477,9 +1513,10 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     notStarted: "到達・部分到達の段はない",
     attention: "止まり・棚上げ・未確認",
     measures: "測った値",
+    observed: "外の観測",
     live: "稼働",
     blocked: "止まっている",
-    unverified: "未確認あり",
+    unverified: "確かめを待つ",
   },
   composition: { none: "構成比の宣言はない。" },
   turns: { none: "operator の手番はない。", source: "出所: {source}" },
@@ -1618,7 +1655,7 @@ const BOARD_INIT_EN: BoardInitStrings = {
     measures:
       "What to measure in the repos (file_count, dir_count, line_count, match_count, regex_capture, json_length, file_name, file_paths, trail_count), and their sums and differences (total). Each is drawn in the board page's table of measures, and one with a lane, or a list of lanes, in each one's section of the page too.",
     observe:
-      "What to observe outside basou (npm_version, github_release, github_open_issues, github_open_prs, github_ci, github_check, page_version, http, manual), each with notes on what to mind when making it if need be. basou never makes these; the guide says how.",
+      "What to observe outside basou (npm_version, github_release, github_open_issues, github_open_prs, github_ci, github_check, page_version, http, manual), each with notes on what to mind when making it if need be, and a lane, or a list of lanes, whose sections of the page draw it too. An http observation may read a body that is JSON by a JSON pointer: json_count_pointer counts the entries there, json_capture_pointer takes the value there. Notes for several observations at once go under observe_groups, each { keys: [...], notes: [...] }. basou never makes these; the guide says how.",
     components:
       "Left empty: the first measure names every component it finds, and the axis review registers each with its lanes or '-' and a note. A directory no built-in marker finds (content, scripts) is registered with a marker: a glob, from it, of the files that mark it.",
     axis: "Raise version when a lane is added or removed or a stage's meaning changes.",
@@ -1655,7 +1692,7 @@ const BOARD_INIT_JA: BoardInitStrings = {
     measures:
       "repo の中で測るもの（file_count・dir_count・line_count・match_count・regex_capture・json_length・file_name・file_paths・trail_count）と、それらの和と差（total）。どれも盤のページの measure の一覧に描かれ、lane（1 つのレーンか、レーンの並び）を付けたものはそれぞれのレーンの節にも描かれる。",
     observe:
-      "basou の外で観測するもの（npm_version・github_release・github_open_issues・github_open_prs・github_ci・github_check・page_version・http・manual）。取るときの注意があれば notes に書く。basou は取りに行かない。取り方は guide が出す。",
+      "basou の外で観測するもの（npm_version・github_release・github_open_issues・github_open_prs・github_ci・github_check・page_version・http・manual）。取るときの注意があれば notes に書く。lane（1 つのレーンか、レーンの並び）を付けたものは、それぞれのレーンの節にも描かれる。http は JSON の本文を JSON pointer で読める（json_count_pointer は指す先の要素の数、json_capture_pointer は指す先の値）。いくつかの観測に共通の注意は、observe_groups に { keys: [...], notes: [...] } で書く。basou は取りに行かない。取り方は guide が出す。",
     components:
       "空のままでよい。最初の measure が見つけた構成要素を全部名指しし、軸の見直しで各要素をレーンに（数えないなら '-' と note で）登録する。組み込みの印で見つからないディレクトリ（データ・スクリプト）は marker（そのディレクトリから見た、印にするファイルの glob）を付けて登録する。",
     axis: "レーンの増減や段の意味を変えたら version を上げる。",

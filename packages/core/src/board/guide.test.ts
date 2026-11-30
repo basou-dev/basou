@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmod,
   mkdir,
@@ -425,7 +426,7 @@ describe("boardGuide: a board declared", () => {
     );
     expect(guide).toContain("This board declares nothing to observe outside basou.");
     expect(guide).toContain(
-      "declare it under `observe` (board_version 2 on, and 3 for `http`, `github_check`, an observation's `notes` and a key with `.`)",
+      "declare it under `observe` (board_version 2 on, 3 for `http`, `github_check`, an observation's `notes` and a key with `.`, and 4 for an observation's `lane`, `observe_groups` and an `http` observation's `json_count_pointer` and `json_capture_pointer`)",
     );
     expect(templateIn(guide).observed).toEqual({});
   });
@@ -688,7 +689,7 @@ describe("boardGuide: an observation not made, the milestones, isolation and wha
 
   it("gives what only the operator can see to unverified, and a screen checked every time to a manual observation", () => {
     expect(boardGuide(guideInput())).toContain(
-      "- `unverified` (?): when you cannot confirm it from where you judge: a run only another workspace can make, or a screen only the operator can see and did not check this time. Give a reason saying who or what could confirm it. Not when this board could check it and you did not: measure it, or say in a footnote why not. When the operator did check, judge by what they saw. A screen the operator would check at every record is better declared as a `manual` observation (through step 2b): their answer is then kept in the record",
+      "- `unverified` (?): when you confirmed it met for no surface, and a surface is left that you cannot confirm from where you judge (a run only another workspace can make, or a screen only the operator can see and did not check this time), a surface you checked and found not met included. Give a reason saying who or what could confirm it. Not when this board could check it and you did not: measure it, or say in a footnote why not. When the operator did check, judge by what they saw. A screen the operator would check at every record is better declared as a `manual` observation (through step 2b): their answer is then kept in the record",
     );
   });
 
@@ -992,14 +993,14 @@ describe("boardGuide: an http observation", () => {
     const get = blocks.find((b) => b.includes('"$W/http-shop.body"')) as string;
     expect(get).toMatch(/^cd .* && \{ rm -f "\$W\/http-shop\.body"; curl /);
     expect(get).toContain(
-      `curl -g -sS -L --max-redirs 10 --max-time 20 -o "$W/http-shop.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' '${SHOP}' > "$W/http-shop.meta"; echo "$?" > "$W/http-shop.exit"; node "$W/${file}" -- "$W/http-shop" '${SHOP}' '<loc>' 'Version ([0-9.]+)' 'in stock' '${IN_STOCK}' 'AT&T'; }; echo "exit=$?"`,
+      `curl -g -sS -L --max-redirs 10 --max-time 20 -o "$W/http-shop.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' '${SHOP}' > "$W/http-shop.meta"; echo "$?" > "$W/http-shop.exit"; node "$W/${file}" -- "$W/http-shop" '${SHOP}' '<loc>' 'Version ([0-9.]+)' '' '' 'in stock' '${IN_STOCK}' 'AT&T'; }; echo "exit=$?"`,
     );
     // No -f: a 4xx or 5xx is a status, not a failure.
     expect(get.slice(get.indexOf("curl "), get.indexOf(' > "$W/http-shop.meta"'))).not.toMatch(
       / -f|-fsS/,
     );
     const bare = blocks.find((b) => b.includes('"$W/http-bare.body"')) as string;
-    expect(bare).toContain(` -- "$W/http-bare" '${SHOP}' '' ''; }; echo "exit=$?"`);
+    expect(bare).toContain(` -- "$W/http-bare" '${SHOP}' '' '' '' ''; }; echo "exit=$?"`);
     expect(guide).toContain("#### `shop` (http)");
     expect(guide).toContain(
       `A GET of \`${SHOP}\`, reading off a 2xx body \`words\` \`in stock\`, \`${IN_STOCK}\`, \`AT&T\`, \`count\` of \`<loc>\`, \`capture\` of \`Version ([0-9.]+)\`:`,
@@ -1366,7 +1367,7 @@ describe("boardGuide: an http observation, run", () => {
     const work = boardGuideWorkDir(dir).replace(TMPDIR_WORD, dir);
     const out = execFileSync(
       "node",
-      [join(work, file), "--", join(work, "http-none"), SHOP, "", ""],
+      [join(work, file), "--", join(work, "http-none"), SHOP, "", "", "", ""],
       { encoding: "utf8" },
     );
     expect(JSON.parse(out)).toMatchObject({
@@ -1405,7 +1406,7 @@ describe("boardGuide: an http observation, run", () => {
       await writeFile(join(work, "http-x.meta"), `${meta}\n`);
       const out = execFileSync(
         "node",
-        [join(work, file), "--", join(work, "http-x"), SHOP, "", ""],
+        [join(work, file), "--", join(work, "http-x"), SHOP, "", "", "", ""],
         {
           encoding: "utf8",
         },
@@ -1943,5 +1944,333 @@ describe("boardGuide: every text a board or its records give, escaped as the tem
       "gh api 'repos/o/n/commits/heads/main/check-runs?check_name=c%E2%81%A2&per_page=100' -q ",
     );
     expect(guide).toContain(`- \`docs\` Docs: x${NEXT}y`);
+  });
+});
+
+describe("boardGuide: board_version 4, an http observation that reads a JSON body", () => {
+  const API = "https://example.com/api/release";
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "basou-board-json-"));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  // With a word to look for too, unless `words` is null: then the pointers
+  // are all it reads off the body.
+  const jsonDeclaration = (pointers: Record<string, string>, words: string[] | null = ["v1"]) =>
+    declaration({
+      board_version: 4,
+      observe: [
+        { key: "rel", kind: "http", url: API, ...(words === null ? {} : { words }), ...pointers },
+      ],
+    });
+
+  // The guide for one observation with these pointers, its script written to
+  // W; then the node command of its block, run as the shell gives it its
+  // arguments, on a status and a body left in W as curl would leave them.
+  const reader = async (pointers: Record<string, string>, words: string[] | null = ["v1"]) => {
+    const d = jsonDeclaration(pointers, words);
+    const guide = boardGuide(guideInput({ anchor: dir, board: declared(d) }));
+    const blocks = blocksIn(guide);
+    const write = blocks.find((b) => b.includes("printf '%s\\n' '")) as string;
+    execFileSync("sh", ["-c", write], { env: { ...process.env, TMPDIR: dir }, encoding: "utf8" });
+    const block = blocks.find((b) => b.includes('"$W/http-rel.body"')) as string;
+    const command = block.slice(block.indexOf('node "$W/'), block.lastIndexOf("; };"));
+    const work = boardGuideWorkDir(dir).replace(TMPDIR_WORD, dir);
+    const o = d.observe[0] as BoardObserve;
+    return async (body: string, status = 200) => {
+      await writeFile(join(work, "http-rel.exit"), "0\n");
+      await writeFile(join(work, "http-rel.meta"), `${status} 0 ${API}\n`);
+      await writeFile(join(work, "http-rel.body"), body);
+      const out = execFileSync("sh", ["-c", `W=${shellWord(work)} && ${command}`], {
+        encoding: "utf8",
+      });
+      const entry = JSON.parse(out) as { value: Record<string, unknown> | null; error?: string };
+      // What it prints is what record takes.
+      if (entry.value !== null) expect(observedValueProblems(o, entry.value)).toEqual([]);
+      return entry.value;
+    };
+  };
+
+  it("passes each pointer as a JSON string, the whole body's as '\"\"', and '' for one not declared", () => {
+    const guide = boardGuide(
+      guideInput({ board: declared(jsonDeclaration({ json_count_pointer: "" })) }),
+    );
+    const block = blocksIn(guide).find((b) => b.includes('"$W/http-rel.body"')) as string;
+    expect(block).toContain(` -- "$W/http-rel" '${API}' '' '' '""' '' 'v1'; }; echo "exit=$?"`);
+    const both = boardGuide(
+      guideInput({
+        board: declared(
+          jsonDeclaration({ json_count_pointer: "/assets", json_capture_pointer: '/a"b~1c' }),
+        ),
+      }),
+    );
+    const blockBoth = blocksIn(both).find((b) => b.includes('"$W/http-rel.body"')) as string;
+    expect(blockBoth).toContain(` '${API}' '' '' '"/assets"' '"/a\\"b~1c"' 'v1';`);
+    expect(both).toContain(
+      `A GET of \`${API}\`, reading off a 2xx body \`words\` \`v1\`, \`json_count\` at the pointer \`/assets\`, \`json_capture\` at the pointer \`/a"b~1c\`:`,
+    );
+    expect(guide).toContain("`json_count` at the whole body:");
+    expect(guide).toContain(
+      "A `json_count_pointer` or a `json_capture_pointer` (board_version 4 on) reads the body as JSON, once",
+    );
+  });
+
+  it("names its script by what it holds, so a script of basou 1.1 is never run in its place", () => {
+    const guide = boardGuide(
+      guideInput({ board: declared(jsonDeclaration({ json_count_pointer: "" })) }),
+    );
+    const write = blocksIn(guide).find((b) => b.includes("printf '%s\\n' '")) as string;
+    const script = write.slice(write.indexOf("printf '%s\\n' '") + 15, write.indexOf("' > \"$W/"));
+    expect(script).not.toMatch(/['\\]/);
+    const file = /"\$W\/(http-read-[0-9a-f]{12}\.cjs)"/.exec(write)?.[1];
+    expect(file).toBe(
+      `http-read-${createHash("sha256").update(script).digest("hex").slice(0, 12)}.cjs`,
+    );
+    // The name the script of basou 1.1.0, which reads no pointer, had.
+    expect(file).not.toBe("http-read-ed36163ef2ae.cjs");
+  });
+
+  it("reads the body for its pointers when they are all it reads off it, with no word or pattern declared", async () => {
+    for (const pointers of [
+      { json_count_pointer: "/assets" },
+      { json_capture_pointer: "/tag" },
+      { json_count_pointer: "/assets", json_capture_pointer: "/tag" },
+    ]) {
+      const read = await reader(pointers, null);
+      const value = await read(JSON.stringify({ assets: [1, 2, 3], tag: "v1.2.3" }));
+      expect(value, JSON.stringify(pointers)).toEqual({
+        status: 200,
+        redirects: 0,
+        final_url: API,
+        ...("json_count_pointer" in pointers ? { json_count: 3 } : {}),
+        ...("json_capture_pointer" in pointers ? { json_capture: "v1.2.3" } : {}),
+      });
+    }
+  });
+
+  it("counts the entries of an array or the members of an object, 0 for an empty one, and gives null for nothing or another type", async () => {
+    const body = JSON.stringify({
+      assets: [{ name: "a" }, { name: "b" }, { name: "c" }],
+      meta: { a: 1, b: 2 },
+      none: [],
+      empty: {},
+      name: "v1.2.3",
+      nothing: null,
+    });
+    const at = async (json_count_pointer: string) =>
+      (await (await reader({ json_count_pointer }))(body))?.json_count;
+    expect(await at("/assets")).toBe(3);
+    expect(await at("/meta")).toBe(2);
+    expect(await at("/none")).toBe(0);
+    expect(await at("/empty")).toBe(0);
+    expect(await at("")).toBe(6);
+    for (const pointer of ["/missing", "/assets/3", "/name", "/nothing", "/assets/01"]) {
+      expect(await at(pointer), pointer).toBeNull();
+    }
+  });
+
+  it("takes a string, a number or true or false, and gives null for an array, an object, JSON's null and nothing", async () => {
+    const body = JSON.stringify({
+      name: "v1.2.3",
+      downloads: { "2024": 5, total: 12 },
+      stable: true,
+      draft: false,
+      ratio: 1.5,
+      list: [1],
+      obj: { a: 1 },
+      nothing: null,
+    });
+    const at = async (json_capture_pointer: string) =>
+      (await (await reader({ json_capture_pointer }))(body))?.json_capture;
+    expect(await at("/name")).toBe("v1.2.3");
+    expect(await at("/downloads/2024")).toBe(5);
+    expect(await at("/stable")).toBe(true);
+    expect(await at("/draft")).toBe(false);
+    expect(await at("/ratio")).toBe(1.5);
+    for (const pointer of ["/list", "/obj", "/nothing", "/missing", ""]) {
+      expect(await at(pointer), pointer).toBeNull();
+    }
+    expect(await (await reader({ json_capture_pointer: "" }))('"whole"')).toMatchObject({
+      json_capture: "whole",
+    });
+  });
+
+  it("reads a pointer as a json_length does: own members only, an array by a whole number, and ~0 and ~1", async () => {
+    const read = await reader({ json_count_pointer: "/0", json_capture_pointer: "/a~1b/c~0d" });
+    expect(await read(JSON.stringify({ 0: [1, 2], "a/b": { "c~d": 7 } }))).toMatchObject({
+      json_count: 2,
+      json_capture: 7,
+    });
+    const own = await reader({
+      json_count_pointer: "/__proto__",
+      json_capture_pointer: "/constructor",
+    });
+    expect(await own(JSON.stringify({ a: 1 }))).toMatchObject({
+      json_count: null,
+      json_capture: null,
+    });
+    const arrays = await reader({ json_count_pointer: "/list/length", json_capture_pointer: "/0" });
+    expect(await arrays(JSON.stringify({ list: [1, 2], 0: "zero" }))).toMatchObject({
+      json_count: null,
+      json_capture: "zero",
+    });
+  });
+
+  it("gives null for a number past the integers a number holds exactly, 1e400 among them, and keeps one at the edge", async () => {
+    const read = await reader({ json_capture_pointer: "/n" });
+    for (const n of ["9007199254740992", "-9007199254740993", "1e400", "-1e400", "1e16"]) {
+      expect((await read(`{"n":${n}}`))?.json_capture, n).toBeNull();
+    }
+    expect((await read('{"n":9007199254740991}'))?.json_capture).toBe(9007199254740991);
+    expect((await read('{"n":-9007199254740991}'))?.json_capture).toBe(-9007199254740991);
+  });
+
+  it("gives null for a string with a control character or one a terminal hides, and keeps an empty one and spaces at its ends", async () => {
+    const read = await reader({ json_capture_pointer: "/s" });
+    for (const code of [
+      0x0, 0x1f, 0x7f, 0x85, 0x9f, 0x61c, 0x200b, 0x2028, 0x202e, 0x2060, 0xfeff,
+    ]) {
+      const s = `v${String.fromCodePoint(code)}1`;
+      expect((await read(JSON.stringify({ s })))?.json_capture, code.toString(16)).toBeNull();
+    }
+    for (const s of ["", " v1 ", "\u00a0v1", "\u5728\u5eab"]) {
+      expect((await read(JSON.stringify({ s })))?.json_capture, s).toBe(s);
+    }
+  });
+
+  it("keeps the status, the URL and the other reads, with both reads null, when the body is not JSON, and reads nothing when the status is not 2xx", async () => {
+    const read = await reader({ json_count_pointer: "", json_capture_pointer: "/a" });
+    expect(await read("<html>v1</html>")).toEqual({
+      status: 200,
+      redirects: 0,
+      final_url: API,
+      words: [true],
+      json_count: null,
+      json_capture: null,
+    });
+    // A BOM at its start is taken off, as for every read.
+    expect(await read('\ufeff{"a":"v1"}')).toMatchObject({ json_count: 1, json_capture: "v1" });
+    expect(await read('{"a":"v1"}', 404)).toEqual({
+      status: 404,
+      redirects: 0,
+      final_url: API,
+      words: null,
+      json_count: null,
+      json_capture: null,
+    });
+  });
+});
+
+describe("boardGuide: board_version 4, an observation's lanes and observe_groups", () => {
+  const d = () =>
+    declaration({
+      board_version: 4,
+      observe: [
+        { key: "npm_cli", kind: "npm_version", package: "@scope/cli", lane: ["core", "docs"] },
+        { key: "release", kind: "github_release", repo: "owner/name", notes: ["its own"] },
+        { key: "users", kind: "manual", how: "ask", lane: "docs" },
+      ],
+      observe_groups: [
+        { keys: ["npm_cli", "release"], notes: ["read without signing in"] },
+        { keys: ["release"], notes: ["one", "two"] },
+      ],
+    });
+
+  it("says once what a group gives the observations it names, and points to it from each", () => {
+    const guide = boardGuide(guideInput({ board: declared(d()) }));
+    const first = guide.indexOf("#### `npm_cli`");
+    const said = guide.indexOf("- mind, for `npm_cli`, `release`: read without signing in");
+    expect(said).toBeGreaterThan(-1);
+    expect(said).toBeLessThan(first);
+    expect(guide).toContain("- mind, for `release`:\n  - one\n  - two\n");
+    expect(guide.split("read without signing in")).toHaveLength(2);
+    const block = (key: string) =>
+      guide.slice(
+        guide.indexOf(`#### \`${key}\``),
+        guide.indexOf("####", guide.indexOf(`#### \`${key}\``) + 1),
+      );
+    expect(block("npm_cli")).toContain("- mind: the notes for `npm_cli`, `release` above");
+    expect(block("release")).toContain(
+      "- mind: its own\n- mind: the notes for `npm_cli`, `release` above\n- mind: the notes for `release` above",
+    );
+    expect(block("users")).not.toContain("the notes for");
+  });
+
+  it("says the lanes an observation is drawn in, and nothing for one with none", () => {
+    const guide = boardGuide(guideInput({ board: declared(d()) }));
+    const block = (key: string) =>
+      guide.slice(
+        guide.indexOf(`#### \`${key}\``),
+        guide.indexOf("####", guide.indexOf(`#### \`${key}\``) + 1),
+      );
+    expect(block("npm_cli")).toContain("- drawn in the lane(s) `core`, `docs`");
+    expect(block("users")).toContain("- drawn in the lane(s) `docs`");
+    expect(block("release")).not.toContain("drawn in the lane");
+  });
+
+  it("names what version 4 adds in the axis review, and what init prints with no board", () => {
+    const guide = boardGuide(guideInput());
+    expect(guide).toContain(
+      "board_version 4 (basou 1.2.0 on) lets an observation name the lanes whose section of the board page draws it",
+    );
+    expect(guide).toContain("check first that each has basou 1.2.0 or later");
+    expect(boardGuide(guideInput({ board: { status: "undeclared" } }))).toContain(
+      "It is of board_version 4, which a basou before 1.2.0 refuses: a board that uses nothing version 4 adds",
+    );
+  });
+});
+
+describe("boardGuide: a part cell's unconfirmed", () => {
+  it("judges by whether a surface was confirmed met, and keeps blocked among the mistakes", () => {
+    const guide = boardGuide(guideInput());
+    expect(guide).toContain(
+      "- `part` (\u25d0): when it is met for some of the lane's surfaces or features, not all: when you confirmed it met for at least one surface (or feature). When what is left could not be confirmed, rather than found not met, write in the cell's `unconfirmed`",
+    );
+    expect(guide).toContain(
+      "`unverified` given where a surface was confirmed met (that is `part`, with `unconfirmed`); `part` given where no surface was confirmed met; what cannot be confirmed pushed into `blocked`",
+    );
+    expect(guide).toContain(
+      "Only a `part` cell takes an `unconfirmed` (from basou 1.2.0): what of the condition could not be confirmed, and who or what could confirm it. A basou before 1.2.0 refuses it",
+    );
+  });
+
+  it("carries the previous record's unconfirmed beside its cell in the template", () => {
+    const previous: BoardPreviousRecords = {
+      last: {
+        status: "found",
+        id: "01K0000000000000000000000A",
+        record: readRecord([
+          { lane: "core", stage: "03", state: "part", unconfirmed: "the store page" } as {
+            lane: string;
+            stage: string;
+            state: string;
+          },
+          { lane: "core", stage: "04", state: "part", reason: "two of three" },
+        ]),
+      },
+      lastReview: { status: "none" },
+    };
+    const cells = templateIn(
+      boardGuide(
+        guideInput({
+          board: { status: "declared", declaration: declaration(), recordCount: 1, previous },
+        }),
+      ),
+    ).cells as Record<string, unknown>[];
+    expect(cells[2]).toEqual({
+      lane: "core",
+      stage: "03",
+      state: "",
+      previous: { state: "part", unconfirmed: "the store page" },
+    });
+    expect(cells[3]).toEqual({
+      lane: "core",
+      stage: "04",
+      state: "",
+      previous: { state: "part", reason: "two of three" },
+    });
   });
 });

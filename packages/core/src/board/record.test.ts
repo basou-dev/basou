@@ -999,3 +999,183 @@ describe("buildRecord and writeRecord", () => {
     expect(await readdir(records)).toEqual([first]);
   });
 });
+
+describe("parseRecordInput: what an http observation reads off a JSON body", () => {
+  const url = "https://example.com/api/release";
+  const at = "2026-11-30T00:00:00Z";
+  const jsonDeclaration = (): BoardDeclaration => {
+    const result = parseBoardDeclaration(
+      stringify({
+        board_version: 4,
+        title: "Test board",
+        stages: Object.fromEntries(STAGES.map((id) => [id, { meaning: `stage ${id}` }])),
+        lanes: [
+          { id: "core", name: "Core" },
+          { id: "docs", name: "Docs" },
+        ],
+        observe: [
+          {
+            key: "release.assets",
+            kind: "http",
+            url,
+            json_count_pointer: "/assets",
+            json_capture_pointer: "",
+            lane: "core",
+          },
+          { key: "pointed", kind: "http", url, json_capture_pointer: "/name" },
+        ],
+        observe_groups: [
+          { keys: ["release.assets", "pointed"], notes: ["read without signing in"] },
+        ],
+        axis: { version: 1, review_due_days: 60 },
+        effort: { start: "2026-04-28", time_zone: "UTC" },
+      }),
+      { manifestRepoPaths: [] },
+    );
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    return result.declaration;
+  };
+  const base = { status: 200, redirects: 0, final_url: url };
+  const errorsOf = (assets: unknown, pointed: unknown = { ...base, json_capture: "x" }) => {
+    const result = parseRecordInput(
+      input({
+        observed: {
+          "release.assets": { value: assets, observed_at: at, source: url },
+          pointed: { value: pointed, observed_at: at, source: url },
+        },
+      }),
+      jsonDeclaration(),
+    );
+    return result.ok ? [] : result.errors;
+  };
+
+  it("takes a count of entries and a string, a number or true or false, each null when the body gives none", () => {
+    for (const [count, capture] of [
+      [0, "v1.2.3"],
+      [3, 2024],
+      [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER],
+      [null, true],
+      [1, false],
+      [2, 1.5],
+      [null, null],
+    ] as const) {
+      expect(errorsOf({ ...base, json_count: count, json_capture: capture })).toEqual([]);
+    }
+    // Not 2xx: the body is not read.
+    expect(errorsOf({ ...base, status: 404, json_count: null, json_capture: null })).toEqual([]);
+  });
+
+  it("refuses a count that is not a whole number, a capture of another type or past the integers a number holds, a read of a body not 2xx, and one left out or not declared", () => {
+    const where = 'observed["release.assets"].value';
+    expect(errorsOf({ ...base, json_count: "3", json_capture: [1] })).toEqual([
+      `${where}.json_count: must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}, or null when the body is not JSON or the pointer points at no array or object, received "3"`,
+      `${where}.json_capture: must be a string with no control or hidden character, a number from -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}, true or false, or null when the body is not JSON or the pointer points at none of these, received [1]`,
+    ]);
+    expect(errorsOf({ ...base, json_count: -1, json_capture: { a: 1 } })).toHaveLength(2);
+    expect(errorsOf({ ...base, json_count: 1.5, json_capture: 2 ** 53 })).toEqual([
+      `${where}.json_count: must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}, or null when the body is not JSON or the pointer points at no array or object, received 1.5`,
+      `${where}.json_capture: must be a string with no control or hidden character, a number from -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}, true or false, or null when the body is not JSON or the pointer points at none of these, received 9007199254740992`,
+    ]);
+    expect(errorsOf({ ...base, json_count: 1, json_capture: -(2 ** 53) })).toHaveLength(1);
+    expect(errorsOf({ ...base, status: 503, json_count: 0, json_capture: "x" })).toEqual([
+      `${where}.json_count: must be null: the status 503 is not 2xx, so the body is not read, received 0`,
+      `${where}.json_capture: must be null: the status 503 is not 2xx, so the body is not read, received "x"`,
+    ]);
+    expect(errorsOf({ ...base, json_count: 1 })).toEqual([
+      `${where}.json_capture: must be given: the observation declares a json_capture_pointer (null when the status is not 2xx)`,
+    ]);
+    expect(
+      errorsOf(
+        { ...base, json_count: 1, json_capture: 1 },
+        { ...base, json_count: 1, json_capture: "x" },
+      ),
+    ).toEqual([
+      "observed.pointed.value.json_count: is not a key of this observation's value (it takes status, redirects, final_url, json_capture)",
+    ]);
+  });
+
+  it("refuses a captured string with a control character or one a terminal hides, at either end or within, and takes an empty one and spaces at its ends", () => {
+    const refusedWith = (capture: string) =>
+      errorsOf({ ...base, json_count: 1, json_capture: capture }).map((e) =>
+        e.slice(0, e.indexOf(", received")),
+      );
+    const refusal = `observed["release.assets"].value.json_capture: must be a string with no control or hidden character, a number from -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}, true or false, or null when the body is not JSON or the pointer points at none of these`;
+    for (const code of [
+      0x0, 0x1f, 0x7f, 0x9f, 0x61c, 0x200b, 0x200f, 0x2028, 0x202e, 0x2060, 0x2069, 0xfeff,
+    ]) {
+      const c = String.fromCodePoint(code);
+      for (const value of [`${c}v1`, `v${c}1`, `v1${c}`]) {
+        expect(refusedWith(value), `${code.toString(16)} ${JSON.stringify(value)}`).toEqual([
+          refusal,
+        ]);
+      }
+    }
+    for (const value of ["", " v1 ", "\u00a0v1", "v1 x", "\u5728\u5eab"]) {
+      expect(errorsOf({ ...base, json_count: 1, json_capture: value }), value).toEqual([]);
+    }
+  });
+
+  it("keeps the reads, the observations' lanes and the groups in the record as given and declared", () => {
+    const assets = { ...base, json_count: 2, json_capture: "v1" };
+    const observed = {
+      "release.assets": { value: assets, observed_at: at, source: url },
+      pointed: { value: null, observed_at: at, source: url, error: "not made" },
+    };
+    const parsed = parseRecordInput(input({ observed }), jsonDeclaration());
+    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+    const r = buildRecord({
+      declaration: jsonDeclaration(),
+      measurement: { digest: DIGEST } as BoardMeasurement,
+      recordInput: parsed.input,
+      recordedAt: new Date("2026-11-30T00:00:00.000Z"),
+      recordedWith: { basou: "0.0.0-test", build: null },
+    });
+    expect(r.record_version).toBe(3);
+    expect(r.observed).toEqual(observed);
+    expect(r.declaration.observe[0]).toMatchObject({
+      lane: ["core"],
+      json_count_pointer: "/assets",
+      json_capture_pointer: "",
+    });
+    expect(Object.hasOwn(r.declaration.observe[1] as object, "lane")).toBe(false);
+    expect(r.declaration.observe_groups).toEqual([
+      { keys: ["release.assets", "pointed"], notes: ["read without signing in"] },
+    ]);
+  });
+});
+
+describe("parseRecordInput: a part cell's unconfirmed", () => {
+  const withCell = (cell: Record<string, unknown>) =>
+    input({
+      cells: cells().map((c) => (c.lane === "core" && c.stage === "03" ? { ...c, ...cell } : c)),
+    });
+
+  it("takes an unconfirmed on a part cell, beside a reason too, and keeps it in the record", () => {
+    for (const cell of [
+      { state: "part", unconfirmed: "the store page only the operator can open" },
+      { state: "part", reason: "two of three", unconfirmed: "the third, which only CI runs" },
+    ]) {
+      const parsed = parseRecordInput(withCell(cell), declaration());
+      if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+      expect(parsed.input.cells.find((c) => c.stage === "03" && c.lane === "core")).toEqual({
+        lane: "core",
+        stage: "03",
+        ...cell,
+      });
+    }
+  });
+
+  it("refuses it on a cell of any other state, and when it is empty", () => {
+    for (const state of ["done", "blocked", "shelved", "none", "unverified"]) {
+      expect(refused(withCell({ state, reason: "why", unconfirmed: "the rest" })), state).toEqual([
+        "cells[2].unconfirmed: only a part cell takes one",
+      ]);
+    }
+    expect(refused(withCell({ state: "part", unconfirmed: " " }))).toEqual([
+      "cells[2].unconfirmed: must be a non-empty string",
+    ]);
+    expect(refused(withCell({ state: "part", unconfirmed: 1 }))).toEqual([
+      "cells[2].unconfirmed: Invalid input: expected string, received number",
+    ]);
+  });
+});

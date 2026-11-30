@@ -678,6 +678,9 @@ const INPUT_KEYS = new Set([
   "words",
   "count",
   "capture",
+  "json_count",
+  "json_capture",
+  "unconfirmed",
 ]);
 
 // The places whose values are held to a shape a refusal does not quote (a

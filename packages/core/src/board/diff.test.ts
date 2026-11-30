@@ -654,4 +654,51 @@ describe("diffDeclarations", () => {
       expect(diffDeclarations(none, declaration())).toBeNull();
     }
   });
+
+  it("names a group of observe_groups by its keys, and one whose keys changed as removed and added", () => {
+    const observe = [
+      { key: "release.assets", kind: "http", url: "https://example.com/" },
+      { key: "release.signatures", kind: "http", url: "https://example.com/" },
+      { key: "stars", kind: "github_open_issues", repo: "o/n" },
+    ];
+    const none = declaration({ observe });
+    const groups = (...list: { keys: string[]; notes: string[] }[]) =>
+      declaration({ observe, observe_groups: list });
+    const a = { keys: ["release.assets", "release.signatures"], notes: ["unauthenticated"] };
+    const b = { keys: ["stars"], notes: ["one"] };
+    expect(diffDeclarations(groups(a, b), groups(a, b))).toEqual([]);
+    // The notes of one group: that group, by its keys.
+    expect(diffDeclarations(groups(a, b), groups({ ...a, notes: ["60 an hour"] }, b))).toEqual([
+      { at: "observe_groups[release.assets, release.signatures].notes", change: "changed" },
+    ]);
+    // Its keys: another group.
+    expect(diffDeclarations(groups(a, b), groups({ ...a, keys: ["release.assets"] }, b))).toEqual([
+      { at: "observe_groups[release.assets]", change: "added" },
+      { at: "observe_groups[release.assets, release.signatures]", change: "removed" },
+    ]);
+    // The groups in another order, as the measures in another order: nothing.
+    expect(diffDeclarations(groups(a, b), groups(b, a))).toEqual([]);
+    // Added or taken away whole, and two that name the same keys (which only a
+    // record written by hand holds: a declaration refuses them) compared whole.
+    expect(diffDeclarations(none, groups(a))).toEqual([{ at: "observe_groups", change: "added" }]);
+    expect(diffDeclarations(groups(a), none)).toEqual([
+      { at: "observe_groups", change: "removed" },
+    ]);
+    expect(diffDeclarations(groups(a, a), groups(a))).toEqual([
+      { at: "observe_groups", change: "changed" },
+    ]);
+    // An observation's lanes are not in the measurement: they are listed.
+    const lane = (l?: string[]) =>
+      declaration({
+        observe: [
+          { key: "site.top", kind: "http", url: "https://example.com/", ...(l ? { lane: l } : {}) },
+        ],
+      });
+    expect(diffDeclarations(lane(), lane(["web"]))).toEqual([
+      { at: 'observe["site.top"].lane', change: "added" },
+    ]);
+    expect(diffDeclarations(lane(["web"]), lane(["web", "cli"]))).toEqual([
+      { at: 'observe["site.top"].lane', change: "changed" },
+    ]);
+  });
 });

@@ -37,7 +37,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * and 2 hold one id, and each repo of the measurement names the branch it is
  * compared with (`base`), counts what is behind it as `behind`, where 1 and 2
  * have `behind_main`, and what is ahead of it (`ahead`), and says when it was
- * last fetched (`fetched_at`).
+ * last fetched (`fetched_at`). A record of version 3 may gain fields without
+ * the version moving: from basou 1.2.0 it may hold a declaration of
+ * board_version 4, an `http` value's `json_count` and `json_capture`, and a
+ * `part` cell's `unconfirmed`.
  * Every record is written in the newest version, whatever the version of the
  * board it records, and every version is read.
  */
@@ -61,6 +64,10 @@ export const BOARD_AXIS_REVIEW_TRIGGERS = ["a", "b", "c", "d", "e"] as const;
 
 // The states a cell must give a reason for.
 const NEEDS_REASON = new Set(["blocked", "shelved", "unverified"]);
+
+// The state whose cell may say what of the stage's condition could not be
+// confirmed, and who or what could confirm it.
+const TAKES_UNCONFIRMED = "part";
 
 const nonEmptyText = z
   .string()
@@ -150,6 +157,7 @@ const cellsSchema = z.array(
       error: `must be one of ${BOARD_CELL_STATES.join(", ")}`,
     }),
     reason: nonEmptyText.optional(),
+    unconfirmed: nonEmptyText.optional(),
   }),
 );
 
@@ -293,6 +301,9 @@ export function parseRecordInput(
       seen.add(key);
       if (NEEDS_REASON.has(cell.state) && cell.reason === undefined) {
         errors.push(`${at}.reason: a cell that is ${cell.state} needs a reason`);
+      }
+      if (cell.unconfirmed !== undefined && cell.state !== TAKES_UNCONFIRMED) {
+        errors.push(`${at}.unconfirmed: only a ${TAKES_UNCONFIRMED} cell takes one`);
       }
     });
     for (const lane of lanes) {

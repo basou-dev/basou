@@ -125,6 +125,7 @@ export const BOARD_HTML = `<!doctype html>
   .st.shelved::before { content: "\\2298"; color: var(--fg-2); }
   .st.none::before { content: "\\25CB"; color: var(--fg-2); }
   .st.unverified::before { content: "?"; color: var(--info); font-weight: 700; }
+  .st.part.unconfirmed::after { content: "?"; color: var(--info); font-weight: 700; }
   .st.other { font-size: 11px; color: var(--fg-2); }
   td.moved, .moved-key { outline: 2px solid var(--info); outline-offset: -3px; border-radius: 6px; }
   .moved-key { display: inline-block; width: 1.2em; height: 1.2em; margin-right: 4px; vertical-align: -0.3em; }
@@ -327,6 +328,12 @@ export const BOARD_HTML = `<!doctype html>
       if (h.body.capture !== undefined) {
         parts.push(h.body.capture === null ? S.observed.captureNone : fill(S.observed.capture, { value: JSON.stringify(h.body.capture) }));
       }
+      if (h.body.json_count !== undefined) {
+        parts.push(h.body.json_count === null ? S.observed.jsonCountNone : fill(S.observed.jsonCount, { n: h.body.json_count }));
+      }
+      if (h.body.json_capture !== undefined) {
+        parts.push(h.body.json_capture === null ? S.observed.jsonCaptureNone : fill(S.observed.jsonCapture, { value: JSON.stringify(h.body.json_capture) }));
+      }
     }
     return parts.join(DOT);
   }
@@ -516,41 +523,58 @@ export const BOARD_HTML = `<!doctype html>
     return section(S.sections.summary, false, [el('div', null, [prose(s.text), reported()]), tiles]);
   }
 
+  // An observation's value as the page draws it, marked new or changed since
+  // the previous record (with what that held), or, when it was not made, with
+  // the previous record's value: in the table of observations, and in the
+  // section of each lane that draws it.
+  function observedValue(o) {
+    var nodes = [];
+    var value;
+    if (o.value !== null && o.moved && o.moved.status === 'none') {
+      // Declared since the previous record: new, which is not a change.
+      nodes.push(el('span', { class: 'chip added', text: S.observed.added }));
+      value = observedText(o.value, o.words, o.http, declaredUrl(o));
+      nodes.push(el('span', { text: value + (o.error ? '  (' + o.error + ')' : '') }));
+    } else if (o.value !== null && o.moved) {
+      var pair = movedText(o);
+      nodes.push(el('span', { class: 'chip changed', text: S.observed.changed }));
+      nodes.push(el('span', { text: pair.now + (o.error ? '  (' + o.error + ')' : '') }));
+      nodes.push(el('div', { class: 'sub', text: pair.then }));
+    } else {
+      if (o.value !== null) value = observedText(o.value, o.words, o.http, declaredUrl(o));
+      else if (o.previous && o.previous.status === 'value') value = fill(S.observed.missing, { value: shown(o.previous.value) });
+      else if (o.previous && o.previous.status === 'unreadable') value = S.observed.missingPreviousUnreadable;
+      else value = S.observed.missingNoPrevious;
+      if (o.error) value += '  (' + o.error + ')';
+      nodes.push(el('span', { text: value }));
+    }
+    return nodes;
+  }
+
   // The observations outside, which the record holds in its summary, in a
   // section of their own after the lanes.
   function observations(b) {
     var s = b.summary;
+    var groups = s.observe_groups || [];
     var observed;
     if (s.observed.length === 0) {
       observed = el('p', { class: 'muted', text: S.observed.none });
     } else {
       var rows = [];
       s.observed.forEach(function (o) {
-        var cell = el('td', { class: 'wrap' });
-        var value;
-        if (o.value !== null && o.moved && o.moved.status === 'none') {
-          // Declared since the previous record: new, which is not a change.
-          cell.appendChild(el('span', { class: 'chip added', text: S.observed.added }));
-          value = observedText(o.value, o.words, o.http, declaredUrl(o));
-          cell.appendChild(el('span', { text: value + (o.error ? '  (' + o.error + ')' : '') }));
-        } else if (o.value !== null && o.moved) {
-          var pair = movedText(o);
-          cell.appendChild(el('span', { class: 'chip changed', text: S.observed.changed }));
-          value = pair.now;
-          cell.appendChild(el('span', { text: value + (o.error ? '  (' + o.error + ')' : '') }));
-          cell.appendChild(el('div', { class: 'sub', text: pair.then }));
-        } else {
-          if (o.value !== null) value = observedText(o.value, o.words, o.http, declaredUrl(o));
-          else if (o.previous && o.previous.status === 'value') value = fill(S.observed.missing, { value: shown(o.previous.value) });
-          else if (o.previous && o.previous.status === 'unreadable') value = S.observed.missingPreviousUnreadable;
-          else value = S.observed.missingNoPrevious;
-          if (o.error) value += '  (' + o.error + ')';
-          cell.appendChild(el('span', { text: value }));
-        }
-        // What the record's declaration says it is and looks at, under its name.
+        var cell = el('td', { class: 'wrap' }, observedValue(o));
+        // What the record's declaration says it is and looks at, under its
+        // name, with the lanes that draw it too and the groups that name it.
         var what = o.kind ? [o.kind].concat(o.looks_at || []).join(DOT) : null;
+        var lanesLine = o.lanes && o.lanes.length > 0 ? fill(S.observed.lanes, { list: o.lanes.join(', ') }) : null;
+        var marks = (o.groups || []).map(function (i) { return fill(S.observed.groupMark, { n: i + 1 }); });
         rows.push(el('tr', null, [
-          el('td', null, [el('div', { text: o.name }), what === null ? null : el('div', { class: 'sub', text: what })]),
+          el('td', null, [
+            el('div', { text: o.name }),
+            what === null ? null : el('div', { class: 'sub', text: what }),
+            lanesLine === null ? null : el('div', { class: 'sub', text: lanesLine }),
+            marks.length === 0 ? null : el('div', { class: 'sub', text: marks.join(DOT) })
+          ]),
           cell,
           el('td', { text: observedAtText(o.observed_at), title: o.observed_at }),
           el('td', { class: 'wrap source', text: o.source })
@@ -573,6 +597,17 @@ export const BOARD_HTML = `<!doctype html>
       ].concat(rows))]);
     }
     var children = [observed];
+    // The notes a group gives the observations it names, once each, numbered
+    // as the rows mark them.
+    if (groups.length > 0) {
+      children.push(el('div', { class: 'muted', text: S.observed.groups }));
+      children.push(el('ol', { class: 'sub groups' }, groups.map(function (g) {
+        return el('li', null, [
+          el('div', { text: g.keys.join(', ') }),
+          el('ul', { class: 'sub' }, g.notes.map(function (n) { return el('li', null, [prose(n, 'span')]); }))
+        ]);
+      })));
+    }
     if (s.previous_record === 'unreadable' && s.observed.length > 0) {
       children.push(el('p', { class: 'muted', text: S.observed.previousUnreadable }));
     }
@@ -883,11 +918,13 @@ export const BOARD_HTML = `<!doctype html>
     var rows = x.lanes.map(function (lane) {
       return el('tr', null, [el('th', { text: lane.name })].concat(lane.cells.map(function (c) {
         var title = stateName(c.state) + (c.reason ? ': ' + c.reason : '');
+        if (c.unconfirmed) title += '  (' + fill(S.matrix.unconfirmed, { text: c.unconfirmed }) + ')';
         if (c.moved_from) title += '  (' + fill(S.matrix.moved, { state: stateName(c.moved_from) }) + ')';
         // A state the page knows is drawn by its mark; one it does not, by
-        // its name as it is written, which a class could not carry.
+        // its name as it is written, which a class could not carry. A part
+        // cell with what is left to confirm is marked so.
         var mark = Object.prototype.hasOwnProperty.call(S.states, c.state)
-          ? el('span', { class: 'st ' + c.state })
+          ? el('span', { class: 'st ' + c.state + (c.unconfirmed ? ' unconfirmed' : '') })
           : el('span', { class: 'st other', text: String(c.state) });
         return el('td', { class: 'cell' + (c.moved_from ? ' moved' : ''), title: title, 'data-state': c.state }, [mark]);
       })));
@@ -902,6 +939,7 @@ export const BOARD_HTML = `<!doctype html>
     ['done', 'part', 'blocked', 'shelved', 'none', 'unverified'].forEach(function (s) {
       legend.appendChild(el('span', null, [el('span', { class: 'st ' + s }), stateName(s)]));
     });
+    legend.appendChild(el('span', null, [el('span', { class: 'st part unconfirmed' }), S.matrix.unconfirmedKey]));
     // The cells that moved since the previous record: their mark in the
     // legend, and each with the state it had, which a cell's title alone says
     // only to a pointer that hovers.
@@ -954,6 +992,17 @@ export const BOARD_HTML = `<!doctype html>
           }
           // A string (a file's name, a capture) is no amount: it takes no unit.
           return el('li', { text: m.id + ': ' + num(m.value) + (typeof m.value === 'number' ? ' ' + m.unit : '') });
+        })));
+      }
+      // The observations drawn in the lane, after its measures, each with its
+      // value as the table of observations draws it.
+      var observed = (lane.observed || []).map(function (name) {
+        return b.summary.observed.filter(function (o) { return o.name === name; })[0];
+      }).filter(function (o) { return o !== undefined; });
+      if (observed.length > 0) {
+        body.push(el('div', { class: 'muted', text: S.lane.observed }));
+        body.push(el('ul', null, observed.map(function (o) {
+          return el('li', { 'data-observed': o.name }, [o.name + ': '].concat(observedValue(o)));
         })));
       }
       return el('div', { class: 'lane', 'data-lane': lane.id }, body);

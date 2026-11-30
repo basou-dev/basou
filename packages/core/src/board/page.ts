@@ -28,7 +28,10 @@ const declaredObservationSchema = z.looseObject({
   words: maybe(z.array(text)),
   count_pattern: maybe(text),
   capture_pattern: maybe(text),
+  json_count_pointer: maybe(text),
+  json_capture_pointer: maybe(text),
   notes: maybe(z.array(text)),
+  lane: maybe(z.union([text, z.array(text)])),
   url: maybe(text),
   repo: maybe(text),
   package: maybe(text),
@@ -36,6 +39,10 @@ const declaredObservationSchema = z.looseObject({
   check: maybe(text),
 });
 type DeclaredObservation = z.output<typeof declaredObservationSchema>;
+
+// A group of observe_groups, as the page reads it: one not in this shape is
+// not drawn.
+const observeGroupSchema = z.looseObject({ keys: z.array(text), notes: z.array(text) });
 
 // What an observation looks at, as the page names it under the observation.
 const LOOKS_AT = ["url", "repo", "package", "workflow", "check"] as const;
@@ -88,6 +95,9 @@ const pageRecordSchema = z.looseObject({
     // (declaredObservationSchema): one not in that shape is drawn without
     // its words, and the others with theirs.
     observe: z.array(z.unknown()).optional().catch(undefined),
+    // From a declaration of board_version 4, when it declares any. Each group
+    // is checked on its own (observeGroupSchema).
+    observe_groups: z.array(z.unknown()).optional().catch(undefined),
   }),
   measure: z.looseObject({
     measured_with: z.looseObject({ basou: text, build: text.nullable() }),
@@ -140,7 +150,17 @@ const pageRecordSchema = z.looseObject({
     text,
     z.looseObject({ value: z.unknown(), observed_at: text, source: text, error: text.optional() }),
   ),
-  cells: z.array(z.looseObject({ lane: text, stage: text, state: text, reason: text.optional() })),
+  // A cell's unconfirmed not in its shape is drawn as none, not taken for a
+  // record that cannot be drawn.
+  cells: z.array(
+    z.looseObject({
+      lane: text,
+      stage: text,
+      state: text,
+      reason: text.optional(),
+      unconfirmed: maybe(text),
+    }),
+  ),
   prose: z.looseObject({
     summary: text,
     lanes: z.record(text, text),
@@ -174,7 +194,11 @@ export type BoardPageUnavailable =
   | "unknown_version"
   | "not_a_record";
 
-/** A value the page shows, and whether the judge reported it rather than basou measured it. */
+/**
+ * A value the page shows, and whether the judge reported it rather than basou
+ * measured it. `unverified` counts the cells to confirm: those `unverified`,
+ * and those `part` with an `unconfirmed`.
+ */
 export type BoardPageTile = {
   key: "live_lanes" | "blocked" | "unverified" | "open_tracks" | "sessions" | "turns";
   value: number | null;
@@ -206,6 +230,10 @@ export type BoardPageObservation = {
   looks_at?: string[];
   /** What to mind when making it, as the record's declaration says. */
   notes?: string[];
+  /** The names of the lanes whose sections draw it too, as the record's declaration says. */
+  lanes?: string[];
+  /** The groups that name it, by their place in `summary.observe_groups`. */
+  groups?: number[];
   /**
    * Present when the value is not null and it moved since the previous
    * record, as the record's diff compares observations (its value or its
@@ -216,8 +244,8 @@ export type BoardPageObservation = {
 
 /**
  * An http value read as its parts. `body` is there when the observation reads
- * the body (words, a count or a capture), and null when the status is not
- * 2xx, so the body was not read.
+ * the body (words, a count, a capture, or what a JSON pointer points at), and
+ * null when the status is not 2xx, so the body was not read.
  */
 export type BoardPageHttp = {
   status: number;
@@ -227,6 +255,8 @@ export type BoardPageHttp = {
     words?: { word: string; found: boolean }[];
     count?: number;
     capture?: string | null;
+    json_count?: number | null;
+    json_capture?: string | number | boolean | null;
   } | null;
 };
 
@@ -297,6 +327,8 @@ export type BoardPageCell = {
   stage: string;
   state: string;
   reason?: string;
+  /** For a `part` cell, what of the condition could not be confirmed, and who could. */
+  unconfirmed?: string;
   /** The state in the previous record, when it was another. */
   moved_from?: string;
 };
@@ -315,6 +347,12 @@ export type BoardPageLane = {
    * number, a string, or the paths of a `file_paths`.
    */
   measures: { id: string; value: number | string | string[] | null; unit: string }[];
+  /**
+   * The names of the observations drawn in the lane, in the record's order:
+   * each is in `summary.observed`.
+   */
+  observed: string[];
+  /** `unverified`: the lane has a cell to confirm (`unverified`, or `part` with an `unconfirmed`). */
   flags: { live: boolean; blocked: boolean; unverified: boolean };
 };
 
@@ -357,6 +395,8 @@ export type BoardPageBody = {
     text: string;
     tiles: BoardPageTile[];
     observed: BoardPageObservation[];
+    /** The record's declaration's observe_groups, each drawn once under the observations. */
+    observe_groups: { keys: string[]; notes: string[] }[];
     /** Whether there is a previous record, and whether it could be read. */
     previous_record: "found" | "none" | "unreadable";
   };
@@ -684,10 +724,32 @@ function measureValues(measures: unknown): Map<string, unknown> {
 const REACHED = new Set(["done", "part"]);
 const ATTENTION = new Set(["blocked", "shelved", "unverified"]);
 
+// Whether a cell waits to be confirmed: it is unverified, or part with what
+// is left of its condition not confirmed.
+function toConfirm(cell: { state: string; unconfirmed?: string | undefined }): boolean {
+  return cell.state === "unverified" || (cell.state === "part" && cell.unconfirmed !== undefined);
+}
+
+// The lanes an observation of a declaration is drawn in: a list, or one id
+// as a measure of a record of version 1 or 2 holds it.
+function lanesOf(lane: string | string[] | undefined): string[] {
+  return lane === undefined ? [] : typeof lane === "string" ? [lane] : lane;
+}
+
+// The groups of a declaration's observe_groups in the shape the page reads.
+function observeGroupsOf(groups: unknown): { keys: string[]; notes: string[] }[] {
+  if (!Array.isArray(groups)) return [];
+  return groups.flatMap((raw) => {
+    const g = observeGroupSchema.safeParse(raw).data;
+    return g === undefined ? [] : [{ keys: [...g.keys], notes: [...g.notes] }];
+  });
+}
+
 function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
   const d = r.declaration;
   const m = r.measure;
   const declared = declaredObservations(d.observe ?? []);
+  const groups = observeGroupsOf(d.observe_groups);
   const movedNow = new Map<string, BoardObservedChange>(
     previous.status === "found" ? movedObservations(previous.observed, r.observed) : [],
   );
@@ -734,7 +796,7 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
           reported: true,
         },
         { key: "blocked", value: stateCount("blocked"), reported: true },
-        { key: "unverified", value: stateCount("unverified"), reported: true },
+        { key: "unverified", value: r.cells.filter(toConfirm).length, reported: true },
         { key: "open_tracks", value: m.trail.tracks_open?.length ?? null, reported: false },
         {
           key: "sessions",
@@ -753,6 +815,8 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
           return value === undefined ? [] : [value];
         });
         const change = movedNow.get(name);
+        const lanes = lanesOf(declaredNow?.lane).map((id) => laneNames.get(id) ?? id);
+        const inGroups = groups.flatMap((g, i) => (g.keys.includes(name) ? [i] : []));
         return {
           name,
           value: o.value,
@@ -765,11 +829,14 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
           ...(declaredNow === undefined ? {} : { kind: declaredNow.kind }),
           ...(looksAt.length === 0 ? {} : { looks_at: looksAt }),
           ...(declaredNow?.notes === undefined ? {} : { notes: [...declaredNow.notes] }),
+          ...(lanes.length === 0 ? {} : { lanes }),
+          ...(inGroups.length === 0 ? {} : { groups: inGroups }),
           ...(o.value === null || change === undefined || previous.status !== "found"
             ? {}
             : { moved: movedFrom(change.before, previous.observe.get(name)) }),
         };
       }),
+      observe_groups: groups,
       previous_record: previous.status,
     },
     effort: effortOf(m.effort, d.effort.milestones ?? []),
@@ -785,6 +852,9 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
             stage,
             state: cell?.state ?? "none",
             ...(cell?.reason === undefined ? {} : { reason: cell.reason }),
+            ...(cell?.state === "part" && cell.unconfirmed !== undefined
+              ? { unconfirmed: cell.unconfirmed }
+              : {}),
             ...(from === undefined ? {} : { moved_from: from }),
           };
         }),
@@ -834,10 +904,13 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
             value: m.measures[measure.id]?.value ?? null,
             unit: measure.unit,
           })),
+        observed: Object.keys(r.observed).filter((name) =>
+          lanesOf(declared.get(name)?.lane).includes(lane.id),
+        ),
         flags: {
           live: cellOf(lane.id, "06")?.state === "done",
           blocked: cells.some((cell) => cell?.state === "blocked"),
-          unverified: cells.some((cell) => cell?.state === "unverified"),
+          unverified: cells.some((cell) => cell !== undefined && toConfirm(cell)),
         },
       };
     }),
@@ -932,9 +1005,15 @@ function httpOf(o: DeclaredObservation | undefined, value: unknown): BoardPageHt
     words?: boolean[];
     count?: number;
     capture?: string | null;
+    json_count?: number | null;
+    json_capture?: string | number | boolean | null;
   };
   const reads =
-    o.words !== undefined || o.count_pattern !== undefined || o.capture_pattern !== undefined;
+    o.words !== undefined ||
+    o.count_pattern !== undefined ||
+    o.capture_pattern !== undefined ||
+    o.json_count_pointer !== undefined ||
+    o.json_capture_pointer !== undefined;
   const read = v.status >= 200 && v.status <= 299;
   const body = read
     ? {
@@ -943,6 +1022,8 @@ function httpOf(o: DeclaredObservation | undefined, value: unknown): BoardPageHt
           : { words: o.words.map((word, i) => ({ word, found: v.words?.[i] === true })) }),
         ...(o.count_pattern === undefined ? {} : { count: v.count as number }),
         ...(o.capture_pattern === undefined ? {} : { capture: v.capture ?? null }),
+        ...(o.json_count_pointer === undefined ? {} : { json_count: v.json_count ?? null }),
+        ...(o.json_capture_pointer === undefined ? {} : { json_capture: v.json_capture ?? null }),
       }
     : null;
   return {

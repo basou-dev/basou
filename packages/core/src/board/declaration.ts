@@ -24,12 +24,15 @@ import { z } from "zod";
  * of integers and other measures (`total`) as measures, a measure drawn in
  * more than one lane (`lane` as a list), a measure id and an observation key
  * of words joined by '.', and the files that mark a registered component
- * (`components.<key>.marker`).
+ * (`components.<key>.marker`); and 4, which adds the lanes whose section of
+ * the board page draws an observation (`lane`), notes shared by several
+ * observations (`observe_groups`), and what an `http` observation reads off
+ * a body that is JSON (`json_count_pointer` and `json_capture_pointer`).
  */
-export const BOARD_VERSION = 3;
+export const BOARD_VERSION = 4;
 
 /** The board versions this basou reads. A version is added here, never removed. */
-export const BOARD_VERSIONS = [1, 2, 3] as const;
+export const BOARD_VERSIONS = [1, 2, 3, 4] as const;
 
 /** The stage ids of every board. Their order is fixed; a board sets only their meanings. */
 export const BOARD_STAGE_IDS = ["01", "02", "03", "04", "05", "06"] as const;
@@ -162,11 +165,14 @@ const atText = z
     error: "must be 'worktree' or a git revision with no leading '-', whitespace or ':'",
   });
 
-const jsonPointer = z
-  .string()
-  .refine((s) => s === "" || (s.startsWith("/") && !/~(?![01])/.test(s)), {
-    error: "must be a JSON pointer (RFC 6901): empty, or '/' tokens with '~' only as '~0' or '~1'",
-  });
+const JSON_POINTER_ERROR =
+  "must be a JSON pointer (RFC 6901): empty, or '/' tokens with '~' only as '~0' or '~1'";
+
+function isJsonPointer(s: string): boolean {
+  return s === "" || (s.startsWith("/") && !/~(?![01])/.test(s));
+}
+
+const jsonPointer = z.string().refine(isJsonPointer, { error: JSON_POINTER_ERROR });
 
 const sectionSchema = z.strictObject({
   start: regexText,
@@ -189,17 +195,20 @@ const measureCommon = {
   lane: idText.transform((lane) => [lane]).optional(),
 };
 
+// The lanes whose section of the board page draws a measure, or from version
+// 4 an observation: one lane id or a list of them, read as a list.
+const laneList = z
+  .union([idText, z.array(idText).min(1, { error: "must list at least one lane id" })], {
+    error: "must be a lane id or a non-empty list of lane ids",
+  })
+  .transform((lane) => (typeof lane === "string" ? [lane] : lane));
+
 // From version 3, a measure's id may hold '.', and it may be drawn in more
 // than one lane: `lane` is one lane id or a list of them.
 const measureCommonV3 = {
   id: dottedIdText,
   unit: nonEmptyText,
-  lane: z
-    .union([idText, z.array(idText).min(1, { error: "must list at least one lane id" })], {
-      error: "must be a lane id or a non-empty list of lane ids",
-    })
-    .transform((lane) => (typeof lane === "string" ? [lane] : lane))
-    .optional(),
+  lane: laneList.optional(),
 };
 
 const fileScope = {
@@ -633,6 +642,50 @@ const observeSchemaV3 = z.discriminatedUnion("kind", [
   manualObserve.extend(observeV3),
 ]);
 
+// A JSON pointer (RFC 6901) an `http` observation reads a JSON body by, as a
+// `json_length`'s `pointer` is written. It reaches the command as one
+// single-quoted word too, so it is held as every value of a command is: no
+// control character and no "'". It starts with '/' or is empty, so it never
+// starts with '-'.
+const httpJsonPointer = z.string().superRefine((s, ctx) => {
+  const problem = hasControlCharacter(s)
+    ? "must not contain control characters"
+    : s.includes("'")
+      ? `must not contain "'"`
+      : isJsonPointer(s)
+        ? undefined
+        : JSON_POINTER_ERROR;
+  if (problem !== undefined) ctx.addIssue({ code: "custom", message: problem });
+});
+
+// From version 4, every observation may name the lanes whose section of the
+// board page draws it, as a measure does, and an `http` observation may read
+// a JSON body by a pointer: what to count there, and what value to take.
+const observeV4 = { ...observeV3, lane: laneList.optional() };
+
+const observeSchemaV4 = z.discriminatedUnion("kind", [
+  npmVersionObserve.extend(observeV4),
+  githubReleaseObserve.extend(observeV4),
+  githubOpenIssuesObserve.extend(observeV4),
+  githubOpenPrsObserve.extend(observeV4),
+  githubCiObserve.extend(observeV4),
+  githubCheckObserve.extend(observeV4),
+  pageVersionObserve.extend(observeV4),
+  httpObserve.extend({
+    ...observeV4,
+    json_count_pointer: httpJsonPointer.optional(),
+    json_capture_pointer: httpJsonPointer.optional(),
+  }),
+  manualObserve.extend(observeV4),
+]);
+
+// From version 4, observations named together by their keys, with what to
+// mind when making each of them. A later version may give a group more keys.
+const observeGroupSchema = z.strictObject({
+  keys: z.array(dottedIdText).min(1, { error: "must list at least one observation key" }),
+  notes: z.array(nonEmptyText).min(1, { error: "must list at least one note" }),
+});
+
 const stageSchemaV1 = z.strictObject({ meaning: nonEmptyText });
 
 const stageSchemaV2 = z.strictObject({
@@ -644,7 +697,7 @@ const stageSchemaV2 = z.strictObject({
 const stagesOf = <S extends z.ZodType>(stage: S) =>
   z.strictObject({ "01": stage, "02": stage, "03": stage, "04": stage, "05": stage, "06": stage });
 
-// The versions this basou reads, as a sentence says them: "1, 2 or 3".
+// The versions this basou reads, as a sentence says them: "1, 2, 3 or 4".
 const READ_VERSIONS = `${BOARD_VERSIONS.slice(0, -1).join(", ")} or ${BOARD_VERSIONS.at(-1)}`;
 
 const boardVersionText = z.literal(BOARD_VERSIONS, {
@@ -744,15 +797,32 @@ const boardSchemaV3 = z.strictObject({
   observe: z.array(observeSchemaV3).default([]),
 });
 
+// No default for `observe_groups`: a board that does not write it holds none,
+// and an empty list is refused, so it is written or it is not.
+const boardSchemaV4 = z.strictObject({
+  board_version: boardVersionText,
+  title: nonEmptyText,
+  stages: stagesOf(stageSchemaV2),
+  ...boardFieldsOf(measureSchemaV3, dottedIdText, componentSchemaV3),
+  observe: z.array(observeSchemaV4).default([]),
+  observe_groups: z
+    .array(observeGroupSchema)
+    .min(1, { error: "must list at least one group" })
+    .optional(),
+});
+
 /**
  * A declaration as read, whatever its version: one of version 1 has no
- * observations and no stage has `look` or `notes`, and one of version 1 or 2
+ * observations and no stage has `look` or `notes`, one of version 1 or 2
  * has no `http` or `github_check` observation, no observation with `notes`,
  * no `file_name`, `file_paths` or `total` measure, no measure of more than
  * one lane, no measure id or observation key with '.', and no component with
- * a `marker`. A measure's `lane` is a list whatever the version.
+ * a `marker`, and one of version 1 to 3 has no observation with a `lane`, no
+ * `observe_groups` and no `http` observation with a `json_count_pointer` or
+ * a `json_capture_pointer`. A measure's `lane`, and an observation's, is a
+ * list whatever the version.
  */
-export type BoardDeclaration = z.output<typeof boardSchemaV3>;
+export type BoardDeclaration = z.output<typeof boardSchemaV4>;
 export type BoardMeasure = BoardDeclaration["measures"][number];
 export type BoardMeasureKind = BoardMeasure["kind"];
 /** One entry of `observe`: what to observe outside basou, and the key it is recorded under. */
@@ -767,7 +837,11 @@ export type BoardObserveKind = BoardObserve["kind"];
  */
 export type BoardDeclarationSnapshot = Omit<BoardDeclaration, "board_version">;
 
-/** The snapshot of a declaration: every key but `board_version`. */
+/**
+ * The snapshot of a declaration: every key but `board_version`, and
+ * `observe_groups` only when the board declares it, so that a board that
+ * uses nothing of version 4 has the same snapshot at version 3 and 4.
+ */
 export function boardDeclarationSnapshot(d: BoardDeclaration): BoardDeclarationSnapshot {
   return {
     title: d.title,
@@ -779,6 +853,7 @@ export function boardDeclarationSnapshot(d: BoardDeclaration): BoardDeclarationS
     axis: d.axis,
     effort: d.effort,
     observe: d.observe,
+    ...(d.observe_groups === undefined ? {} : { observe_groups: d.observe_groups }),
   };
 }
 
@@ -881,7 +956,13 @@ export function parseBoardDeclaration(
 
 // The schema of each version this basou reads.
 function schemaOf(version: number) {
-  return version === 1 ? boardSchemaV1 : version === 2 ? boardSchemaV2 : boardSchemaV3;
+  return version === 1
+    ? boardSchemaV1
+    : version === 2
+      ? boardSchemaV2
+      : version === 3
+        ? boardSchemaV3
+        : boardSchemaV4;
 }
 
 /**
@@ -894,6 +975,7 @@ export const BOARD_DECLARATION_SCHEMAS = {
   1: boardSchemaV1,
   2: boardSchemaV2,
   3: boardSchemaV3,
+  4: boardSchemaV4,
 } as const;
 
 function parseAs(
@@ -906,7 +988,9 @@ function parseAs(
       ? { ok: true, declaration: { ...parsed.data, observe: [] } }
       : { ok: false, issues: parsed.error.issues };
   }
-  const parsed = (version === 2 ? boardSchemaV2 : boardSchemaV3).safeParse(raw);
+  const parsed = (
+    version === 2 ? boardSchemaV2 : version === 3 ? boardSchemaV3 : boardSchemaV4
+  ).safeParse(raw);
   return parsed.success
     ? { ok: true, declaration: { ...parsed.data, measures: parsed.data.measures.map(withGroup) } }
     : { ok: false, issues: parsed.error.issues };
@@ -1118,12 +1202,14 @@ function keysOfKind(
   path: readonly PropertyKey[],
 ): { kind: string; keys: string[] } | undefined {
   if (path.length !== 2 || typeof path[1] !== "number") return undefined;
-  const newest = typeof version !== "number" || version >= 3;
+  const read = typeof version === "number" ? version : BOARD_VERSION;
   const kinds =
     path[0] === "measures"
-      ? (newest ? measureSchemaV3 : measureSchemaV1).options
-      : path[0] === "observe" && version !== 1
-        ? (newest ? observeSchemaV3 : observeSchemaV2).options
+      ? (read >= 3 ? measureSchemaV3 : measureSchemaV1).options
+      : path[0] === "observe" && read !== 1
+        ? read >= 4
+          ? observeSchemaV4.options
+          : (read >= 3 ? observeSchemaV3 : observeSchemaV2).options
         : undefined;
   const kind = valueAt(raw, [...path, "kind"]);
   if (kinds === undefined || typeof kind !== "string") return undefined;
@@ -1194,10 +1280,11 @@ function captureGroups(pattern: string): number | undefined {
 // reported even when the shape check found problems elsewhere. Anything the
 // shape check already refuses is skipped here: a list that is not a list, a
 // key the kind does not take, a value of the wrong type or form. What a later
-// version reads is not skipped in a board of version 1 or 2 (a measure's list
-// of lanes, a total's terms, a measure id with '.', a component's marker): it
-// is held against the rest of the board as the later version holds it,
-// beside the line saying which version reads it.
+// version reads is not skipped in a board of an earlier version (a measure's
+// list of lanes, a total's terms, a measure id with '.', a component's
+// marker, an observation's lanes, the keys of observe_groups): it is held
+// against the rest of the board as the later version holds it, beside the
+// line saying which version reads it.
 function crossCheck(raw: Record<string, unknown>, context: BoardDeclarationContext): string[] {
   const errors: string[] = [];
 
@@ -1221,11 +1308,30 @@ function crossCheck(raw: Record<string, unknown>, context: BoardDeclarationConte
   const laneIds = idsOf("lanes", "lane");
   const measureIds = idsOf("measures", "measure");
   idsOf("ratios", "ratio");
+  // The lanes of a measure, or of an observation, each a lane of the board
+  // and none twice.
+  const checkLanes = (at: string, lane: unknown): void => {
+    if (laneIds === undefined) return;
+    if (typeof lane === "string" && isId(lane) && !laneIds.has(lane)) {
+      errors.push(`${at}.lane: no lane has the id '${lane}'`);
+    }
+    if (!Array.isArray(lane)) return;
+    const seen = new Set<string>();
+    lane.forEach((id: unknown, j) => {
+      if (typeof id !== "string" || !isId(id)) return;
+      if (seen.has(id)) errors.push(`${at}.lane[${j}]: '${id}' is listed twice`);
+      else if (!laneIds.has(id)) errors.push(`${at}.lane[${j}]: no lane has the id '${id}'`);
+      seen.add(id);
+    });
+  };
   // A version 1 file has no observations: its `observe` is refused as a key.
   if (raw.board_version !== 1) {
-    idsOf("observe", "observation", "key");
-    // The value holds one answer for each word, in the order declared.
+    // No `observe` is the default, none.
+    const observeKeys =
+      raw.observe === undefined ? new Set<string>() : idsOf("observe", "observation", "key");
     for (const [i, o] of entries(raw, "observe") ?? []) {
+      checkLanes(`observe[${i}]`, o.lane);
+      // The value holds one answer for each word, in the order declared.
       if (o.kind !== "http" || !Array.isArray(o.words)) continue;
       const seen = new Map<string, number>();
       o.words.forEach((word: unknown, j) => {
@@ -1233,6 +1339,31 @@ function crossCheck(raw: Record<string, unknown>, context: BoardDeclarationConte
         const first = seen.get(word);
         if (first === undefined) seen.set(word, j);
         else errors.push(`observe[${i}].words[${j}]: duplicate word (first at words[${first}])`);
+      });
+    }
+    // Each key a group names is an observation's, once in the group, and no
+    // two groups name the same keys, in whatever order: a group has no name
+    // but its keys, which would then not tell the two apart.
+    const groupsByKeys = new Map<string, number>();
+    for (const [i, group] of entries(raw, "observe_groups") ?? []) {
+      if (!Array.isArray(group.keys)) continue;
+      if (group.keys.every((key: unknown) => typeof key === "string")) {
+        const named = [...new Set(group.keys as string[])].sort().join("\0");
+        const first = groupsByKeys.get(named);
+        if (first === undefined) groupsByKeys.set(named, i);
+        else {
+          errors.push(`observe_groups[${i}].keys: the same keys as observe_groups[${first}]`);
+        }
+      }
+      const seen = new Set<string>();
+      group.keys.forEach((key: unknown, j) => {
+        if (typeof key !== "string" || !DOTTED_ID_PATTERN.test(key)) return;
+        const at = `observe_groups[${i}].keys[${j}]`;
+        if (seen.has(key)) errors.push(`${at}: '${key}' is listed twice`);
+        else if (observeKeys !== undefined && !observeKeys.has(key)) {
+          errors.push(`${at}: no observation has the key '${key}'`);
+        }
+        seen.add(key);
       });
     }
   }
@@ -1257,19 +1388,7 @@ function crossCheck(raw: Record<string, unknown>, context: BoardDeclarationConte
     ) {
       errors.push(`${at}.repo: '${repo}' is not a repo path in the manifest (${declared})`);
     }
-    const lane = stringAt(measure, "lane");
-    if (laneIds !== undefined && isId(lane) && !laneIds.has(lane)) {
-      errors.push(`${at}.lane: no lane has the id '${lane}'`);
-    }
-    if (laneIds !== undefined && Array.isArray(measure.lane)) {
-      const seen = new Set<string>();
-      measure.lane.forEach((id: unknown, j) => {
-        if (typeof id !== "string" || !isId(id)) return;
-        if (seen.has(id)) errors.push(`${at}.lane[${j}]: '${id}' is listed twice`);
-        else if (!laneIds.has(id)) errors.push(`${at}.lane[${j}]: no lane has the id '${id}'`);
-        seen.add(id);
-      });
-    }
+    checkLanes(at, measure.lane);
     if (
       measure.kind === "file_name" &&
       measure.pattern === undefined &&
