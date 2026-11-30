@@ -213,6 +213,8 @@ export function boardGuide(input: BoardGuideInput): string {
     "4. Do the decisions recorded hold anything that should move the axis (a new surface, a new base, something decided not to build)?",
     "5. If the last review was by another model: does anything in how the lanes are cut or worded need fixing now? Change nothing only to make it look new; change only what is worth losing the comparison with past records.",
     "",
+    "board_version 4 (basou 1.2.0 on) lets an observation name the lanes whose section of the board page draws it (`lane`, as a measure's), gives several observations notes once (`observe_groups`, each group naming them by `keys`), and lets an `http` observation read a body that is JSON (`json_count_pointer` and `json_capture_pointer`). A board of an earlier version that needs one of them raises its `board_version` to 4 in this review: an earlier basou refuses a board of version 4, so where the board is shared through git with other hosts, check first that each has basou 1.2.0 or later. Raising it moves the digest, and the next measurement shows `board_version` among the values that moved. A board that needs none of them may stay at its version.",
+    "",
     referenceLine(input),
     "",
     'Apply nothing until the operator approves. Then edit board.yaml, measure again from step 2 (the digest moves with the declaration), and give the record an `axis_review`: `{ "triggers": [every letter that led to it], "summary": "what was reviewed and decided" }`. Raise `axis.version` when a lane is added or removed or a stage\'s condition changes, and name the commit `axis review v<version>`. Give `axis_review` even when nothing changed: the next (b) counts from it. Registering a component only to silence (a) is not a review. The model is part of what is measured: when the model that judges changes after step 2, measure again with its `--model`. When that measurement no longer asks for a review (the new model is the one that reviewed last), a review already made still goes in `axis_review` with the letters that led to it, and its summary says the model changed: the page shows it beside an axis that needs no review.',
@@ -220,7 +222,7 @@ export function boardGuide(input: BoardGuideInput): string {
   );
 
   line("### 3. Observe outside basou", "");
-  observeSteps(d.observe, go, line, block);
+  observeSteps(d.observe, d.observe_groups ?? [], go, line, block);
 
   line("### 4. Judge every lane at every stage", "");
   judging(d, line);
@@ -235,7 +237,7 @@ export function boardGuide(input: BoardGuideInput): string {
     );
   } else {
     line(
-      `The previous record is ${lastId}. Its state and reason are beside each cell of the template in step 6, for reference only: judge each cell again. A cell that moved needs a reason the prose can state; if you cannot state it, the judgement is early. \`record --dry-run\` (step 7) lists the cells that moved.`,
+      `The previous record is ${lastId}. Its state, reason and unconfirmed are beside each cell of the template in step 6, for reference only: judge each cell again. A cell that moved needs a reason the prose can state; if you cannot state it, the judgement is early. \`record --dry-run\` (step 7) lists the cells that moved.`,
       "",
     );
   }
@@ -247,7 +249,7 @@ export function boardGuide(input: BoardGuideInput): string {
     "",
     "- `measure_digest`: the `digest` of `$W/measure.json`.",
     '- `observed`: when the board declares observations, one entry per declared observation, under its key, each as step 3 says; nothing else and nothing left out, or record refuses it. An observation made has no `error`; one not made has `"value": null`, an `error` and the `observed_at` of when it was tried. The template leaves each `observed_at` empty: fill every one. With none declared, `observed` may stay empty.',
-    "- `cells`: every lane at every stage. Set each `state` and delete each `previous`: record refuses a cell with an empty state or a `previous`. `blocked`, `shelved` and `unverified` need a `reason`.",
+    "- `cells`: every lane at every stage. Set each `state` and delete each `previous`: record refuses a cell with an empty state or a `previous`. `blocked`, `shelved` and `unverified` need a `reason`. Only a `part` cell takes an `unconfirmed` (from basou 1.2.0): what of the condition could not be confirmed, and who or what could confirm it. A basou before 1.2.0 refuses it, and its template does not carry it over: where this board is shared through git with hosts that record it too, keep every one of them at 1.2.0 or later to keep writing it.",
     `- \`prose\`: \`summary\`, \`lanes\`, \`operator_turns\` as \`{ "text", "source" }\` and \`footnotes\`, all plain strings (HTML is shown as text; only \`\` \`code\` \`\` is drawn as code). Do not repeat what basou draws (the heading, the tiles, the period and effort, the matrix, the measures, the ratios, the repos, the components, the axis version and the model). Do not start a lane's prose with its \`about\`: the page draws the about right before it. Give \`lanes\` an entry only for a lane you have something to say about (an empty string is drawn as an empty paragraph); the lane ids are ${d.lanes.map((l) => `\`${l.id}\``).join(", ")}. Write a decision or task id in full, all 26 characters after \`decision_\` or \`task_\`: basou prints some of them short, and a short one can match more than one, a voided decision among them.`,
     '- `axis_review`: null, or `{ "triggers": [...], "summary": "..." }` as step 2b says.',
     "",
@@ -338,7 +340,7 @@ export function boardGuide(input: BoardGuideInput): string {
     "2. Summary: `prose.summary`, what matters this time and what moved since the last record. basou draws the tiles.",
     "3. Reach matrix: your `cells`. basou draws the legend, the order anomalies and the cells that moved.",
     "4. Each lane: `prose.lanes`. For a stuck lane, one sentence on what would move it, with the measured values it rests on.",
-    "5. Observed outside: your `observed`. basou draws each value as its kind reads, with what it looks at, its notes and whether it moved since the last record.",
+    "5. Observed outside: your `observed`. basou draws each value as its kind reads, with what it looks at, its notes, the notes of its groups and whether it moved since the last record, and one with a `lane` in each of those lanes' sections too.",
     "6. Period and effort: basou draws it. Write nothing that gives the numbers a meaning.",
     "7. Operator's turns: `prose.operator_turns`, the items waiting for a ruling (not for implementation), the ones that move most first, each with its source (a decision or task id, a pull request) in `source`. This is what is read most: what the operator can do to move the board.",
     "8. Measures: basou draws every measure, its value and how it moved since the last record.",
@@ -462,13 +464,14 @@ function axisLine(input: BoardGuideInput): string {
 // How each declared observation is made, and how it is written down.
 function observeSteps(
   observe: readonly BoardObserve[],
+  groups: NonNullable<BoardDeclaration["observe_groups"]>,
   go: string,
   line: (...lines: string[]) => void,
   block: (...lines: string[]) => void,
 ): void {
   if (observe.length === 0) {
     line(
-      "This board declares nothing to observe outside basou. If a lane reaches its users through something outside the repos (a package registry, a release, a site, a production database), declare it under `observe` (board_version 2 on, and 3 for `http`, `github_check`, an observation's `notes` and a key with `.`) through an axis review (step 2b).",
+      "This board declares nothing to observe outside basou. If a lane reaches its users through something outside the repos (a package registry, a release, a site, a production database), declare it under `observe` (board_version 2 on, 3 for `http`, `github_check`, an observation's `notes` and a key with `.`, and 4 for an observation's `lane`, `observe_groups` and an `http` observation's `json_count_pointer` and `json_capture_pointer`) through an axis review (step 2b).",
       "",
     );
     return;
@@ -489,6 +492,25 @@ function observeSteps(
       "Before the first `http` observation, write the script that reads what its GET got. It is basou's own, the same for every `http` observation, and its name changes with what it holds:",
     );
     block(`${go} && printf '%s\\n' '${HTTP_SCRIPT}' > "$W/${HTTP_SCRIPT_FILE}"; echo "exit=$?"`);
+  }
+  // The notes a group gives several observations, said once, and pointed to
+  // from each observation the group names.
+  const groupsOf = new Map<string, string[]>();
+  if (groups.length > 0) {
+    line("What to mind when making several of them, said once for those it names:", "");
+    for (const group of groups) {
+      const named = group.keys.map(codeSpan).join(", ");
+      const [first, ...rest] = group.notes;
+      if (rest.length === 0) line(`- mind, for ${named}: ${shown(first ?? "")}`);
+      else {
+        line(`- mind, for ${named}:`);
+        for (const note of group.notes) line(`  - ${shown(note)}`);
+      }
+      for (const key of new Set(group.keys)) {
+        groupsOf.set(key, [...(groupsOf.get(key) ?? []), named]);
+      }
+    }
+    line("");
   }
   for (const o of observe) {
     line(`#### \`${o.key}\` (${o.kind})`, "");
@@ -553,7 +575,11 @@ function observeSteps(
         line(`Only the operator can make this one: ${shown(o.how)}`, "");
         break;
     }
+    if (o.lane !== undefined) {
+      line(`- drawn in the lane(s) ${o.lane.map((id) => `\`${id}\``).join(", ")}`);
+    }
     for (const note of o.notes ?? []) line(`- mind: ${shown(note)}`);
+    for (const named of groupsOf.get(o.key) ?? []) line(`- mind: the notes for ${named} above`);
     line("");
   }
 }
@@ -576,7 +602,7 @@ function kindText(kind: BoardObserve["kind"]): string {
     case "page_version":
       return "the first `v<major>.<minor>.<patch>` (with what follows a `-`) a page shows, not right after a letter, digit, underscore or dot, once its generator meta tags are taken out, however they are quoted or cased (they name the site builder's version, not the product's). Value: the version it prints, as a string (such as \"v1.2.3\"). A failed fetch, or no version on the page (exit 1), is a null with that as the error.";
     case "http":
-      return `a GET, following up to ${BOARD_HTTP_MAX_REDIRECTS} redirects, with no \`-f\`: a 4xx or 5xx is a value, not an observation not made (the status is what was observed). The block keeps curl's status line and its exit code in W beside the body, and the script reads them: it prints the whole entry on one line, to put under the key as it is. The value holds \`status\`, \`redirects\` and \`final_url\` (the URL it ended at, with no user, query or fragment: they can carry a token that changes each time, and record refuses a \`final_url\` that has one; a token in the path itself, such as \`;jsessionid=\`, is kept, so make an observation that ends at such a URL \`manual\` instead), and what the observation reads off the body: \`words\`, whether the body holds each word, true or false in the order declared, found as written, character for character, with HTML entities not decoded; \`count\`, how many times the count_pattern matches (0 when it does not); \`capture\`, what the first group of the first match of the capture_pattern holds (null when nothing matches, or when the group takes no part). The patterns are matched against the whole body at once, not line by line as a measure's \`pattern\` is, so \`^\` and \`$\` are the body's start and end. When the status is not 2xx the body is not read, and each read is a null, not a list of nulls: an error page's text is not the page's. When curl exits other than 0 (the name does not resolve, TLS fails, 20 seconds pass, more than ${BOARD_HTTP_MAX_REDIRECTS} redirects: exit 47), its status is not one of an HTTP response (100 to 599, such as a server answering 600), the URL it ended at is not an http or https one, or the body cannot be read, the value is null and the error says why. The line escapes what a terminal would act on or hide (a line separator, a direction mark), as JSON does a line break: the value read is the same.`;
+      return `a GET, following up to ${BOARD_HTTP_MAX_REDIRECTS} redirects, with no \`-f\`: a 4xx or 5xx is a value, not an observation not made (the status is what was observed). The block keeps curl's status line and its exit code in W beside the body, and the script reads them: it prints the whole entry on one line, to put under the key as it is. The value holds \`status\`, \`redirects\` and \`final_url\` (the URL it ended at, with no user, query or fragment: they can carry a token that changes each time, and record refuses a \`final_url\` that has one; a token in the path itself, such as \`;jsessionid=\`, is kept, so make an observation that ends at such a URL \`manual\` instead), and what the observation reads off the body: \`words\`, whether the body holds each word, true or false in the order declared, found as written, character for character, with HTML entities not decoded; \`count\`, how many times the count_pattern matches (0 when it does not); \`capture\`, what the first group of the first match of the capture_pattern holds (null when nothing matches, or when the group takes no part). The patterns are matched against the whole body at once, not line by line as a measure's \`pattern\` is, so \`^\` and \`$\` are the body's start and end. A \`json_count_pointer\` or a \`json_capture_pointer\` (board_version 4 on) reads the body as JSON, once: each is a JSON pointer (RFC 6901), written as a \`json_length\` measure's \`pointer\` is, and points at one place in it, with no filter and no sum. \`json_count\` is how many entries the array, or members the object, it points at has (0 for an empty one); \`json_capture\` is the string (as it is), the number, or the true or false it points at. Each is null, and the other reads are kept, when the body is not JSON, or the pointer points at nothing, at JSON's null, or at what the read does not take: for \`json_count\` anything but an array or an object, for \`json_capture\` an array, an object, a number beyond -9007199254740991 to 9007199254740991 (a large id is better taken as a string by a \`capture_pattern\`), or a string with a control character or one a terminal hides. When the status is not 2xx the body is not read, and each read is a null, not a list of nulls: an error page's text is not the page's. When curl exits other than 0 (the name does not resolve, TLS fails, 20 seconds pass, more than ${BOARD_HTTP_MAX_REDIRECTS} redirects: exit 47), its status is not one of an HTTP response (100 to 599, such as a server answering 600), the URL it ended at is not an http or https one, or the body cannot be read, the value is null and the error says why. The line escapes what a terminal would act on or hide (a line separator, a direction mark), as JSON does a line break: the value read is the same.`;
     case "manual":
       return "only the operator can make it. Ask the operator, and do not make it yourself. Ask once, in one message, for all the manual observations of this record: for each key, what they can do as it is written (the line to run and where to run it, or the page to open) and what to send back; when one line answers several keys, give it once and say which keys it answers. With no answer this time, write a null, say so as the error, and give the time you asked as `observed_at`. Source: `the operator`. When the operator tells you to make it yourself, make it as they said and write that in the source instead, such as `ran <the command> as the operator asked`.";
   }
@@ -601,11 +627,11 @@ function judging(d: BoardDeclaration, line: (...lines: string[]) => void): void 
     "The states of a cell, and when to give each (what each state means is fixed in basou's board.md, docs/spec/board.md in its repository, section 3.3):",
     "",
     "- `done` (drawn \u25cf): when the stage's condition is met",
-    "- `part` (\u25d0): when it is met for some of the lane's surfaces or features, not all",
+    "- `part` (\u25d0): when it is met for some of the lane's surfaces or features, not all: when you confirmed it met for at least one surface (or feature). When what is left could not be confirmed, rather than found not met, write in the cell's `unconfirmed` what of it could not be confirmed and who or what could confirm it",
     "- `blocked` (\u25a0): when it is stuck here, what the next step needs missing. Give a reason saying what",
     "- `shelved` (\u2298): when it was stopped on purpose, by a settled decision. Give a reason naming that decision. Not a failure",
     "- `none` (\u25cb): when it is not started",
-    "- `unverified` (?): when you cannot confirm it from where you judge: a run only another workspace can make, or a screen only the operator can see and did not check this time. Give a reason saying who or what could confirm it. Not when this board could check it and you did not: measure it, or say in a footnote why not. When the operator did check, judge by what they saw. A screen the operator would check at every record is better declared as a `manual` observation (through step 2b): their answer is then kept in the record",
+    "- `unverified` (?): when you confirmed it met for no surface, and a surface is left that you cannot confirm from where you judge (a run only another workspace can make, or a screen only the operator can see and did not check this time), a surface you checked and found not met included. Give a reason saying who or what could confirm it. Not when this board could check it and you did not: measure it, or say in a footnote why not. When the operator did check, judge by what they saw. A screen the operator would check at every record is better declared as a `manual` observation (through step 2b): their answer is then kept in the record",
     "",
     "Principles:",
     "",
@@ -617,7 +643,7 @@ function judging(d: BoardDeclaration, line: (...lines: string[]) => void): void 
     "6. When a number falls, find out why. Counts of files or commands rarely fall: the measuring may have broken, or a repo is in another state. Decisions and output tokens fall when `basou refresh` re-imports sessions and leaves out what their transcripts copied from an older one: its line says how many fewer. When you know why a number fell, say so in `prose.footnotes`: the next one to judge cannot see the views the refresh overwrote.",
     "7. Do not bend a stage to get a record through. A stage left behind before a later one done is recorded as an order anomaly and shown, not refused: if that is the fact, write it.",
     "",
-    "Where judging goes wrong most: 04 taken for 05; uncommitted work counted as 04; `blocked` and `shelved` mixed up (stuck, or stopped on purpose); what cannot be confirmed pushed into `part` or `blocked` instead of `unverified`; a stage given generously.",
+    "Where judging goes wrong most: 04 taken for 05; uncommitted work counted as 04; `blocked` and `shelved` mixed up (stuck, or stopped on purpose); `unverified` given where a surface was confirmed met (that is `part`, with `unconfirmed`); `part` given where no surface was confirmed met; what cannot be confirmed pushed into `blocked`; a stage given generously.",
     "",
     "The lanes, in the board's order, with what to mind for each:",
     "",
@@ -666,8 +692,10 @@ function sourceOf(o: BoardObserve): string {
 // leaves in W (curl's exit code, its status line and the body), and prints
 // the observation's entry for the record's input on one line: the value, or a
 // null and why. The arguments come after `--`, so none is read as an option of
-// node's: where the files are, the URL (the source), the count_pattern and the
-// capture_pattern (each '' when not declared), and the words. Curl's status
+// node's: where the files are, the URL (the source), the count_pattern, the
+// capture_pattern, the json_count_pointer and the json_capture_pointer (each
+// '' when not declared; a pointer as a JSON string, so that the whole body's
+// pointer "" is not taken for none), and the words. Curl's status
 // line is read from a file, never passed as an argument: the URL it ended at
 // is not a value of the declaration's. Of that URL only the scheme, the host
 // (with a port that is not the scheme's own) and the path are kept: a user, a
@@ -678,13 +706,22 @@ function sourceOf(o: BoardObserve): string {
 // a leading BOM taken off; nothing else of it is decoded.
 // An empty match would count positions, not matches: it is no observation,
 // and so is a status no response has (curl prints what a server answers, 600
-// too). The line escapes what a terminal would act on or hide, as jsonText
-// does. Written with no ' and no backslash, so that it is one single-quoted
-// word.
+// too). A pointer reads a body that is JSON, parsed once, as a json_length
+// reads a file: an array by a position written as a whole number with no
+// leading 0, an object by a member of its own; a body that is not JSON, or a
+// pointer that points at nothing or at what the value does not take, gives a
+// null for that read alone. What a json_capture takes: a string with no
+// control character and none a terminal hides, a number a double holds as
+// exactly as an integer, and true or false; anything else is null, so that
+// what the script prints is what record takes. The line escapes what a
+// terminal would act on or hide, as jsonText does. Written with no ' and no
+// backslash, so that it is one single-quoted word.
 const HTTP_SCRIPT = [
   'const fs = require("fs");',
-  'const [at, url, count, capture, ...words] = process.argv.slice(process.argv.indexOf("--") + 1);',
+  'const [at, url, count, capture, jsonCount, jsonCapture, ...words] = process.argv.slice(process.argv.indexOf("--") + 1);',
   "const hidden = (n) => (n >= 0x7f && n <= 0x9f) || n === 0x61c || (n >= 0x200b && n <= 0x200f) || (n >= 0x2028 && n <= 0x202e) || (n >= 0x2060 && n <= 0x2069) || n === 0xfeff;",
+  "const plain = (s) => [...s].every((c) => c.codePointAt(0) > 0x1f && !hidden(c.codePointAt(0)));",
+  'const point = (doc, p) => { if (p === "") return doc; let c = doc; for (const raw of p.slice(1).split("/")) { const k = raw.replace(/~1/g, "/").replace(/~0/g, "~"); if (Array.isArray(c)) { if (!/^(0|[1-9][0-9]*)$/.test(k)) return undefined; c = c[Number(k)]; } else if (c !== null && typeof c === "object") { if (!Object.hasOwn(c, k)) return undefined; c = c[k]; } else return undefined; } return c; };',
   'const shown = (s) => [...s].map((c) => (hidden(c.codePointAt(0)) ? String.fromCharCode(92) + "u" + c.codePointAt(0).toString(16).padStart(4, "0") : c)).join("");',
   "const print = (value, error) => console.log(shown(JSON.stringify({ value, observed_at: new Date().toISOString(), source: url, ...(error === undefined ? {} : { error }) })));",
   "const read = () => {",
@@ -699,10 +736,13 @@ const HTTP_SCRIPT = [
   'const v = { status, redirects: Number(m[2]), final_url: u.protocol + "//" + u.host + u.pathname };',
   "const ok = status >= 200 && status <= 299;",
   'let t = "";',
-  'if (ok && (words.length > 0 || count !== "" || capture !== "")) { try { t = fs.readFileSync(at + ".body", "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; } if (t.charCodeAt(0) === 0xfeff) t = t.slice(1); }',
+  'if (ok && (words.length > 0 || count !== "" || capture !== "" || jsonCount !== "" || jsonCapture !== "")) { try { t = fs.readFileSync(at + ".body", "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; } if (t.charCodeAt(0) === 0xfeff) t = t.slice(1); }',
   "if (words.length > 0) v.words = ok ? words.map((w) => t.includes(w)) : null;",
   `if (count !== "") { if (!ok) v.count = null; else { let n = 0; for (const x of t.matchAll(new RegExp(count, "${BOARD_HTTP_COUNT_FLAGS}"))) { if (x[0] === "") return print(null, "the count_pattern matched an empty string at " + x.index); n++; } v.count = n; } }`,
   `if (capture !== "") { const x = ok ? new RegExp(capture, "${BOARD_HTTP_CAPTURE_FLAGS}").exec(t) : null; v.capture = x === null || x[1] === undefined ? null : x[1]; }`,
+  'let doc; let json = false; if (ok && (jsonCount !== "" || jsonCapture !== "")) { try { doc = JSON.parse(t); json = true; } catch { json = false; } }',
+  'if (jsonCount !== "") { const x = json ? point(doc, JSON.parse(jsonCount)) : undefined; v.json_count = Array.isArray(x) ? x.length : x !== null && typeof x === "object" ? Object.keys(x).length : null; }',
+  'if (jsonCapture !== "") { const x = json ? point(doc, JSON.parse(jsonCapture)) : undefined; v.json_capture = typeof x === "boolean" || (typeof x === "number" && Math.abs(x) <= Number.MAX_SAFE_INTEGER) || (typeof x === "string" && plain(x)) ? x : null; }',
   "return print(v);",
   "};",
   'try { read(); } catch { print(null, "what curl left in W could not be read"); }',
@@ -766,16 +806,33 @@ function httpSteps(
   line: (...lines: string[]) => void,
   block: (...lines: string[]) => void,
 ): void {
+  const pointed = (pointer: string) =>
+    pointer === "" ? "the whole body" : `the pointer ${codeSpan(pointer)}`;
   const reads = [
     ...(o.words === undefined ? [] : [`\`words\` ${o.words.map(codeSpan).join(", ")}`]),
     ...(o.count_pattern === undefined ? [] : [`\`count\` of ${codeSpan(o.count_pattern)}`]),
     ...(o.capture_pattern === undefined ? [] : [`\`capture\` of ${codeSpan(o.capture_pattern)}`]),
+    ...(o.json_count_pointer === undefined
+      ? []
+      : [`\`json_count\` at ${pointed(o.json_count_pointer)}`]),
+    ...(o.json_capture_pointer === undefined
+      ? []
+      : [`\`json_capture\` at ${pointed(o.json_capture_pointer)}`]),
   ];
   line(
     `A GET of ${codeSpan(o.url)}${reads.length > 0 ? `, reading off a 2xx body ${reads.join(", ")}` : ""}:`,
   );
   const at = `"$W/http-${o.key}`;
-  const args = [o.url, o.count_pattern ?? "", o.capture_pattern ?? "", ...(o.words ?? [])];
+  // A pointer as a JSON string: the whole body's "" is then not '' (none).
+  const pointer = (p: string | undefined) => (p === undefined ? "" : jsonText(p));
+  const args = [
+    o.url,
+    o.count_pattern ?? "",
+    o.capture_pattern ?? "",
+    pointer(o.json_count_pointer),
+    pointer(o.json_capture_pointer),
+    ...(o.words ?? []),
+  ];
   block(
     `${go} && { rm -f ${at}.body"; curl -g -sS -L --max-redirs ${BOARD_HTTP_MAX_REDIRECTS} --max-time 20 -o ${at}.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' ${shellWord(o.url)} > ${at}.meta"; echo "$?" > ${at}.exit"; node "$W/${HTTP_SCRIPT_FILE}" -- ${at}" ${args.map(shellWord).join(" ")}; }; echo "exit=$?"`,
   );
@@ -788,13 +845,14 @@ function httpSteps(
 // The record's input to fill in: the previous record's cells beside each
 // (null where it has none), or no `previous` with no previous record.
 function templateOf(d: BoardDeclaration, previous: BoardPreviousRecords): string {
-  const before = new Map<string, { state: string; reason?: string }>();
+  const before = new Map<string, { state: string; reason?: string; unconfirmed?: string }>();
   if (previous.last.status === "found") {
     for (const cell of previous.last.record.cells) {
-      const reason = (cell as { reason?: unknown }).reason;
+      const { reason, unconfirmed } = cell as { reason?: unknown; unconfirmed?: unknown };
       before.set(`${cell.lane}\0${cell.stage}`, {
         state: cell.state,
         ...(typeof reason === "string" ? { reason } : {}),
+        ...(typeof unconfirmed === "string" ? { unconfirmed } : {}),
       });
     }
   }
@@ -846,7 +904,7 @@ function undeclared(
     `This workspace (${shown(input.anchor)}) declares no board at board/board.yaml. \`basou view\`'s /board page already draws what can be measured without one (the period and effort, the repos, the trail, the components). A judged board (the reach matrix, the lanes, the operator's turns) needs a declaration first.`,
     "",
     "1. Check that no one outside can read this repo: records hold what the trail holds (open tracks, time worked, model names). Step 9 (f) of this guide, once a board is declared, says how; on GitHub it is visibility PRIVATE, no collaborator but the owner and you (the account gh is signed in as), and no invitation. Never keep a board in a repo shared with a client. When this repo is also what a public site or package is built from, check too that board/ stays out of what is built and published (a generator that copies the repo's root into the site publishes the records); when it cannot be checked, ask the operator before going on.",
-    "2. Print a board to start from, and save it only where no board is. Never print it straight into board/board.yaml: the shell empties that file before init runs.",
+    "2. Print a board to start from, and save it only where no board is. Never print it straight into board/board.yaml: the shell empties that file before init runs. It is of board_version 4, which a basou before 1.2.0 refuses: a board that uses nothing version 4 adds (an observation's `lane`, `observe_groups`, an `http` observation's `json_count_pointer` and `json_capture_pointer`) can say `board_version: 3`, and is then read by those too.",
   );
   block(`${go} && ${BOARD_INIT_SAVE}; echo "exit=$?"`);
   line(

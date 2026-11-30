@@ -285,6 +285,23 @@ function byName(list: unknown, field: string): Map<string, unknown> | undefined 
   return out;
 }
 
+// The groups of observe_groups by the keys each names, in their order and
+// joined by ", ", which name a group as it has no name of its own; undefined
+// when an entry is not an object with a list of strings as its keys, or two
+// name the same keys: such a list is compared whole.
+function byKeys(list: unknown): Map<string, unknown> | undefined {
+  if (!Array.isArray(list)) return undefined;
+  const out = new Map<string, unknown>();
+  for (const entry of list) {
+    if (!isRecord(entry) || !Array.isArray(entry.keys)) return undefined;
+    if (!entry.keys.every((key) => typeof key === "string")) return undefined;
+    const name = entry.keys.join(", ");
+    if (out.has(name)) return undefined;
+    out.set(name, entry);
+  }
+  return out;
+}
+
 /**
  * Where the declaration a board is measured by now differs from the one the
  * previous record holds, in the order the declaration holds its keys, then
@@ -292,7 +309,9 @@ function byName(list: unknown, field: string): Map<string, unknown> | undefined 
  * their defaults filled in, and a record of version 1 with `observe` as `[]`.
  * A list whose entries name themselves is compared entry by entry (lanes,
  * measures and ratios by id, observations by key, and the lanes' order on its
- * own), and any other list whole. Left out is what the measurement's diff
+ * own), and so is `observe_groups`, each group named by the keys it lists, as
+ * `observe_groups[a.b, c]` (a group whose keys changed is removed, and one
+ * with the new keys added); any other list whole. Left out is what the measurement's diff
  * shows already: the title, a measure's unit and lanes (there a lane of one
  * id, as a record of version 1 or 2 holds it, is the list of that one, so
  * moving a board to version 3 shows nothing for that alone), a ratio's
@@ -314,6 +333,18 @@ export function diffDeclarations(before: unknown, after: unknown): BoardDeclarat
     }
     // The measurement's time zone is the one declared, when one is.
     if (rule === "effort.time_zone" && typeof then === "string" && typeof now === "string") return;
+    // A group of observe_groups is named by its keys: one whose keys changed
+    // is another group, the one before removed.
+    if (rule === "observe_groups") {
+      const [old, current] = [byKeys(then), byKeys(now)];
+      if (old !== undefined && current !== undefined) {
+        const names = [...current.keys(), ...[...old.keys()].filter((n) => !current.has(n))];
+        for (const name of names) {
+          walk(old.get(name), current.get(name), `${rule}[]`, `${shown}[${name}]`);
+        }
+        return;
+      }
+    }
     const field = DECLARED_KEYED[rule];
     const [old, current] =
       field === undefined ? [undefined, undefined] : [byName(then, field), byName(now, field)];

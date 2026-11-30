@@ -495,7 +495,7 @@ it does not know and for a subclass of one it does.
 
 `basou board` was experimental from `0.65.0` until `1.1.0` promoted it.
 What is guaranteed is what [board.md](board.md) describes of `board.yaml`
-of `board_version` 1, 2 and 3; of the input `basou board record` reads; of
+of `board_version` 1, 2, 3 and 4; of the input `basou board record` reads; of
 the records it writes and has written (`record_version` 1, 2 and 3); and of
 the output of `basou board measure --json` and `basou board record --json`.
 What an observation's value is, board.md defines and this guarantees; the

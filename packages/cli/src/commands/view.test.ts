@@ -1501,6 +1501,7 @@ describe("basou view: the board page", () => {
       "declaredUrl",
       "observedAtText",
       "movedText",
+      "observedValue",
       "measureText",
       "signed",
       "stateName",
@@ -2430,7 +2431,8 @@ describe("basou view: the board page", () => {
       `Core 03: constructor \u2192 ${S.states.done}`,
     ]);
     expect(drawn.text()).not.toContain("function");
-    // The legend lists the states it knows, each once.
+    // The legend lists the states it knows, each once, and the mark of a
+    // part cell with what is left to confirm.
     const [legend] = drawn.find((n) => n.className === "legend");
     expect(legend?.find((n) => n.className.startsWith("st ")).map((n) => n.className)).toEqual([
       "st done",
@@ -2439,6 +2441,7 @@ describe("basou view: the board page", () => {
       "st shelved",
       "st none",
       "st unverified",
+      "st part unconfirmed",
     ]);
   });
 
@@ -2577,6 +2580,156 @@ describe("basou view: the board page", () => {
     expect(details?.attrs.open).toBeUndefined();
     expect(details?.find((n) => n.tag === "summary").map((n) => n.text())).toEqual([
       "migrations: 2 files",
+    ]);
+  });
+
+  it("draws what a JSON pointer read, the lanes and the groups of an observation, and the notes of each group once", () => {
+    const { call } = drawing(["observations"]);
+    const S = boardPageStrings("en");
+    const DOT = ` ${String.fromCodePoint(0xb7)} `;
+    const made = { observed_at: "2026-11-30T00:00:00Z", source: "https://example.com/api" };
+    const drawn = call("observations", {
+      summary: {
+        text: "",
+        tiles: [],
+        previous_record: "none",
+        observe_groups: [
+          { keys: ["rel", "none"], notes: ["unauthenticated `api`"] },
+          { keys: ["rel"], notes: ["one"] },
+        ],
+        observed: [
+          {
+            name: "rel",
+            value: {},
+            http: {
+              status: 200,
+              redirects: 0,
+              final_url: "https://example.com/api",
+              body: { json_count: 3, json_capture: "v1.2.3" },
+            },
+            kind: "http",
+            looks_at: ["https://example.com/api"],
+            lanes: ["Core", "Docs"],
+            groups: [0, 1],
+            ...made,
+          },
+          {
+            name: "none",
+            value: {},
+            http: {
+              status: 200,
+              redirects: 0,
+              final_url: "https://example.com/api",
+              body: { json_count: null, json_capture: null },
+            },
+            kind: "http",
+            looks_at: ["https://example.com/api"],
+            groups: [0],
+            ...made,
+          },
+          {
+            name: "typed",
+            value: {},
+            http: {
+              status: 200,
+              redirects: 0,
+              final_url: "https://example.com/api",
+              body: { json_capture: 2024 },
+            },
+            ...made,
+          },
+        ],
+      },
+    });
+    const values = drawn.find((n) => n.tag === "td" && n.className === "wrap").map((n) => n.text());
+    expect(values[0]).toBe(`200${DOT}redirects 0${DOT}json_count 3${DOT}json_capture "v1.2.3"`);
+    expect(values[1]).toBe(`200${DOT}redirects 0${DOT}no json_count${DOT}no json_capture`);
+    expect(values[2]).toContain(`json_capture 2024`);
+    const subs = drawn.find((n) => n.className === "sub" && n.tag === "div").map((n) => n.text());
+    expect(subs).toContain(S.observed.lanes.replace("{list}", "Core, Docs"));
+    expect(subs).toContain(`notes [1]${DOT}notes [2]`);
+    expect(subs).toContain("notes [1]");
+    // Each group's notes once, under the table, numbered as the rows mark them.
+    const [groups] = drawn.find((n) => n.tag === "ol");
+    expect(groups?.children.map((li) => li.children[0]?.text())).toEqual(["rel, none", "rel"]);
+    expect(groups?.find((n) => n.tag === "code").map((n) => n.text())).toEqual(["api"]);
+    expect(drawn.text().split("unauthenticated")).toHaveLength(2);
+  });
+
+  it("draws in a lane's section the observations drawn in it, marked new or changed as in the table", () => {
+    const { call } = drawing(["lanes"]);
+    const made = { observed_at: "2026-11-30T00:00:00Z", source: "s" };
+    const drawn = call("lanes", {
+      summary: {
+        observed: [
+          { name: "npm", value: "1.2.0", moved: { status: "value", value: "1.1.0" }, ...made },
+          { name: "users", value: 3, moved: { status: "none" }, ...made },
+          { name: "other", value: "x", ...made },
+        ],
+      },
+      lanes: [
+        {
+          id: "core",
+          name: "Core",
+          now: null,
+          attention: [],
+          prose: null,
+          measures: [{ id: "pages", value: 12, unit: "pages" }],
+          observed: ["npm", "users"],
+          flags: { live: false, blocked: false, unverified: true },
+        },
+      ],
+    });
+    const S = boardPageStrings("en");
+    const [lane] = drawn.find((n) => n.className === "lane");
+    const texts = lane?.children.map((n) => n.text()) ?? [];
+    expect(texts.indexOf(S.lane.observed)).toBeGreaterThan(texts.indexOf(S.lane.measures));
+    const items = drawn.find((n) => n.tag === "li" && n.attrs["data-observed"] !== undefined);
+    expect(items.map((n) => n.attrs["data-observed"])).toEqual(["npm", "users"]);
+    expect(items[0]?.find((n) => n.className === "chip changed")).toHaveLength(1);
+    expect(items[0]?.text()).toContain("npm: ");
+    expect(items[0]?.text()).toContain("1.2.0");
+    expect(items[1]?.find((n) => n.className === "chip added")).toHaveLength(1);
+    expect(drawn.text()).not.toContain("other");
+    // The lane's chip says it has cells to confirm.
+    expect(lane?.find((n) => n.className === "chip unverified").map((n) => n.text())).toEqual([
+      "has cells to confirm",
+    ]);
+  });
+
+  it("marks a part cell with what is left to confirm, says it in the cell's title, and names the cells to confirm", () => {
+    const { call } = drawing(["matrix", "summary"]);
+    const S = boardPageStrings("en");
+    const drawn = call("matrix", {
+      matrix: {
+        anomalies: [],
+        stages: [
+          { id: "01", meaning: "one" },
+          { id: "02", meaning: "two" },
+        ],
+        lanes: [
+          {
+            id: "core",
+            name: "Core",
+            cells: [
+              { stage: "01", state: "part", unconfirmed: "the store page" },
+              { stage: "02", state: "part" },
+            ],
+          },
+        ],
+      },
+    });
+    const cells = drawn.find((n) => n.tag === "td" && n.className.startsWith("cell"));
+    expect(cells.map((c) => c.children[0]?.className)).toEqual(["st part unconfirmed", "st part"]);
+    expect(cells[0]?.attrs.title).toBe(`${S.states.part}  (not confirmed: the store page)`);
+    expect(cells[1]?.attrs.title).toBe(S.states.part);
+    const [legend] = drawn.find((n) => n.className === "legend");
+    expect(legend?.text()).toContain("partly, the rest to confirm");
+    const summary = call("summary", {
+      summary: { text: "", tiles: [{ key: "unverified", value: 2, reported: true }], observed: [] },
+    });
+    expect(summary.find((n) => n.className === "k").map((n) => n.text())).toEqual([
+      `Cells to confirm${S.reported}`,
     ]);
   });
 

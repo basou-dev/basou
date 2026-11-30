@@ -3,6 +3,7 @@ import { stringify } from "yaml";
 import {
   BOARD_OBSERVE_KINDS,
   type BoardDeclarationResult,
+  boardDeclarationSnapshot,
   parseBoardDeclaration,
 } from "./declaration.js";
 
@@ -194,14 +195,14 @@ describe("parseBoardDeclaration: accepted declarations", () => {
 
 describe("parseBoardDeclaration: board_version", () => {
   it("stops at an unknown board_version, naming it, whatever else is wrong", () => {
-    expect(errorsOf(parse({ ...board(), board_version: 4, title: "", extra: 1 }))).toEqual([
-      "board_version: this basou reads board_version 1, 2 or 3, not 4",
+    expect(errorsOf(parse({ ...board(), board_version: 5, title: "", extra: 1 }))).toEqual([
+      "board_version: this basou reads board_version 1, 2, 3 or 4, not 5",
     ]);
   });
 
   it("refuses a board_version that is missing or not a number", () => {
     const { board_version: _v, ...missing } = board();
-    const reads = "board_version: must be a board version this basou reads (1, 2 or 3)";
+    const reads = "board_version: must be a board version this basou reads (1, 2, 3 or 4)";
     expect(errorsOf(parse(missing))).toEqual([reads]);
     expect(errorsOf(parse({ ...board(), board_version: "1" }))).toEqual([reads]);
   });
@@ -333,7 +334,7 @@ describe("parseBoardDeclaration: the shape of each key", () => {
       else doc.board_version = version;
       doc.observe = [{ key: "a", kind: "manual", how: "ask", colour: "red" }];
       expect(errorsOf(parse(doc)), String(version)).toContain(
-        "observe[0]: unknown key 'colour' (kind 'manual' takes: key, kind, how, notes)",
+        "observe[0]: unknown key 'colour' (kind 'manual' takes: key, kind, how, notes, lane)",
       );
     }
   });
@@ -1232,11 +1233,11 @@ describe("parseBoardDeclaration: what the review found", () => {
   });
 
   it("names an unknown board_version before a YAML warning", () => {
-    const plain = stringify({ ...board(), board_version: 4 });
+    const plain = stringify({ ...board(), board_version: 5 });
     expect(plain).toContain("title: A board\n");
-    const text = plain.replace("title: A board\n", "title: !v4tag A board\n");
+    const text = plain.replace("title: A board\n", "title: !v5tag A board\n");
     expect(errorsOf(parseBoardDeclaration(text, { manifestRepoPaths: REPOS }))).toEqual([
-      "board_version: this basou reads board_version 1, 2 or 3, not 4",
+      "board_version: this basou reads board_version 1, 2, 3 or 4, not 5",
     ]);
   });
 
@@ -1720,8 +1721,8 @@ describe("parseBoardDeclaration: board_version 3 and http", () => {
   });
 
   it("holds a file with no version, or one that is not a number, to the newest shape", () => {
-    const reads = "board_version: must be a board version this basou reads (1, 2 or 3)";
-    for (const version of [undefined, "2", "3"]) {
+    const reads = "board_version: must be a board version this basou reads (1, 2, 3 or 4)";
+    for (const version of [undefined, "2", "3", "4"]) {
       expect(errorsOf(parse({ ...withHttp({ url }), board_version: version }))).toEqual([reads]);
     }
   });
@@ -2547,5 +2548,219 @@ describe("parseBoardDeclaration: what is wrong with a branch", () => {
     ] as const) {
       expect(errorsOf(branchOf(branch)), branch).toEqual([`observe[0].branch: ${problem}`]);
     }
+  });
+});
+
+// A board of version 4 observing what the board of version 2 observes, an
+// http observation among them, with `extra` over it.
+function boardV4(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const doc = boardV2();
+  return {
+    ...doc,
+    board_version: 4,
+    observe: [
+      ...(doc.observe as Record<string, unknown>[]),
+      { key: "release.assets", kind: "http", url: "https://example.com/api/release" },
+    ],
+    ...extra,
+  };
+}
+
+// The observations of boardV4, each with what `over` gives it, by key.
+function observingV4(over: Record<string, Record<string, unknown>>): Record<string, unknown>[] {
+  return (boardV4().observe as Record<string, unknown>[]).map((o) => ({
+    ...o,
+    ...(over[o.key as string] ?? {}),
+  }));
+}
+
+describe("parseBoardDeclaration: board_version 4, an observation's lanes", () => {
+  it("reads one lane id, or a list of them, as a list, and leaves no lane where none is written", () => {
+    for (const [lane, read] of [
+      ["cockpit", ["cockpit"]],
+      [["cockpit"], ["cockpit"]],
+      [
+        ["cockpit", "saddle"],
+        ["cockpit", "saddle"],
+      ],
+    ] as const) {
+      const result = parse(boardV4({ observe: observingV4({ npm_cli: { lane } }) }));
+      if (!result.ok) throw new Error(result.errors.join("\n"));
+      expect(result.declaration.observe[0]?.lane).toEqual(read);
+      expect(Object.hasOwn(result.declaration.observe[1] as object, "lane")).toBe(false);
+    }
+    // Every kind takes one.
+    const all = parse(
+      boardV4({
+        observe: (boardV4().observe as Record<string, unknown>[]).map((o) => ({
+          ...o,
+          lane: "saddle",
+        })),
+      }),
+    );
+    if (!all.ok) throw new Error(all.errors.join("\n"));
+    expect(all.declaration.observe.every((o) => o.lane?.[0] === "saddle")).toBe(true);
+  });
+
+  it("refuses an empty list, a lane listed twice or not on the board, and what is not a lane id", () => {
+    const withLane = (lane: unknown) => boardV4({ observe: observingV4({ npm_cli: { lane } }) });
+    expect(errorsOf(parse(withLane([])))).toEqual([
+      "observe[0].lane: must list at least one lane id",
+    ]);
+    expect(errorsOf(parse(withLane(["cockpit", "nope", "cockpit"])))).toEqual([
+      "observe[0].lane[1]: no lane has the id 'nope'",
+      "observe[0].lane[2]: 'cockpit' is listed twice",
+    ]);
+    expect(errorsOf(parse(withLane("nope")))).toEqual([
+      "observe[0].lane: no lane has the id 'nope'",
+    ]);
+    expect(errorsOf(parse(withLane("cockpit.a")))).toEqual([
+      "observe[0].lane: must start with a lowercase letter and use only a-z, 0-9, '_' and '-'",
+    ]);
+    expect(errorsOf(parse(withLane(5)))).toEqual([
+      "observe[0].lane: must be a lane id or a non-empty list of lane ids",
+    ]);
+  });
+});
+
+describe("parseBoardDeclaration: board_version 4, observe_groups", () => {
+  const group = { keys: ["github_release", "release.assets"], notes: ["read without signing in"] };
+
+  it("reads the groups as written, and a board with none holds no observe_groups", () => {
+    const result = parse(
+      boardV4({ observe_groups: [group, { keys: ["github_release"], notes: ["a", "b"] }] }),
+    );
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    expect(result.declaration.observe_groups).toEqual([
+      group,
+      { keys: ["github_release"], notes: ["a", "b"] },
+    ]);
+    expect(boardDeclarationSnapshot(result.declaration).observe_groups).toEqual(
+      result.declaration.observe_groups,
+    );
+    const none = parse(boardV4());
+    if (!none.ok) throw new Error(none.errors.join("\n"));
+    expect(Object.hasOwn(none.declaration, "observe_groups")).toBe(false);
+    expect(Object.hasOwn(boardDeclarationSnapshot(none.declaration), "observe_groups")).toBe(false);
+  });
+
+  it("refuses an empty list, a group with no keys or notes, a key of no observation or listed twice, and a key it does not take", () => {
+    expect(errorsOf(parse(boardV4({ observe_groups: [] })))).toEqual([
+      "observe_groups: must list at least one group",
+    ]);
+    expect(errorsOf(parse(boardV4({ observe_groups: [{ keys: [], notes: [] }] })))).toEqual([
+      "observe_groups[0].keys: must list at least one observation key",
+      "observe_groups[0].notes: must list at least one note",
+    ]);
+    expect(
+      errorsOf(
+        parse(
+          boardV4({
+            observe_groups: [
+              { keys: ["release.assets", "nope", "release.assets"], notes: ["n"] },
+              { keys: ["Release"], notes: [" "], how: "x" },
+            ],
+          }),
+        ),
+      ),
+    ).toEqual([
+      "observe_groups[1].keys[0]: must start with a lowercase letter and use only a-z, 0-9, '_', '-' and '.', with a lowercase letter after each '.'",
+      "observe_groups[1].notes[0]: must be a non-empty string",
+      "observe_groups[1]: unknown key 'how'",
+      "observe_groups[0].keys[1]: no observation has the key 'nope'",
+      "observe_groups[0].keys[2]: 'release.assets' is listed twice",
+    ]);
+    // A board with no observations has none for a group to name.
+    const { observe: _o, ...bare } = boardV4();
+    expect(errorsOf(parse({ ...bare, observe_groups: [group] }))).toEqual([
+      "observe_groups[0].keys[0]: no observation has the key 'github_release'",
+      "observe_groups[0].keys[1]: no observation has the key 'release.assets'",
+    ]);
+  });
+});
+
+describe("parseBoardDeclaration: board_version 4, an http observation's JSON pointers", () => {
+  const withPointers = (pointers: Record<string, unknown>) =>
+    boardV4({ observe: observingV4({ "release.assets": pointers }) });
+
+  it("accepts a pointer to the whole body and one of '/' tokens, as a json_length's", () => {
+    const result = parse(
+      withPointers({ json_count_pointer: "", json_capture_pointer: "/a~0b~1c/0/2024" }),
+    );
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    const o = result.declaration.observe.find((x) => x.key === "release.assets");
+    expect(o).toMatchObject({ json_count_pointer: "", json_capture_pointer: "/a~0b~1c/0/2024" });
+    const bare = parse(boardV4());
+    if (!bare.ok) throw new Error(bare.errors.join("\n"));
+    const plain = bare.declaration.observe.find((x) => x.key === "release.assets") as object;
+    expect(Object.hasOwn(plain, "json_count_pointer")).toBe(false);
+    expect(Object.hasOwn(plain, "json_capture_pointer")).toBe(false);
+  });
+
+  it("refuses what is not a pointer, a control character and a quote, and a pointer on a kind other than http", () => {
+    const pointer =
+      "must be a JSON pointer (RFC 6901): empty, or '/' tokens with '~' only as '~0' or '~1'";
+    expect(
+      errorsOf(parse(withPointers({ json_count_pointer: "assets", json_capture_pointer: "/a~2" }))),
+    ).toEqual([
+      `observe[7].json_count_pointer: ${pointer}`,
+      `observe[7].json_capture_pointer: ${pointer}`,
+    ]);
+    expect(
+      errorsOf(parse(withPointers({ json_count_pointer: "/a\tb", json_capture_pointer: "/it's" }))),
+    ).toEqual([
+      "observe[7].json_count_pointer: must not contain control characters",
+      `observe[7].json_capture_pointer: must not contain "'"`,
+    ]);
+    expect(
+      errorsOf(parse(boardV4({ observe: observingV4({ npm_cli: { json_count_pointer: "" } }) }))),
+    ).toEqual([
+      "observe[0]: unknown key 'json_count_pointer' (kind 'npm_version' takes: key, kind, package, notes, lane)",
+    ]);
+  });
+});
+
+describe("parseBoardDeclaration: what version 4 reads, in a board of an earlier version", () => {
+  it("says that version 4 reads an observation's lanes, observe_groups and the JSON pointers", () => {
+    for (const version of [2, 3]) {
+      const doc = boardV4({
+        board_version: version,
+        observe: [
+          { key: "npm_cli", kind: "npm_version", package: "@scope/cli", lane: "nope" },
+          ...(version === 3
+            ? [
+                {
+                  key: "release.assets",
+                  kind: "http",
+                  url: "https://example.com/api/release",
+                  json_count_pointer: "/assets",
+                },
+              ]
+            : []),
+        ],
+        observe_groups: [{ keys: ["npm_cli", "gone"], notes: ["n"] }],
+      });
+      const told = (where: string, what: string) =>
+        `${where}: ${what} read from board_version 4 on; this file is board_version ${version}`;
+      expect(errorsOf(parse(doc))).toEqual([
+        told("observe[0]", "'lane' is"),
+        ...(version === 3 ? [told("observe[1]", "'json_count_pointer' is")] : []),
+        told("(top level)", "'observe_groups' is"),
+        "observe[0].lane: no lane has the id 'nope'",
+        "observe_groups[0].keys[1]: no observation has the key 'gone'",
+      ]);
+    }
+  });
+
+  it("keeps the snapshot of a board that uses nothing of version 4 the same at version 3 and 4", () => {
+    const v3 = parse({ ...boardV4(), board_version: 3 });
+    const v4 = parse(boardV4());
+    if (!v3.ok) throw new Error(v3.errors.join("\n"));
+    if (!v4.ok) throw new Error(v4.errors.join("\n"));
+    expect(v3.declaration.board_version).toBe(3);
+    expect(v4.declaration.board_version).toBe(4);
+    expect(boardDeclarationSnapshot(v4.declaration)).toEqual(
+      boardDeclarationSnapshot(v3.declaration),
+    );
   });
 });

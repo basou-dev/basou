@@ -145,12 +145,12 @@ async function sessionWithTrack(repo: string): Promise<void> {
   );
 }
 
-// A board of version 3 that declares one of every kind, so that every key of
+// A board of version 4 that declares one of every kind, so that every key of
 // what is printed and recorded is there to be pinned.
 function board(name: string): string {
   const stage = (id: string) => ({ meaning: `stage ${id}`, look: ["the work"], notes: ["mind"] });
   return JSON.stringify({
-    board_version: 3,
+    board_version: 4,
     title: "Shapes",
     stages: Object.fromEntries(["01", "02", "03", "04", "05", "06"].map((id) => [id, stage(id)])),
     lanes: [{ id: "core", name: "Core", about: "the core", notes: ["a note"] }],
@@ -212,10 +212,14 @@ function board(name: string): string {
         words: ["Install"],
         count_pattern: "a",
         capture_pattern: "v(\\d+)",
+        json_count_pointer: "/items",
+        json_capture_pointer: "/version",
         notes: ["a note"],
+        lane: "core",
       },
       { key: "asked", kind: "manual", how: "ask the operator" },
     ],
+    observe_groups: [{ keys: ["npm", "release"], notes: ["read without signing in"] }],
     components: {
       [name]: { lane: ["core"] },
       [`${name}/tools`]: { lane: "-", note: "tooling", marker: "**" },
@@ -252,6 +256,8 @@ function input(digest: string, first: boolean): Record<string, unknown> {
           words: [true],
           count: 3,
           capture: "1",
+          json_count: 2,
+          json_capture: "1.0.0",
         },
         ...at,
         source: "https://example.com/",
@@ -262,8 +268,9 @@ function input(digest: string, first: boolean): Record<string, unknown> {
       lane: "core",
       stage,
       // A stage left behind before one done, so that an anomaly is recorded.
-      state: i === 1 ? "done" : i === 0 ? (first ? "none" : "blocked") : "none",
+      state: i === 1 ? "done" : i === 0 ? (first ? "none" : "blocked") : i === 2 ? "part" : "none",
       ...(i === 0 && !first ? { reason: "waiting" } : {}),
+      ...(i === 2 ? { unconfirmed: "the rest, which only the operator sees" } : {}),
     })),
     prose: {
       summary: "fine",
@@ -404,7 +411,7 @@ const RECORD_JSON_SHAPE: string[] = [
 const RECORD_FILE_SHAPE: string[] = [
   "(top): {axis_review, cells, declaration, judged_by, measure, observed, order_anomalies, prose, record_version, recorded_at, recorded_with}",
   "axis_review: {summary, triggers}",
-  "cells[]: {lane, reason, stage, state}",
+  "cells[]: {lane, reason, stage, state, unconfirmed}",
   "declaration.axis.seed_review: {date, model}",
   "declaration.axis: {review_due_days, seed_review, version}",
   "declaration.components.*: {lane, marker, note}",
@@ -413,7 +420,8 @@ const RECORD_FILE_SHAPE: string[] = [
   "declaration.lanes[]: {about, id, name, notes}",
   "declaration.measures[].section: {on_missing, start}",
   "declaration.measures[]: {at, depth, file, group, id, include, kind, lane, minus, of, path, pattern, pick, plus, pointer, repo, section, unit}",
-  "declaration.observe[]: {branch, capture_pattern, check, count_pattern, how, key, kind, notes, package, repo, url, words, workflow}",
+  "declaration.observe[]: {branch, capture_pattern, check, count_pattern, how, json_capture_pointer, json_count_pointer, key, kind, lane, notes, package, repo, url, words, workflow}",
+  "declaration.observe_groups[]: {keys, notes}",
   "declaration.ratios[]: {denominator, id, label, numerator}",
   "declaration.stages.01: {look, meaning, notes}",
   "declaration.stages.02: {look, meaning, notes}",
@@ -422,7 +430,7 @@ const RECORD_FILE_SHAPE: string[] = [
   "declaration.stages.05: {look, meaning, notes}",
   "declaration.stages.06: {look, meaning, notes}",
   "declaration.stages: {01, 02, 03, 04, 05, 06}",
-  "declaration: {axis, components, effort, lanes, measures, observe, ratios, stages, title}",
+  "declaration: {axis, components, effort, lanes, measures, observe, observe_groups, ratios, stages, title}",
   "judged_by: {model, self_reported}",
   "measure.axis.last_review: {date, from, model, record}",
   "measure.axis.reasons[]: {detail, trigger}",
@@ -449,7 +457,7 @@ const RECORD_FILE_SHAPE: string[] = [
   "measure.trail.tracks_open[]: {id, title}",
   "measure.trail: {decisions_all, decisions_live, tracks_open}",
   "measure: {axis, board_version, complete, components, digest, effort, freshness, integrity, measured_at, measured_with, measures, methods, not_found, portfolio, ratios, repos, review_gaps, title, trail}",
-  "observed.*.value: {capture, count, final_url, redirects, status, words}",
+  "observed.*.value: {capture, count, final_url, json_capture, json_count, redirects, status, words}",
   "observed.*: {error, observed_at, source, value}",
   "order_anomalies[]: {before, lane, stage, state}",
   "prose.operator_turns[]: {source, text}",

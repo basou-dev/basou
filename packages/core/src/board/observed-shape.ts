@@ -103,10 +103,10 @@ export type ObservedValueCheck = {
 /**
  * What is wrong with the value of an observation, held against the shape its
  * kind gives it: every problem, for an `http` value its keys it does not take
- * first, then those left out, then status, redirects, final_url, words, count
- * and capture. A null value (the observation was not made) is never held
- * here, nor is a `manual` one, which is what the operator answers. The value
- * is a JSON value no deeper than a record takes.
+ * first, then those left out, then status, redirects, final_url, words,
+ * count, capture, json_count and json_capture. A null value (the observation
+ * was not made) is never held here, nor is a `manual` one, which is what the
+ * operator answers. The value is a JSON value no deeper than a record takes.
  */
 export function observedValueProblems(
   o: BoardObserve,
@@ -155,7 +155,30 @@ function httpKeys(o: Extract<BoardObserve, { kind: "http" }>): string[] {
     ...(o.words === undefined ? [] : ["words"]),
     ...(o.count_pattern === undefined ? [] : ["count"]),
     ...(o.capture_pattern === undefined ? [] : ["capture"]),
+    ...(o.json_count_pointer === undefined ? [] : ["json_count"]),
+    ...(o.json_capture_pointer === undefined ? [] : ["json_capture"]),
   ];
+}
+
+// What declares a read of the body, by the key of the value it gives.
+const DECLARED_BY: Readonly<Record<string, string>> = {
+  words: "words",
+  count: "a count_pattern",
+  capture: "a capture_pattern",
+  json_count: "a json_count_pointer",
+  json_capture: "a json_capture_pointer",
+};
+
+// What a json_capture takes: a string as it is, but with no control
+// character and none a terminal hides, a number a double holds exactly as an
+// integer would be (a larger one may have been rounded as it was read), or
+// true or false.
+function isJsonCapture(value: unknown): boolean {
+  if (typeof value === "boolean") return true;
+  if (typeof value === "number") {
+    return Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+  }
+  return typeof value === "string" && !hasControl(value) && !HIDDEN_CHAR.test(value);
 }
 
 function httpValueProblems(
@@ -183,12 +206,13 @@ function httpValueProblems(
   }
   for (const key of keys) {
     if (!Object.hasOwn(value, key)) {
+      const by = DECLARED_BY[key];
       problems.push({
         path: [key],
         message:
-          key === "words" || key === "count" || key === "capture"
-            ? `must be given: the observation declares ${key === "words" ? "words" : `a ${key}_pattern`} (null when the status is not 2xx)`
-            : "must be given",
+          by === undefined
+            ? "must be given"
+            : `must be given: the observation declares ${by} (null when the status is not 2xx)`,
       });
     }
   }
@@ -261,6 +285,30 @@ function httpValueProblems(
       problems.push({
         path: ["capture"],
         message: `must be a string, or null when nothing matches, ${received(capture)}`,
+      });
+    }
+  }
+  // What a pointer reads off a JSON body: null too when the body is not JSON
+  // or the pointer points at nothing it reads.
+  if (o.json_count_pointer !== undefined && Object.hasOwn(value, "json_count")) {
+    const count = value.json_count;
+    if (read === false) {
+      if (count !== null) problems.push(notRead("json_count"));
+    } else if (count !== null && !isWholeNumber(count, 0, Number.MAX_SAFE_INTEGER)) {
+      problems.push({
+        path: ["json_count"],
+        message: `must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}, or null when the body is not JSON or the pointer points at no array or object, ${received(count)}`,
+      });
+    }
+  }
+  if (o.json_capture_pointer !== undefined && Object.hasOwn(value, "json_capture")) {
+    const capture = value.json_capture;
+    if (read === false) {
+      if (capture !== null) problems.push(notRead("json_capture"));
+    } else if (capture !== null && !isJsonCapture(capture)) {
+      problems.push({
+        path: ["json_capture"],
+        message: `must be a string with no control or hidden character, a number from -${Number.MAX_SAFE_INTEGER} to ${Number.MAX_SAFE_INTEGER}, true or false, or null when the body is not JSON or the pointer points at none of these, ${received(capture)}`,
       });
     }
   }

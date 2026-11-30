@@ -19,7 +19,7 @@ describe("boardInitText", () => {
     const result = read(text);
     if (!result.ok) throw new Error(result.errors.join("\n"));
     const d = result.declaration;
-    expect(d.board_version).toBe(3);
+    expect(d.board_version).toBe(4);
     expect(d.title).toBe("shop progress board");
     expect(Object.keys(d.stages)).toEqual(["01", "02", "03", "04", "05", "06"]);
     expect(d.stages["04"].meaning).toBe(en.stages["04"]);
@@ -31,6 +31,25 @@ describe("boardInitText", () => {
     expect(d.axis).toEqual({ version: 1, review_due_days: 60 });
     expect(d.effort).toEqual({ start: "2026-09-21", time_zone: "Asia/Tokyo", milestones: [] });
     expect(text.split("\n")[0]).toMatch(/^# A progress board, printed by `basou board init`\./);
+  });
+
+  it("says, above an empty observe, what board_version 4 adds to an observation, in both languages", () => {
+    for (const words of [en, ja]) {
+      for (const key of ["lane", "observe_groups", "json_count_pointer", "json_capture_pointer"]) {
+        expect(words.comments.observe, key).toContain(key);
+      }
+    }
+    const text = boardInitText({
+      name: "shop",
+      language: "en",
+      start: "2026-09-21",
+      startIsFirstSession: true,
+      timeZone: "UTC",
+    });
+    expect(text).toContain(`# ${en.comments.observe}\nobserve: []\n`);
+    // An empty observe_groups is refused, so none is printed.
+    expect(text).not.toMatch(/^observe_groups:/m);
+    expect(text).toContain("\nboard_version: 4\n");
   });
 
   it("says, above an empty measures, which measures the board page draws", () => {

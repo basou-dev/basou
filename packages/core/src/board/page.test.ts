@@ -442,6 +442,97 @@ describe("boardPage", () => {
     expect(byName.get("asked")?.kind).toBe("manual");
   });
 
+  it("draws a record of basou 1.2.0: an observation's lanes and groups, what a pointer read, and a part cell's unconfirmed", async () => {
+    await mkdir(records);
+    const made = (v: unknown) => ({ value: v, observed_at: "2026-11-30T00:00:00Z", source: "s" });
+    const read = { status: 200, redirects: 0, final_url: "https://example.com/rel" };
+    const r = record({
+      record_version: 3,
+      observed: {
+        rel: made({ ...read, json_count: 3, json_capture: "v1.2.3" }),
+        none: made({ ...read, json_count: null, json_capture: null }),
+        closed: made({ ...read, status: 503, json_capture: null }),
+        // A value with the keys of a pointer its declaration does not hold: as it is.
+        older: made({ ...read, json_count: 3 }),
+        asked: made("yes"),
+      },
+      cells: [
+        ...cells({ core: ["done", "done", "part", "unverified", "none", "none"] }).map((c) =>
+          c.stage === "03" ? { ...c, unconfirmed: "the store page only the operator opens" } : c,
+        ),
+        ...cells({ docs: ["done", "part", "none", "none", "none", "none"] }),
+      ],
+    });
+    r.declaration = {
+      ...r.declaration,
+      observe: [
+        {
+          key: "rel",
+          kind: "http",
+          url: "https://example.com/rel",
+          json_count_pointer: "/assets",
+          json_capture_pointer: "/tag",
+          lane: ["core", "docs"],
+        },
+        {
+          key: "none",
+          kind: "http",
+          url: "https://example.com/rel",
+          json_count_pointer: "",
+          json_capture_pointer: "",
+        },
+        { key: "closed", kind: "http", url: "https://example.com/rel", json_capture_pointer: "" },
+        { key: "older", kind: "http", url: "https://example.com/rel" },
+        { key: "asked", kind: "manual", how: "ask", lane: "docs" },
+      ],
+      observe_groups: [
+        { keys: ["rel", "none"], notes: ["unauthenticated"] },
+        { keys: ["rel"], notes: ["one", "two"] },
+        { keys: "not a list", notes: [] },
+      ],
+    } as typeof r.declaration;
+    await place(A, r);
+    const page = await boardPage(records);
+    if (page.status !== "ok") throw new Error(page.why);
+    const b = page.board;
+    const byName = new Map(b.summary.observed.map((o) => [o.name, o]));
+    expect(byName.get("rel")?.http?.body).toEqual({ json_count: 3, json_capture: "v1.2.3" });
+    expect(byName.get("none")?.http?.body).toEqual({ json_count: null, json_capture: null });
+    expect(byName.get("closed")?.http?.body).toBeNull();
+    expect(byName.get("older")?.http).toBeUndefined();
+    expect(byName.get("rel")?.lanes).toEqual(["Core", "Docs"]);
+    expect(byName.get("asked")?.lanes).toEqual(["Docs"]);
+    expect(byName.get("none")?.lanes).toBeUndefined();
+    // A group not in its shape is not drawn.
+    expect(b.summary.observe_groups).toEqual([
+      { keys: ["rel", "none"], notes: ["unauthenticated"] },
+      { keys: ["rel"], notes: ["one", "two"] },
+    ]);
+    expect(byName.get("rel")?.groups).toEqual([0, 1]);
+    expect(byName.get("none")?.groups).toEqual([0]);
+    expect(byName.get("asked")?.groups).toBeUndefined();
+    expect(b.lanes.map((l) => [l.id, l.observed])).toEqual([
+      ["core", ["rel"]],
+      ["docs", ["rel", "asked"]],
+    ]);
+    // The cells to confirm: unverified, and part with what is left unconfirmed.
+    const core = b.matrix.lanes.find((l) => l.id === "core");
+    expect(core?.cells[2]).toEqual({
+      stage: "03",
+      state: "part",
+      unconfirmed: "the store page only the operator opens",
+    });
+    expect(b.matrix.lanes.find((l) => l.id === "docs")?.cells[1]).toEqual({
+      stage: "02",
+      state: "part",
+    });
+    expect(b.summary.tiles.find((t) => t.key === "unverified")?.value).toBe(2);
+    expect(b.lanes.map((l) => [l.id, l.flags.unverified, l.now?.stage])).toEqual([
+      ["core", true, "03"],
+      ["docs", false, "02"],
+    ]);
+  });
+
   it("gives each observation its kind, what it looks at and its notes, as the record declares them", async () => {
     await mkdir(records);
     const made = { value: "x", observed_at: "2026-10-07", source: "s" };
@@ -1212,6 +1303,7 @@ describe("boardPage", () => {
         attention: [{ stage: "04", state: "blocked", reason: "why core 04" }],
         prose: "Core is moving.",
         measures: [{ id: "src", value: 100, unit: "lines" }],
+        observed: [],
         flags: { live: false, blocked: true, unverified: false },
       },
       {
@@ -1222,6 +1314,7 @@ describe("boardPage", () => {
         attention: [],
         prose: null,
         measures: [],
+        observed: [],
         flags: { live: true, blocked: false, unverified: false },
       },
     ]);

@@ -71,6 +71,44 @@ describe("readPreviousRecords", () => {
     });
   });
 
+  it("reads a record of basou 1.2.0, its new fields kept as written", async () => {
+    await mkdir(records);
+    const declaration = {
+      observe: [
+        {
+          key: "rel",
+          kind: "http",
+          url: "https://e.example/",
+          json_count_pointer: "",
+          lane: ["core"],
+        },
+      ],
+      observe_groups: [{ keys: ["rel"], notes: ["unauthenticated"] }],
+    };
+    await place(
+      `${A}.json`,
+      record({
+        record_version: 3,
+        declaration,
+        observed: {
+          rel: {
+            value: { status: 200, redirects: 0, final_url: "https://e.example/", json_count: 2 },
+            observed_at: "2026-11-30T00:00:00Z",
+            source: "https://e.example/",
+          },
+        },
+        cells: [{ lane: "core", stage: "01", state: "part", unconfirmed: "the rest" }],
+      }),
+    );
+    const read = await readPreviousRecords(records);
+    if (read.last.status !== "found") throw new Error(read.last.status);
+    expect(read.last.record.cells).toEqual([
+      { lane: "core", stage: "01", state: "part", unconfirmed: "the rest" },
+    ]);
+    expect(read.last.record.declaration).toEqual(declaration);
+    expect(read.last.record.observed.rel?.value).toMatchObject({ json_count: 2 });
+  });
+
   it("takes the last by name as the previous record, and the last with an axis review", async () => {
     await mkdir(records);
     await place(`${A}.json`, record({ axis_review: REVIEW, judged_by: { model: "Old Model" } }));

@@ -3,6 +3,80 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Added
+
+- **`board_version` 4 of `basou board`'s `board.yaml`**, as
+  [board.md](docs/spec/board.md) describes it:
+  - an observation's `lane`: the lanes whose section of the board page draws
+    it, one lane id or a list of them, as a measure's `lane`. It says where
+    the observation is drawn, and nothing of a cell. A record holds it as a
+    list.
+  - `observe_groups`: notes shared by several observations, each group naming
+    them by `keys`. The guide prints each group's notes once and points to
+    them from each observation it names; the board page draws them once
+    under the table of observations. An empty list is refused.
+  - an `http` observation's `json_count_pointer` and `json_capture_pointer`:
+    JSON pointers (RFC 6901, written as a `json_length` measure's `pointer`)
+    into a body that is JSON. The value then holds `json_count`, how many
+    entries the array or members the object it points at has, and
+    `json_capture`, the string, number, `true` or `false` it points at; each
+    is null when the body is not JSON, the pointer points at nothing or at
+    JSON's `null`, or at what the read does not take. A pointer points at one
+    place: it neither filters nor adds up.
+- **A `part` cell's `unconfirmed`** in the input of `basou board record`:
+  what of the stage's condition could not be confirmed from where the board
+  is judged, and who or what could confirm it. Only a `part` cell takes one;
+  it is not gated by `board_version`, so a board of any version can use it.
+  `part` means and counts as before.
+
+### Changed
+
+- **`basou board init` prints a board of `board_version` 4**, so that what its
+  comments name can be written in it.
+- **`basou board guide`** judges a cell by whether the stage's condition was
+  confirmed met for a surface: `part` (with `unconfirmed` for what is left
+  that could not be confirmed) when it was for at least one, `unverified`
+  when it was for none and a surface is left that cannot be confirmed (one
+  checked and found not met included). Its template carries the previous
+  record's `unconfirmed` beside each cell. It says which lanes draw an
+  observation, prints the notes of `observe_groups`, and passes an `http`
+  observation's pointers to its script, whose file name changes with what it
+  holds.
+- **The board page** draws an observation with a `lane` in each of those
+  lanes' sections too, after the measures; names its lanes and its groups in
+  the table of observations, with each group's notes once under it; draws
+  `json_count` and `json_capture` as parts of an `http` value; and marks a
+  `part` cell with an `unconfirmed` (its title says what). The tile and the
+  lane's mark that counted the unverified cells count the cells to confirm,
+  those `part` with an `unconfirmed` too, and say so: "Cells to confirm" and
+  "has cells to confirm".
+
+### Notes
+
+- **A basou before 1.2.0 refuses a board of `board_version` 4**, the one
+  `basou board init` prints from this release included. A board that uses
+  none of what version 4 adds can say `board_version: 3`, and is read by
+  1.1 too. Where a board is shared through git with hosts that run an
+  earlier basou, keep it at 3, or bring every host to 1.2.0 or later before
+  using what version 4 adds. A board whose version does not move changes in
+  nothing. Moving a board from 3 to 4 moves its digest, which covers the
+  version, and the first measurement after it shows `board_version` among
+  the values that moved.
+- **Where hosts of different releases record one board, `unconfirmed` is
+  lost** in a record an earlier basou makes: it refuses the key in the input
+  and does not carry it into its template. Bring every host to 1.2.0 or
+  later to keep writing it.
+- **`json_capture` takes a number only from -9007199254740991 to
+  9007199254740991** (a larger one would be rounded as it is read; take a
+  large id as a string with a `capture_pattern`), and a string only when it
+  holds no control character and none a terminal hides. `basou board record`
+  refuses another, and the guide's script gives a null for it.
+- `record_version` stays 3: a record may hold these fields without its
+  version moving, and an earlier basou reads it, passing over what it does
+  not know.
+
 ## 1.1.0 — 2026-11-24
 
 ### Promoted

@@ -1516,6 +1516,47 @@ describe("basou board record", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("takes json_count, json_capture and a cell's unconfirmed as words of the input's shape, and still looks at what they hold", async () => {
+      const { repo, input } = await judged(["done", "part", "none", "none", "none", "none"]);
+      const url = "https://example.com/api";
+      const at = { observed_at: "2026-11-30T00:00:00Z", source: url };
+      const value = {
+        status: 200,
+        redirects: 0,
+        final_url: url,
+        json_count: 3,
+        json_capture: "2.3",
+      };
+      const given = (read: Record<string, unknown>, unconfirmed: string) => ({
+        ...input,
+        cells: (input.cells as Record<string, unknown>[]).map((c, i) =>
+          i === 1 ? { ...c, unconfirmed } : c,
+        ),
+        observed: { shop: { value: read, ...at } },
+      });
+      capture();
+      for (const name of ["json_count", "json_capture", "unconfirmed"]) {
+        await registered(repo, name);
+        const plain = { ...given(value, "the rest"), measure_digest: await measuredAgain(repo) };
+        capture();
+        expect((await doRunBoardRecord({ dryRun: true }, fed(repo, plain))).dry_run).toBe(true);
+      }
+      const name = await registered(repo);
+      const named = {
+        ...given({ ...value, json_capture: `${name} 2.3` }, `ask ${name}`),
+        measure_digest: await measuredAgain(repo),
+      };
+      const { err } = capture();
+      await runBoardRecord({ dryRun: true }, fed(repo, named));
+      const said = err.join("\n");
+      expect(said).not.toContain(name);
+      expect(said.split("\n").filter((l) => l.startsWith("  - "))).toEqual([
+        "  - cells[1].unconfirmed",
+        "  - observed (a named entry).value.json_capture",
+      ]);
+      expect(process.exitCode).toBe(1);
+    });
+
     it("reads a number in a value as the text it is written as", async () => {
       const { repo, input } = await judged();
       const name = await registered(repo, "424242");
@@ -2287,7 +2328,7 @@ describe("basou board init", () => {
     const parsed = parseBoardDeclaration(text, { manifestRepoPaths: [".", "../elsewhere"] });
     if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
     expect(parsed.declaration.title).toBe("board-ws progress board");
-    expect(parsed.declaration.board_version).toBe(3);
+    expect(parsed.declaration.board_version).toBe(4);
     // No session yet: the effort starts today.
     expect(parsed.declaration.effort.start).toBe(
       new Intl.DateTimeFormat("en-CA", {

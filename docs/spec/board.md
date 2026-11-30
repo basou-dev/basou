@@ -2,7 +2,7 @@
 
 > **Guaranteed from basou 1.1.0.** `basou board` was experimental from
 > basou 0.65.0 until 1.1.0 promoted it. What this page describes of
-> `board.yaml` (`board_version` 1, 2 and 3), of the input `basou board
+> `board.yaml` (`board_version` 1, 2, 3 and 4), of the input `basou board
 > record` reads, of the records it writes and has written (`record_version`
 > 1, 2 and 3), and of what `basou board measure --json` and `basou board
 > record --json` print, is guaranteed as [The progress
@@ -15,7 +15,7 @@
 > limits, how the digest is computed from what it covers, the board page of
 > `basou view`, and what `@basou/core` exports for the board.
 >
-> This page describes the shapes of basou 1.1.0: `board_version` 3 and
+> This page describes the shapes of basou 1.2.0: `board_version` 4 and
 > `record_version` 3. A later release adds to them only as compatibility.md
 > allows: a new key or kind of `board.yaml`, or a new value of `kind`,
 > `pick`, `of`, `on_missing` or `status`, comes with a new `board_version`;
@@ -43,11 +43,14 @@ Conventions on this page:
 - **Since** names the first `board_version` that reads a key, a kind or a
   value. Using one in a board of an earlier version is refused (see
   [How it is read](#21-how-it-is-read)).
-- **Since basou x.y** names the first release of basou that gives a value no
-  `board_version` gates: a cell's state, an axis review's trigger, a
-  component's kind, or a key of `integrity.by_status` or
-  `review_gaps.by_verdict` ([What may grow](#7-what-may-grow)). A basou
-  before that release does not know the value. **Until basou x.y** names the
+- **Since basou x.y** names the first release of basou that gives what no
+  `board_version` gates: a value (a cell's state, an axis review's trigger,
+  a component's kind, or a key of `integrity.by_status` or
+  `review_gaps.by_verdict`; [What may grow](#7-what-may-grow)), or a key of
+  the record's input, which is not `board.yaml` and so has no
+  `board_version` (a cell's `unconfirmed`). A basou before that release does
+  not know it: it refuses such a key in the input, and reads a record that
+  holds one. **Until basou x.y** names the
   first release that no longer gives a key of `review_gaps.by_verdict`,
   which may go away.
 
@@ -85,7 +88,7 @@ Both shapes carry a version, and every version ever written is read:
 
 | | Read | Written |
 |---|---|---|
-| `board_version` | 1, 2, 3 | `basou board init` prints 3; you write the one your board uses |
+| `board_version` | 1, 2, 3, 4 | `basou board init` prints 4; you write the one your board uses |
 | `record_version` | 1, 2, 3 | always 3, whatever the version of the board |
 
 - `board_version` 2 added `observe` and a stage's `look` and `notes`.
@@ -93,6 +96,16 @@ Both shapes carry a version, and every version ever written is read:
   observation's `notes`, the measures `file_name`, `file_paths` and `total`,
   a measure's `lane` as a list, dotted ids for measures and observations,
   and a component's `marker`.
+- `board_version` 4 (basou 1.2.0) added an observation's `lane`,
+  `observe_groups`, and an `http` observation's `json_count_pointer` and
+  `json_capture_pointer`. A basou before 1.2.0 refuses a board of version 4,
+  the one `basou board init` prints from 1.2.0 included. A board that uses
+  none of these can say `board_version: 3`, and is then read by basou 1.1
+  too; a board shared through git with hosts that run an earlier basou stays
+  at 3 until every host runs 1.2.0 or later. Moving a board from 3 to 4
+  changes no value it measures, but moves the digest, which covers the
+  version ([5.13](#513-the-digest)): the first measurement after it shows
+  `board_version` among the values that moved.
 - `record_version` 2 holds the observations and the stages' `look` and
   `notes` of a board of version 2.
 - `record_version` 3 may hold a declaration of `board_version` 3, or of a
@@ -106,7 +119,7 @@ Both shapes carry a version, and every version ever written is read:
   not know, as basou's do.
 
 A board of an unknown version is refused, naming it (`board_version: this
-basou reads board_version 1, 2 or 3, not 4`). A record of an unknown version
+basou reads board_version 1, 2, 3 or 4, not 5`). A record of an unknown version
 cannot be read, and then what it alone would tell (the previous record, the
 last axis review) is not known; it is never taken as no record.
 
@@ -135,7 +148,7 @@ last axis review) is not known; it is never taken as no record.
   with a character other than a letter, a digit, `_` and `-`. What one key says about another (a duplicate id, a lane
   or measure that does not exist, a repo the manifest does not declare) is
   reported beside the problems of shape.
-- **A board of version 1 or 2 is told what a later version reads**, on a line
+- **A board of version 1, 2 or 3 is told what a later version reads**, on a line
   of its own, for a key, a kind or a value:
   `observe[0].kind: 'http' is read from board_version 3 on; this file is
   board_version 2`.
@@ -198,7 +211,7 @@ effort:
 
 | Key | Required | Default | Since | Holds |
 |---|---|---|---|---|
-| `board_version` | yes | | 1 | `1`, `2` or `3` |
+| `board_version` | yes | | 1 | `1`, `2`, `3` or `4` |
 | `title` | yes | | 1 | a non-empty string |
 | `stages` | yes | | 1 | the six stages ([2.3](#23-stages)) |
 | `lanes` | yes | | 1 | at least one lane ([2.4](#24-lanes)) |
@@ -208,6 +221,7 @@ effort:
 | `axis` | yes | | 1 | the axis and when to review it ([2.9](#29-axis)) |
 | `effort` | yes | | 1 | the period the effort is counted over ([2.10](#210-effort)) |
 | `observe` | no | `[]` | 2 | what the judge observes outside basou ([2.7](#27-observe)) |
+| `observe_groups` | no | none | 4 | notes shared by several observations ([`observe_groups`](#observe_groups)) |
 
 ### 2.3 `stages`
 
@@ -564,6 +578,14 @@ Every observation has:
 | `key` | yes | 2 | an id, or from version 3 a dotted id |
 | `kind` | yes | 2 | one of the kinds below |
 | `notes` | no | 3 | a list of non-empty strings: what to mind when making it; the guide prints them under its commands, and the board page under the observation |
+| `lane` | no | 4 | the lanes whose section of the board page draws the observation, as a measure's `lane` does: one lane id, or a non-empty list of them, each a lane of the board and none twice |
+
+An observation's `lane` is read as a list, as a measure's is, so a record
+holds a list; one with no `lane` has none in the record. It says only where
+the board page draws the observation, and nothing of a cell: basou judges no
+cell. Every observation, with a lane or without, is drawn in the board
+page's table of observations, kept in the records and compared with the
+previous record.
 
 The values of an observation are put into commands, each as one
 single-quoted word, so each is held to a shape that cannot end its quotation
@@ -621,17 +643,45 @@ The keys:
   a null, even when what the check looks after is fine. A job a workflow
   skipped with `if:` is a check run, concluded `skipped`.
 
+#### `observe_groups`
+
+Since version 4. A top-level list of at least one group of observations
+that share notes. A board that does not write it has none (a record holds
+no `observe_groups`), and an empty list is refused.
+
+| Key | Required | Since | Holds |
+|---|---|---|---|
+| `keys` | yes | 4 | a non-empty list of the keys of observations the board declares, each a dotted id and none twice in the group |
+| `notes` | yes | 4 | a non-empty list of non-empty strings: what to mind when making each observation the group names |
+
+```yaml
+observe_groups:
+  - keys: [release.assets, release.signatures, repo.stars]
+    notes:
+      - "The GitHub API is read without signing in: 60 requests an hour"
+```
+
+The notes mean what an observation's own `notes` mean, for each observation
+the group names, beside its own `notes`, which still hold. A key may be in
+more than one group. The guide prints each group's notes once, before the
+observations, and points to them from each observation it names; the board
+page draws them once, under the table of observations, and marks each
+observation a group names. A group takes no key but these two; a later
+`board_version` may give it more.
+
 #### `http`
 
 Since version 3. The response to an HTTP GET (there is no method to declare),
 following up to 10 redirects.
 
-| Key | Required | Holds |
-|---|---|---|
-| `url` | yes | an `https://` URL |
-| `words` | no | a list of at least one word to look for in the body, as written, none twice |
-| `count_pattern` | no | a regular expression whose matches in the body are counted |
-| `capture_pattern` | no | a regular expression whose first group, in its first match in the body, is captured |
+| Key | Required | Since | Holds |
+|---|---|---|---|
+| `url` | yes | 3 | an `https://` URL |
+| `words` | no | 3 | a list of at least one word to look for in the body, as written, none twice |
+| `count_pattern` | no | 3 | a regular expression whose matches in the body are counted |
+| `capture_pattern` | no | 3 | a regular expression whose first group, in its first match in the body, is captured |
+| `json_count_pointer` | no | 4 | a JSON pointer (below) into a body that is JSON: how many entries the array, or members the object, it points at has |
+| `json_capture_pointer` | no | 4 | a JSON pointer (below) into a body that is JSON: the string, number, `true` or `false` it points at |
 
 A word, and each pattern, has at least one character (whitespace counts),
 with no control character, no `'` (a pattern matches one as `\x27`) and no
@@ -641,6 +691,34 @@ line by line, so `^` and `$` are the start and end of the body:
 `count_pattern` with the flags `gu`, `capture_pattern` with `u`. A
 `count_pattern` that matches the empty string is refused (each match is
 counted), and a `capture_pattern` needs at least one capturing group.
+
+**A JSON pointer** is written as a [`json_length`](#json_length) measure's
+`pointer` is (RFC 6901): `""` for the whole body, or `/`-separated tokens,
+with `~` only as `~0` (for `~`) or `~1` (for `/`). It is put into a command
+too, so it holds no control character and no `'`. It points as a
+`json_length`'s pointer does: in an array, a token points only at the entry
+it names as a whole number with no leading `0` (`0`, `12`), when the array
+has one there; in an object that is not an array, only at the object's own
+member of that name; at anything else, at nothing. So `/__proto__` and
+`/constructor` point at nothing in `{"a":1}`, `/length` at nothing in an
+array, `/0` at `"zero"` in `{"0":"zero"}` (a member), and `/downloads/2024`
+at the member `2024` of `downloads`. Write the whole body's pointer in
+quotes: `json_count_pointer: ""`.
+
+**A pointer points at one place.** It neither filters nor adds up: what
+counts only the entries with a given name, or sums them, is not a pointer,
+and a later `board_version` may add it as a key of its own.
+
+```yaml
+- key: release.assets
+  kind: http
+  url: https://api.github.com/repos/owner/name/releases/latest
+  json_count_pointer: /assets
+- key: plugin.downloads
+  kind: http
+  url: https://api.example.com/plugins/info?slug=x
+  json_capture_pointer: /downloaded
+```
 
 The value recorded:
 
@@ -656,6 +734,29 @@ The value recorded:
 | `words` | with `words` | a list of `true` or `false`, one for each word, in the order declared: whether the body holds it |
 | `count` | with `count_pattern` | a whole number from 0 to 9007199254740991: how many times it matches the body (0 when it does not) |
 | `capture` | with `capture_pattern` | a string: what the first group holds in the first match, as it is, spaces and all; null when nothing matches or the group takes no part |
+| `json_count` | with `json_count_pointer` | a whole number from 0 to 9007199254740991: how many entries the array, or members the object, the pointer points at has (the quantity a [`json_length`](#json_length) measure counts in a file), 0 for an empty one; null when the body is not JSON, the pointer points at nothing, or it points at what is not an array or an object |
+| `json_capture` | with `json_capture_pointer` | what the pointer points at: a string, as it is (empty, or with spaces at its ends, included), that holds no control character and none a terminal hides; a number from -9007199254740991 to 9007199254740991; or `true` or `false`. Null when the body is not JSON, the pointer points at nothing, or it points at an array, an object, JSON's `null`, a number beyond that range, or a string that holds such a character |
+
+- **JSON's `null` and nothing are both null.** A pointer that points at
+  JSON's `null` gives a null, as one that points at nothing does: the value
+  does not tell them apart (a later field may). A null is never 0: an empty
+  array or object counts 0.
+- **A number beyond -9007199254740991 to 9007199254740991 is null**, not the
+  number JavaScript rounds it to (`9007199254740993` reads as
+  `9007199254740992`; `1e400` as infinity), so no rounded number is
+  recorded. Take a large id as a string, with a `capture_pattern`.
+- **The body is read as JSON once**, as for the other reads (whole, as
+  UTF-8, with a leading byte order mark taken off). A member given twice is
+  its last, as `JSON.parse` reads it. A body that is not JSON gives a null
+  for `json_count` and `json_capture` alone: the observation is made, and
+  `status`, `redirects`, `final_url` and the other reads are kept.
+- **What record refuses of `json_capture`**: a string that holds a control
+  character (U+0000 to U+001F, U+007F to U+009F) or one a terminal hides
+  (U+061C, U+200B to U+200F, U+2028 to U+202E, U+2060 to U+2069, U+FEFF), as
+  for a string of the other kinds ([What record refuses](#27-observe)); not
+  an empty string, nor spaces at its ends, which `json_capture`, as
+  `capture`, keeps as it is. The guide's command gives a null for such a
+  string, so what it prints is what record takes.
 
 From basou 0.72.0, record refuses an `http` value with a key the
 observation does not declare a read of, or one it declares left out, and a
@@ -682,8 +783,9 @@ holds, and the board page draws it as its parts.
 - **A 4xx or a 5xx is a value**, not an observation not made: the status is
   what was observed.
 - When the status is not 2xx, the body is not read, and each of `words`,
-  `count` and `capture` that is declared is `null` (`words` is one null, not a
-  list of them): an error page's text is not the page's.
+  `count`, `capture`, `json_count` and `json_capture` that is declared is
+  `null` (`words` is one null, not a list of them): an error page's text is
+  not the page's.
 - The body is read whole as UTF-8, with a leading byte order mark taken off
   and nothing else decoded: a word is looked for character for character,
   and HTML entities are not decoded.
@@ -892,13 +994,14 @@ each lane and stage once.
 | `stage` | yes | `"01"` to `"06"` |
 | `state` | yes | `done`, `part`, `blocked`, `shelved`, `none` or `unverified` |
 | `reason` | for `blocked`, `shelved` and `unverified` | a non-empty string |
+| `unconfirmed` | no; only a `part` cell takes one (Since basou 1.2.0) | a non-empty string: what of the stage's condition could not be confirmed from where the board is judged, and who or what could confirm it |
 
 What each state means, at a lane's stage:
 
 | State | Means | Counts as |
 |---|---|---|
 | `done` | the stage's condition, as the board's `stages` says it, is met | reaching the stage |
-| `part` | the condition is met for some of the lane's surfaces or features, not all | reaching the stage |
+| `part` | the condition is met for some of the lane's surfaces or features, not all; when what is left could not be confirmed, rather than found not met, the cell's `unconfirmed` says what, and who or what could confirm it | reaching the stage |
 | `blocked` | stuck at this stage: what the next step needs is missing; the reason says what | not reaching it |
 | `shelved` | stopped on purpose, by a settled decision, which the reason names; not a failure | not reaching it |
 | `none` | not started | not reaching it |
@@ -907,8 +1010,18 @@ What each state means, at a lane's stage:
 A stage whose state does not reach it is left behind when a later stage of
 the lane has a state that reaches its stage. How to judge a cell is in
 `basou board guide`. The guide's template of the input gives each cell the
-previous record's state as `previous`: delete it, since a cell takes no
-other key.
+previous record's state, and its `reason` and `unconfirmed` when it has
+them, as `previous`: delete it, since a cell takes no key but those of the
+table above.
+
+`unconfirmed` changes neither what `part` means nor how it counts: a `part`
+cell reaches its stage, with it or without it. A cell of any other state
+that gives one is refused. A basou before 1.2.0 refuses it in the input,
+reads a record that holds it, counting the cell as `part`, and does not
+carry it into its template: where a board is recorded by hosts of different
+releases, a record made by an earlier one drops it. The `diff` of `basou
+board record --json` lists the cells whose state moved, so an
+`unconfirmed` given or taken away alone is not listed there.
 
 A later release may give a state of its own ([What may
 grow](#7-what-may-grow)), and says in this table what it means and how it
@@ -1008,8 +1121,11 @@ The declaration as read: every key of [2.2](#22-top-level-keys) but
 `board_version`, which the measurement holds. Defaults are filled in
 (`measures`, `ratios` and `observe` as `[]`, `components` as `{}`, `at` as
 `worktree`, a `regex_capture`'s `group` as `1`, a `file_name`'s `group` as
-`1` when it has a `pattern`, a `branch` as `main`), and a measure's `lane` is
-a list. A board of version 1 is held with `observe: []`.
+`1` when it has a `pattern`, a `branch` as `main`), and a measure's `lane`,
+and an observation's, is a list. `observe_groups` is held only when the
+board declares it (it has no default, and an empty one is refused), so a
+board that uses nothing of version 4 is held the same at version 3 and 4. A
+board of version 1 is held with `observe: []`.
 
 ### 4.3 `measure`
 
@@ -1378,8 +1494,12 @@ differs from the one the previous record holds, one line each:
   for its lanes held as one id.
 - The lanes, the measures and the ratios are compared by id, and the
   observations by key, each key of an entry on its own; the lanes' order is
-  one line of its own. Any other list (`notes`, `look`, `words`, `include`,
-  `effort.milestones`) is compared whole.
+  one line of its own. A group of `observe_groups`, which has no name, is
+  named by its keys in their order (from basou 1.2.0):
+  `observe_groups[release.assets, release.signatures].notes`; a group whose
+  keys changed is listed as removed, and one with the new keys as added. Any
+  other list (`notes`, `look`, `words`, `include`, `effort.milestones`) is
+  compared whole.
 - Not listed again is what `values`, `added` and `removed` show already: the
   title, a measure's `unit` and `lane`, a ratio's `numerator` and
   `denominator`, `effort.start`, `effort.time_zone` when both declare one,
