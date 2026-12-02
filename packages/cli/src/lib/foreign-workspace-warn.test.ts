@@ -1,12 +1,18 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { basouPaths } from "@basou/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   describeForeignWorkspaceLines,
   findForeignWorkspaceNames,
+  findNamedPositionLines,
+  loadForeignNameCheck,
   positionForeignWorkspaceWarning,
+  preparePositionHandover,
   protocolForeignWorkspaceWarning,
+  rememberWrittenPosition,
+  warnIfPositionNamesOtherWorkspaces,
 } from "./foreign-workspace-warn.js";
 
 let dir: string;
@@ -106,16 +112,146 @@ describe("the warning text", () => {
     }
   });
 
-  it("says it withheld nothing", () => {
-    expect(positionForeignWorkspaceWarning(report, ".basou/orientation.md")).toContain(
-      "nothing was withheld",
-    );
+  // The protocol block is written whole, so it withholds nothing and says so.
+  // The position's lines are withheld from what a session is handed, and the
+  // warning says that, and what the check does not cover.
+  it("says what happened to the lines it reports", () => {
     expect(protocolForeignWorkspaceWarning(report)).toContain("nothing was withheld");
+    const position = positionForeignWorkspaceWarning(report, ".basou/orientation.md");
+    expect(position).not.toContain("nothing was withheld");
+    expect(position).toContain("Those lines are withheld from what basou hands an agent session");
+    expect(position).toContain("the file keeps them");
+    expect(position).toContain("The check matches names");
+    expect(position).toContain("`basou task list`");
+  });
+
+  it("says so when the lines could not be withheld, and never claims they were", () => {
+    const position = positionForeignWorkspaceWarning(
+      report,
+      ".basou/orientation.md",
+      "not_withheld",
+    );
+    expect(position).toContain("could not be withheld from this output");
+    expect(position).not.toContain("are withheld");
+    expect(position).not.toContain("alpha");
+    expect(position).toContain("14");
   });
 
   it("pluralizes on the workspace count", () => {
     expect(positionForeignWorkspaceWarning({ workspaceCount: 2, lines: [1] }, "f.md")).toContain(
       "2 other registered workspaces",
     );
+  });
+});
+
+// A position as the renderer hands it over: the body, and for each line the
+// whole recorded texts it was made from. Line 4's title was cut short of the
+// name; line 6 names the other workspace in a path no source was given for.
+function samplePosition(): { body: string; lineSources: string[][] } {
+  const cutTitle = `${"x".repeat(10)}beta-planning notes`;
+  return {
+    body: [
+      "# Orientation",
+      "",
+      "> Generated at 2026-05-09T03:00:00.000Z · sessions 1 · newest just now · pending 0 · suspect 0",
+      `- Latest decision: ${"x".repeat(10)}beta…`,
+      "  - 2 decisions total — see decisions.md",
+      `- Recently changed files: ${join(dir, "beta-planning", "a.md")}`,
+      "- clean line",
+    ].join("\n"),
+    lineSources: [[], [], [], [cutTitle], [], [], []],
+  };
+}
+
+describe("findNamedPositionLines", () => {
+  it("judges a line by the whole texts it was made from, then by the line as written", async () => {
+    const check = await loadForeignNameCheck({ selfPath, configPath });
+    if (check === null) throw new Error("registry expected");
+    const report = findNamedPositionLines(samplePosition(), check);
+    expect(report).toEqual({ workspaceCount: 1, lines: [4, 6] });
+  });
+
+  it("refuses sources that do not match the lines", async () => {
+    const check = await loadForeignNameCheck({ selfPath, configPath });
+    if (check === null) throw new Error("registry expected");
+    const position = samplePosition();
+    expect(() =>
+      findNamedPositionLines({ body: position.body, lineSources: [[]] }, check),
+    ).toThrow();
+  });
+});
+
+describe("preparePositionHandover", () => {
+  it("hands the body over unchecked when there is no registry", async () => {
+    const handover = await preparePositionHandover({
+      position: { ...samplePosition(), language: "en" },
+      selfPath,
+      configPath: join(dir, "absent.yaml"),
+    });
+    expect(handover).toEqual({ checked: false });
+  });
+
+  it("withholds the named lines and says how many", async () => {
+    const handover = await preparePositionHandover({
+      position: { ...samplePosition(), language: "en" },
+      selfPath,
+      configPath,
+    });
+    if (!handover.checked) throw new Error("expected a checked handover");
+    expect(handover.report).toEqual({ workspaceCount: 1, lines: [4, 6] });
+    expect(handover.text.split("\n")).toEqual([
+      "# Orientation",
+      "",
+      "> Generated at 2026-05-09T03:00:00.000Z · sessions 1 · newest just now · pending 0 · suspect 0",
+      "> Withheld: 2 lines of this position name another registered workspace and were not passed to this session. Do not go and read them; tell the operator (`basou refresh` shows which).",
+      "- (withheld: 1 line)",
+      "  - 2 decisions total — see decisions.md",
+      "- (withheld: 1 line)",
+      "- clean line",
+    ]);
+  });
+
+  it("hands the body over as it is when nothing is named", async () => {
+    const body = "# Orientation\n\n> Generated at x\n- clean line";
+    const handover = await preparePositionHandover({
+      position: { body, lineSources: [[], [], [], ["clean"]], language: "en" },
+      selfPath,
+      configPath,
+    });
+    expect(handover).toEqual({ checked: true, text: body, report: null });
+  });
+});
+
+// `basou refresh` reads the position back from the file. When the file holds
+// what this process just wrote there, the warning judges lines as the hook
+// does -- by their whole sources -- so it names the line a cut hid the name in.
+describe("warnIfPositionNamesOtherWorkspaces", () => {
+  async function writePosition(body: string): Promise<ReturnType<typeof basouPaths>> {
+    const paths = basouPaths(selfPath);
+    await mkdir(paths.root, { recursive: true });
+    await writeFile(paths.files.orientation, `${body}\n`);
+    return paths;
+  }
+
+  it("names the line a cut hid the name in, when the file is what was written", async () => {
+    const position = samplePosition();
+    const paths = await writePosition(position.body);
+    rememberWrittenPosition(paths, { ...position, language: "en" });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await warnIfPositionNamesOtherWorkspaces({ paths, configPath });
+    const stderr = err.mock.calls.flat().join(" ");
+    err.mockRestore();
+    expect(stderr).toContain("lines 4, 6)");
+  });
+
+  it("judges the file as written when it is not what was remembered", async () => {
+    const position = samplePosition();
+    const paths = await writePosition(position.body);
+    rememberWrittenPosition(paths, { ...position, body: "something else", language: "en" });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await warnIfPositionNamesOtherWorkspaces({ paths, configPath });
+    const stderr = err.mock.calls.flat().join(" ");
+    err.mockRestore();
+    expect(stderr).toContain("line 6)");
   });
 });

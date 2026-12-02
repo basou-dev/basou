@@ -241,6 +241,16 @@ markers** and is **gitignored**: the whole file is overwritten on every run
 the current position rather than a committed artifact. `basou orient` also prints
 the body to stdout (the primary surface); `--quiet` writes the file only.
 
+**Stdout withholds, the file does not.** What `basou orient` prints, like what
+the session-start hook prints, has the lines that name another registered
+workspace withheld: each run of them is replaced by one line saying how many,
+and a line under the generated line says how many in all (cli-commands.md,
+`basou hook session-start`). Stdout is mostly read by an agent in a session,
+and the whole position now fits in what a session takes in. The file keeps
+every line, and stderr gives its path and the line numbers, so the operator can
+find the record that carries the name. With no registry to check against,
+stdout is the body as the file holds it.
+
 **A filtered view of the files, not a complete one.** The recent-files line and
 the recent-activity digest omit **per-session scratch paths** — a path under a
 temp root whose directory name is a working directory an agent tool encoded

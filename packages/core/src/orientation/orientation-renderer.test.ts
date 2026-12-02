@@ -11,12 +11,14 @@ import { createManifest, writeManifest } from "../storage/manifest.js";
 import {
   NEXT_STEP_MAX,
   ORIENTATION_BODY_BUDGET,
+  ORIENTATION_DELIVERED_MAX,
   ORIENTATION_HOST_MAX,
   ORIENTATION_LIST_MAX,
   ORIENTATION_SECTION_BUDGET,
   ORIENTATION_TEXT_MAX,
   renderOrientation,
   summarizeOrientation,
+  withholdOrientationLines,
 } from "./orientation-renderer.js";
 
 const FIXED_WS_ID = "ws_01HXABCDEF1234567890ABCDEF";
@@ -3508,5 +3510,153 @@ describe("orientation budget", () => {
     });
     const { body } = await renderOrientation({ paths, nowIso: NOW, language: "en" });
     expect(body).toContain("  - Changed: a.ts, b.ts, c.ts (... +2 more)\n");
+  });
+
+  // What a session is handed when lines naming another workspace are withheld:
+  // each run of them becomes one line, and a notice goes under the generated
+  // line. The header's share already holds the notice, and a replacement adds
+  // at most a few code units over the line it stands for, so the position
+  // stays under a bound of its own however its lines are chosen.
+  for (const lang of ["en", "ja"] as const) {
+    it(`a position with lines withheld stays within the delivered bound (${lang})`, async () => {
+      const { paths, federatedRoots } = await placeWorstCase();
+      const result = await renderOrientation({
+        paths,
+        nowIso: NOW,
+        language: lang,
+        federatedRoots,
+        staleness: { newSessions: 4, updatedSessions: 2, unverifiableSessions: 3 },
+        board: { lastRecordAt: at(48), axisVersion: 4 },
+      });
+      expect(result.lineSources).toHaveLength(result.body.split("\n").length);
+      const carrying = result.lineSources.flatMap((sources, index) =>
+        sources.length > 0 ? [index] : [],
+      );
+      expect(carrying.length).toBeGreaterThan(10);
+      // Every other line that can carry a recorded text (the most runs), and
+      // every one of them (the longest runs).
+      for (const withheld of [carrying.filter((_, k) => k % 2 === 0), carrying]) {
+        const handed = asFile(withholdOrientationLines(result.body, new Set(withheld), lang));
+        expect(handed.length).toBeLessThanOrEqual(ORIENTATION_DELIVERED_MAX);
+        expect(Buffer.byteLength(handed, "utf8")).toBeLessThanOrEqual(
+          ORIENTATION_DELIVERED_MAX * 3,
+        );
+        expect(handed).toContain(viewStrings(lang).orientation.withheldNotice(withheld.length));
+      }
+    });
+  }
+
+  it("the header keeps room for the withheld notice when host labels fill it", async () => {
+    const paths = await setupSeparatePaths();
+    const federatedRoots: { paths: BasouPaths; host: string }[] = [];
+    for (let h = 0; h < ORIENTATION_LIST_MAX; h++) {
+      const hostPaths = await setupSeparatePaths();
+      await placeSession(hostPaths, {
+        id: SES(b32(95 + h)),
+        status: "completed",
+        startedAt: at(5),
+      });
+      federatedRoots.push({ paths: hostPaths, host: `${h}`.repeat(ORIENTATION_HOST_MAX) });
+    }
+    for (const lang of ["en", "ja"] as const) {
+      const result = await renderOrientation({
+        paths,
+        nowIso: NOW,
+        language: lang,
+        federatedRoots,
+        staleness: { newSessions: 0, updatedSessions: 0, unverifiableSessions: 3 },
+      });
+      // A line outside the header: what the header gains is the notice alone.
+      const last = result.body.split("\n").length - 1;
+      const withheld = withholdOrientationLines(result.body, new Set([last]), lang);
+      const header = withheld.slice(0, withheld.indexOf("\n\n## ") + 1);
+      expect(header).toContain(viewStrings(lang).orientation.withheldNotice(1));
+      expect(header.length).toBeLessThanOrEqual(ORIENTATION_SECTION_BUDGET.header);
+    }
+  });
+
+  it("the withheld notice and replacement fit the room the budget keeps for them", () => {
+    for (const lang of ["en", "ja"] as const) {
+      const t = viewStrings(lang);
+      expect(t.orientation.withheldNotice(9_999).length).toBeLessThanOrEqual(200);
+      expect(t.orientation.withheldLines(99).length).toBeLessThanOrEqual(22);
+    }
+  });
+
+  it("pairs every line with the whole texts it was made from", async () => {
+    const paths = await setupSeparatePaths();
+    const sid = SES(b32(84));
+    const title = `${"t".repeat(ORIENTATION_TEXT_MAX + 50)} tail`;
+    await placeSession(
+      paths,
+      { id: sid, status: "completed", startedAt: at(2), endedAt: at(1), relatedFiles: ["a.ts"] },
+      decisionLine(sid, nextEvt(), DEC(b32(85)), title, at(1.5)),
+    );
+    const result = await renderOrientation({ paths, nowIso: NOW, language: "en" });
+    const lines = result.body.split("\n");
+    expect(result.lineSources).toHaveLength(lines.length);
+    expect(result.language).toBe("en");
+    const decision = lines.findIndex((l) => l.startsWith("- Latest decision: "));
+    expect(lines[decision]).not.toContain(" tail");
+    expect(result.lineSources[decision]).toEqual([title]);
+    expect(result.lineSources[lines.indexOf("## Where you are now")]).toEqual([]);
+    expect(
+      result.lineSources[lines.findIndex((l) => l.startsWith("- Recently changed files:"))],
+    ).toEqual(["a.ts"]);
+  });
+});
+
+describe("withholdOrientationLines", () => {
+  const body = [
+    "# Orientation",
+    "",
+    "> Generated at 2026-05-09T03:00:00.000Z · sessions 1 · newest just now · pending 0 · suspect 0",
+    "",
+    "## Where you are heading",
+    "",
+    "- a track [decision_x]",
+    "  - Why: one",
+    "- another track [decision_y]",
+    "- kept",
+  ].join("\n");
+
+  it("hands the body back unchanged when nothing is withheld", () => {
+    expect(withholdOrientationLines(body, new Set(), "en")).toBe(body);
+  });
+
+  it("folds a run into one line indented as its first, and counts every line up top", () => {
+    const out = withholdOrientationLines(body, new Set([7, 8]), "en").split("\n");
+    expect(out).toEqual([
+      "# Orientation",
+      "",
+      "> Generated at 2026-05-09T03:00:00.000Z · sessions 1 · newest just now · pending 0 · suspect 0",
+      viewStrings("en").orientation.withheldNotice(2),
+      "",
+      "## Where you are heading",
+      "",
+      "- a track [decision_x]",
+      "  - (withheld: 2 lines)",
+      "- kept",
+    ]);
+  });
+
+  it("speaks the workspace's language", () => {
+    const out = withholdOrientationLines(body, new Set([6]), "ja");
+    expect(out).toContain("\n- （伏せた行 1）\n");
+    expect(out).toContain(viewStrings("ja").orientation.withheldNotice(1));
+  });
+
+  it("still places the notice when the generated line itself is withheld", () => {
+    const out = withholdOrientationLines(body, new Set([2]), "en").split("\n");
+    expect(out.slice(0, 4)).toEqual([
+      "# Orientation",
+      "",
+      "- (withheld: 1 line)",
+      viewStrings("en").orientation.withheldNotice(1),
+    ]);
+  });
+
+  it("refuses a body with no generated line to put the notice under", () => {
+    expect(() => withholdOrientationLines("# Orientation\n- a", new Set([1]), "en")).toThrow();
   });
 });

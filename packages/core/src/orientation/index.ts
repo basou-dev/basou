@@ -4,4 +4,5 @@ export {
   type OrientationSummary,
   renderOrientation,
   summarizeOrientation,
+  withholdOrientationLines,
 } from "./orientation-renderer.js";

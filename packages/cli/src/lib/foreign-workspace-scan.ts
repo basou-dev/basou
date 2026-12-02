@@ -6,9 +6,8 @@ import { basename, normalize, sep } from "node:path";
  * workspace hands to an agent names a DIFFERENT registered workspace.
  *
  * Why this exists: basou hands a workspace's position to the session running in
- * it (Claude Code reads `.basou/orientation.md`; a Codex session receives the
- * same body through the SessionStart hook, unless this scan finds a foreign
- * name), and `basou protocol sync` renders
+ * it (through the SessionStart hook, with the lines in which this scan finds a
+ * foreign name withheld), and `basou protocol sync` renders
  * the operator's standing protocols into the user-global instructions file that
  * every project on the machine loads. Both are delivery channels whose PLUMBING
  * is already scoped — but neither inspects the CONTENT it delivers. A position

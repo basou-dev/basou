@@ -293,7 +293,11 @@ export type {
   OrientationRendererResult,
   OrientationSummary,
 } from "./orientation/index.js";
-export { renderOrientation, summarizeOrientation } from "./orientation/index.js";
+export {
+  renderOrientation,
+  summarizeOrientation,
+  withholdOrientationLines,
+} from "./orientation/index.js";
 export type {
   AnchorStarterInput,
   AnchorStarterRepo,

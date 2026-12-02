@@ -19,6 +19,7 @@ import {
   type ReimportChange,
 } from "../commands/import.js";
 import { glanceDefaultBoard } from "./board-glance.js";
+import { rememberWrittenPosition } from "./foreign-workspace-warn.js";
 
 /**
  * Shared provenance actions reused by both `basou refresh` (one-shot CLI) and
@@ -315,6 +316,9 @@ export async function regenerateOrientation(
     ...callbacks,
   });
   await writeMarkdownFile(paths.files.orientation, `${result.body}\n`);
+  // For the warning a refresh prints after this: kept beside the result, which
+  // is printed as JSON, not in it.
+  rememberWrittenPosition(paths, result);
   return {
     sessionCount: result.sessionCount,
     inFlightTaskCount: result.inFlightTaskCount,

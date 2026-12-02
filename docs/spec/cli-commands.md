@@ -146,13 +146,24 @@ developer context. Register a new workspace (`basou portfolio` lists what is
 registered) before expecting the hook to speak for it. The hook writes nothing:
 unlike `basou orient` it does not refresh `.basou/orientation.md`.
 
-The hook also stays silent when the position it would print **names another
-registered workspace** — a recorded path under one, a captured decision that
-mentions one. `basou orient` and `basou refresh` report that finding as a stderr
-advisory the operator can read and act on; a hook has no reader for stderr and
-its stdout becomes the session's trusted context, so it withholds the position
-instead — the same outcome as an unregistered workspace. The next `basou
-refresh` says which lines are responsible.
+Lines of the position that **name another registered workspace** — a recorded
+path under one, a captured decision that mentions one — are **withheld** from
+what the hook prints. Each run of adjacent withheld lines is replaced by one
+line saying how many (`- (withheld: 2 lines)`, indented as the first of them),
+and a line under the generated line says how many were withheld in all and that
+the session should tell the operator rather than go and read them. Neither
+names the workspace or the text that matched. A line is judged by the recorded
+texts it was made from, whole — a title cut short can keep only the start of a
+name — and then by the line as written. `basou orient` prints the same withheld
+form on stdout; `.basou/orientation.md` keeps every line, and `basou orient` and
+`basou refresh` say on stderr which lines of that file they are, so the
+operator can find the record that carries the name. When the lines cannot be
+judged or replaced, the hook prints nothing.
+
+The check matches names: it is **not a containment boundary**. A line that
+describes another workspace without naming it is not withheld, and commands
+that print records as they are stored (`basou task list`, `basou task show`,
+`basou session show`, `decisions.md`, `handoff.md`) are not filtered.
 
 **The same hook in Claude Code.** Claude Code's SessionStart hook sends the same
 kind of payload (a JSON object with `cwd`) and adds stdout to context the same
@@ -174,10 +185,10 @@ own `packages/cli` would pass it too, while `subpackages/cli` does not), with no
 flags and the
 optional `2>/dev/null || true` wrapper — and rewrites it in place into `basou
 hook session-start`, keeping the group's matcher; `uninstall` removes it as
-well. The replacement differs from `basou orient` in three ways: it speaks only
-for a workspace registered in `~/.basou/portfolio.yaml`, it does not rewrite
-`.basou/orientation.md`, and it withholds a position that names another
-registered workspace. Install says all three when it replaces one.
+well. The replacement differs from `basou orient` in two ways: it speaks only
+for a workspace registered in `~/.basou/portfolio.yaml`, and it does not
+rewrite `.basou/orientation.md`. Install says both when it replaces one. (Both
+withhold the lines that name another registered workspace.)
 
 Anything else is left exactly as written, because a recognized entry is
 rewritten wholesale and a match inside a longer command would delete what was

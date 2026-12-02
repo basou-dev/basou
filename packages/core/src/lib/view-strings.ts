@@ -165,6 +165,19 @@ export type ViewStrings = {
      * command run here lists.
      */
     recentOverflow: (n: number) => string;
+    /**
+     * The line placed under the generated line of a position handed to a
+     * session with lines withheld from it: how many, why in general terms,
+     * and what to do. It names no workspace and no matched text. At most 200
+     * code units for any count up to 9,999: the header's share is sized for it.
+     */
+    withheldNotice: (n: number) => string;
+    /**
+     * What stands in for a run of adjacent withheld lines, after the first
+     * one's indent. At most 22 code units for a run of up to 99 lines, so a
+     * replacement indented two spaces is at most 24.
+     */
+    withheldLines: (n: number) => string;
     nextStepRecordedLabel: (age: string) => string;
     noteStaleNote: (activityAge: string) => string;
     fallbackStaleDirection: string;
@@ -280,7 +293,7 @@ const BOARD_LINE = {
  * Whether a line of a position is the progress-board line, as a bullet:
  * fixed words of basou's around a date, an age and a version, which carry no
  * name of the operator's. A scan for other workspaces' names passes it over,
- * so a workspace named like one of its words does not silence a position.
+ * so a workspace named like one of its words does not withhold the line.
  */
 export function isPositionBoardLine(line: string): boolean {
   return Object.values(BOARD_LINE).some(
@@ -337,6 +350,9 @@ const EN: ViewStrings = {
       `${n} planned task${n === 1 ? "" : "s"} — list ${n === 1 ? "it" : "them"} with \`basou task list --status planned\`.`,
     listOverflow: (n, command) => `... +${n} more${command !== null ? ` (\`${command}\`)` : ""}`,
     recentOverflow: (n) => `... +${n} more session${n === 1 ? "" : "s"}`,
+    withheldNotice: (n) =>
+      `> Withheld: ${n} line${n === 1 ? "" : "s"} of this position name${n === 1 ? "s" : ""} another registered workspace and ${n === 1 ? "was" : "were"} not passed to this session. Do not go and read ${n === 1 ? "it" : "them"}; tell the operator (\`basou refresh\` shows which).`,
+    withheldLines: (n) => `- (withheld: ${n} line${n === 1 ? "" : "s"})`,
     nextStepRecordedLabel: (age) => `Next step (recorded, ${age})`,
     noteStaleNote: (age) =>
       `Note: work continued after this was recorded (latest activity ${age}), so this starting point may be stale.`,
@@ -478,6 +494,9 @@ const JA: ViewStrings = {
       `planned の task が ${n} 件あります — \`basou task list --status planned\` で一覧できます。`,
     listOverflow: (n, command) => `... ほか ${n} 件${command !== null ? ` (\`${command}\`)` : ""}`,
     recentOverflow: (n) => `... ほか ${n} session`,
+    withheldNotice: (n) =>
+      `> 伏せた行: この現在地のうち ${n} 行は、ほかの登録 workspace の名前を含むため、この session には渡していません（どの workspace かは書きません）。伏せた行を読みに行かず、operator に伝えてください。operator は \`basou refresh\` の注意で、どの行かを確かめられます。`,
+    withheldLines: (n) => `- （伏せた行 ${n}）`,
     nextStepRecordedLabel: (age) => `次の起点 (記録済み, ${age})`,
     noteStaleNote: (age) =>
       `注: この起点の記録後 (最終活動 ${age}) も作業が続いています。再開点が古い可能性があります。`,

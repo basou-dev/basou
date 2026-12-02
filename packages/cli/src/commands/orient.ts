@@ -17,7 +17,10 @@ import {
 } from "../lib/error-render.js";
 import {
   findForeignWorkspaceNames,
+  type PositionHandover,
+  type PositionToHandOver,
   positionForeignWorkspaceWarning,
+  preparePositionHandover,
 } from "../lib/foreign-workspace-warn.js";
 import { loadHostsConfig } from "../lib/hosts-config.js";
 import { probeStaleness, refreshAll } from "../lib/provenance-actions.js";
@@ -33,6 +36,8 @@ export type OrientContext = ImportContext & {
   hostsConfigPath?: string;
   /** Override path to the portfolio registry (`~/.basou/portfolio.yaml`). Injectable for tests. */
   portfolioConfigPath?: string;
+  /** Prepare what stdout carries. Defaults to {@link preparePositionHandover}; injectable for tests. */
+  prepareHandover?: typeof preparePositionHandover;
 };
 
 /**
@@ -80,45 +85,61 @@ export async function runOrient(options: OrientOptions, ctx: OrientContext = {})
 export async function doRunOrient(options: OrientOptions, ctx: OrientContext): Promise<void> {
   const result = await renderOrientationForCwd(options, ctx);
 
+  // Content check: basou scopes WHICH session receives a position, but the
+  // body is assembled from recorded paths and captured decisions, either of
+  // which can carry another workspace's name. Whoever reads this stdout is
+  // mostly an agent in a session -- now that the position fits whole in what
+  // a session takes in, a session that runs `basou orient` reads all of it --
+  // so stdout gets what the session-start hook hands over: the lines naming
+  // another registered workspace withheld, with a note saying how many. The
+  // file keeps them, and the warning on stderr says where they are.
+  let handover: PositionHandover | null;
+  try {
+    handover = await (ctx.prepareHandover ?? preparePositionHandover)({
+      position: result,
+      selfPath: result.workspaceRoot,
+      configPath: ctx.portfolioConfigPath,
+    });
+  } catch {
+    handover = null;
+  }
+
   if (options.quiet === true) {
     console.log(
       `Generated .basou/orientation.md (sessions: ${result.sessionCount}, in-flight tasks: ${result.inFlightTaskCount}, pending approvals: ${result.pendingApprovalsCount}, suspect: ${result.suspectCount})`,
     );
   } else {
-    console.log(result.body);
+    console.log(handover?.checked === true ? handover.text : result.body);
   }
 
-  // Content check, after the position is out: basou scopes WHICH session
-  // receives a position, but the body itself is assembled from recorded paths
-  // and captured decisions, either of which can carry another workspace's name.
   // Warned on stderr (never in the body) so the warning does not itself travel
-  // to the session reading the position. `basou hook session-start` renders the
-  // same body and does not warn — nobody is at a keyboard to read it — but it
-  // withholds a position that names another workspace, because its stdout
-  // becomes the session's context. Here a person is reading: print, and warn.
-  await warnIfPositionNamesOtherWorkspaces(result, ctx);
-}
-
-/** Print the advisory if the rendered position names other registered workspaces. */
-async function warnIfPositionNamesOtherWorkspaces(
-  result: RenderedOrientation,
-  ctx: OrientContext,
-): Promise<void> {
-  const report = await findForeignWorkspaceNames({
-    text: result.body,
-    selfPath: result.workspaceRoot,
-    configPath: ctx.portfolioConfigPath,
-  });
-  if (report !== null) {
-    console.error(
-      positionForeignWorkspaceWarning(report, basouPaths(result.workspaceRoot).files.orientation),
-    );
+  // to the session reading the position.
+  const where = basouPaths(result.workspaceRoot).files.orientation;
+  if (handover === null) {
+    // The lines could not be withheld, so stdout carried them as they are.
+    // Say so -- never that they were withheld -- and never fail the command
+    // over an advisory.
+    const report = await findForeignWorkspaceNames({
+      text: result.body,
+      selfPath: result.workspaceRoot,
+      configPath: ctx.portfolioConfigPath,
+    });
+    if (report !== null) {
+      console.error(
+        positionForeignWorkspaceWarning(
+          report,
+          where,
+          options.quiet === true ? "withheld" : "not_withheld",
+        ),
+      );
+    }
+  } else if (handover.checked && handover.report !== null) {
+    console.error(positionForeignWorkspaceWarning(handover.report, where));
   }
 }
 
 /** What {@link renderOrientationForCwd} hands back: the body plus the counts the quiet line reports. */
-export type RenderedOrientation = {
-  body: string;
+export type RenderedOrientation = PositionToHandOver & {
   /** The planning master this position belongs to (the repo owning `.basou/`). */
   workspaceRoot: string;
   sessionCount: number;
@@ -218,6 +239,8 @@ export async function renderOrientationForRoot(
 
   return {
     body: result.body,
+    lineSources: result.lineSources,
+    language: result.language,
     workspaceRoot: repositoryRoot,
     sessionCount: result.sessionCount,
     inFlightTaskCount: result.inFlightTaskCount,

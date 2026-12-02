@@ -30,6 +30,7 @@ import {
 } from "@basou/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { findForeignWorkspaceNames } from "../lib/foreign-workspace-warn.js";
 import {
   doRunCodexHookInstall,
   doRunCodexHookStatus,
@@ -45,10 +46,12 @@ import {
   parseMinEdits,
   readTranscriptBounded,
   registerHookCommand,
+  renderRegisteredWorkspacePosition,
   runHookInstall,
   runHookSessionStart,
   writeHookOutput,
 } from "./hook.js";
+import { renderOrientationForRoot } from "./orient.js";
 import { doRunProtocolSync } from "./protocol.js";
 
 /** A transcript line for one assistant message carrying N read-only Bash commands. */
@@ -483,7 +486,7 @@ describe("hook install / uninstall / status", () => {
       expect(logs.join("\n")).toContain("changes through the shell");
     });
 
-    it("replaces a hand-registered `basou orient` in place, keeps its matcher, and names all three differences", async () => {
+    it("replaces a hand-registered `basou orient` in place, keeps its matcher, and names both differences", async () => {
       await writeSettingsJson(
         withSessionStart([
           { matcher: "*", hooks: [{ type: "command", command: handOrient, timeout: 20 }] },
@@ -497,7 +500,9 @@ describe("hook install / uninstall / status", () => {
       expect(out).toContain("Replaced the hand-registered 'basou orient' SessionStart hook");
       expect(out).toContain("registered in ~/.basou/portfolio.yaml");
       expect(out).toContain("does not rewrite .basou/orientation.md");
-      expect(out).toContain("stays silent when the position names another registered workspace");
+      expect(out).toContain("It differs in two ways");
+      // `basou orient` withholds the same lines now, so that is no difference.
+      expect(out).not.toContain("names another registered workspace");
     });
 
     it("leaves a flagged `basou orient --quiet` alone: it never delivered a position", async () => {
@@ -1584,20 +1589,172 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
     });
   }
 
-  // The second gate: a position that names another registered workspace is
-  // withheld, not handed over. On `orient` / `refresh` the same finding is a
-  // stderr advisory; here nobody reads stderr and the body would become the
-  // session's trusted context, so silence is the only outcome that keeps the
-  // name out.
-  it("stays silent when the position names another registered workspace", async () => {
+  /** Register this workspace and a sibling named `beta-planning`; returns the sibling's path. */
+  async function registerWithOther(): Promise<string> {
     const other = join(dir, "beta-planning");
     await writeFile(
       portfolioPath,
       `workspaces:\n  - path: ${JSON.stringify(repo)}\n  - path: ${JSON.stringify(other)}\n`,
     );
+    return other;
+  }
+
+  /** The fixture session's event log: decisions (tracks when given a rationale or `track`). */
+  async function placeDecisions(
+    decisions: { title: string; at: string; track?: boolean; rationale?: string }[],
+  ): Promise<void> {
+    const id = "ses_01HXABCDEF1234567890ABCF01";
+    const lines = decisions.map((d, i) =>
+      JSON.stringify({
+        schema_version: "0.1.0",
+        type: "decision_recorded",
+        id: `evt_01HXABCDEF1234567890ABCE${String(i).padStart(2, "0")}`,
+        session_id: id,
+        occurred_at: d.at,
+        source: "human",
+        decision_id: `decision_01HXABCDEF1234567890ABCD${String(i).padStart(2, "0")}`,
+        title: d.title,
+        ...(d.track === true ? { kind: "track" } : {}),
+        ...(d.rationale !== undefined ? { rationale: d.rationale } : {}),
+      }),
+    );
+    await writeFile(join(basouPaths(repo).sessions, id, "events.jsonl"), `${lines.join("\n")}\n`);
+  }
+
+  /** Whether `text` names a registered workspace other than this one, by the same check. */
+  async function namesOther(text: string): Promise<boolean> {
+    return (
+      (await findForeignWorkspaceNames({ text, selfPath: repo, configPath: portfolioPath })) !==
+      null
+    );
+  }
+
+  // The second gate: lines of a position that name another registered
+  // workspace are withheld, not handed over, and a note says how many. The
+  // rest of the position -- its next step, its freshness verdict -- still
+  // reaches the session. Nobody reads a hook's stderr, so the note is in the
+  // text itself, and it names neither the workspace nor what matched.
+  it("withholds the lines that name another registered workspace and says how many", async () => {
+    const other = await registerWithOther();
     await placeSession([join(other, "notes.md")]);
-    expect(await fire(repo)).toBe("");
+    const out = await fire(repo);
+
+    expect(out.startsWith("# Orientation\n")).toBe(true);
+    expect(out).toContain("## Is this current");
+    expect(out).toContain(
+      "> Withheld: 2 lines of this position name another registered workspace and were not passed to this session.",
+    );
+    // Two lines far apart: the recent-files line and the newest session's digest.
+    expect(out).toContain("\n- (withheld: 1 line)\n");
+    expect(out).toContain("\n  - (withheld: 1 line)\n");
+    expect(out).not.toContain("beta-planning");
+    expect(await namesOther(out)).toBe(false);
     await expect(access(basouPaths(repo).files.orientation)).rejects.toThrow();
+  });
+
+  it("folds adjacent withheld lines into one, indented as the first of them", async () => {
+    await registerWithOther();
+    await placeSession([join(repo, "notes.md")]);
+    await placeDecisions([
+      {
+        title: "older track about beta-planning",
+        at: "2026-05-08T10:00:00+09:00",
+        track: true,
+        rationale: "beta-planning moved",
+      },
+      { title: "newer track about beta-planning", at: "2026-05-08T10:30:00+09:00", track: true },
+    ]);
+    const out = await fire(repo);
+    // Newest first: the newer track's title, the older track's title and its
+    // rationale -- three lines in a row, one replacement.
+    expect(out).toContain("\n- (withheld: 3 lines)\nWhen finished, close it with");
+    expect(out).not.toContain("beta-planning");
+    expect(await namesOther(out)).toBe(false);
+  });
+
+  it("indents the replacement as the first withheld line, so the list keeps its shape", async () => {
+    await registerWithOther();
+    await placeSession([join(repo, "notes.md")]);
+    await placeDecisions([
+      { title: "beta-planning cleanup", at: "2026-05-08T10:00:00+09:00", track: true },
+      {
+        title: "a clean direction",
+        at: "2026-05-08T10:30:00+09:00",
+        track: true,
+        rationale: "notes kept in beta-planning",
+      },
+    ]);
+    const out = await fire(repo);
+    expect(out).toContain("\n- a clean direction [decision_01HXABCDEF1234567890ABCD01]");
+    // The clean track's rationale and the next track's title: two lines from
+    // an indented one.
+    expect(out).toContain("\n  - (withheld: 2 lines)\n");
+    expect(await namesOther(out)).toBe(false);
+  });
+
+  // A title is cut to fit the position. Cut across a name, the line keeps only
+  // its start, which no longer reads as the name -- so a line is judged by the
+  // whole text it was made from.
+  it("withholds a line whose name the cut would have split", async () => {
+    await registerWithOther();
+    await placeSession([join(repo, "notes.md")]);
+    const title = `${"x".repeat(195)}beta-planning notes`;
+    await placeDecisions([{ title, at: "2026-05-08T10:00:00+09:00" }]);
+
+    const rendered = await renderOrientationForRoot(repo, {}, { cwd: repo }, { write: false });
+    expect(rendered.body).toContain(`${"x".repeat(195)}beta…`);
+    expect(await namesOther(rendered.body)).toBe(false);
+
+    const out = await fire(repo);
+    expect(out).not.toContain("x".repeat(195));
+    expect(out).toContain("> Withheld:");
+  });
+
+  it("hands over the position whole, with no note, when nothing names another workspace", async () => {
+    await registerWithOther();
+    await placeSession([join(repo, "notes.md")]);
+    const out = await fire(repo);
+    expect(out).not.toContain("Withheld");
+    expect(out).not.toContain("withheld:");
+    const rendered = await renderOrientationForRoot(repo, {}, { cwd: repo }, { write: false });
+    // The generated line carries the moment of rendering; the rest is the same text.
+    const settle = (text: string) => text.replace(/^> Generated at [^\n]*$/m, "> Generated");
+    expect(settle(out)).toBe(settle(`${rendered.body}\n`));
+  });
+
+  // Fail-closed: a position the hook could not filter is not handed over.
+  it("stays silent when the lines cannot be judged or replaced", async () => {
+    const other = await registerWithOther();
+    await placeSession([join(other, "notes.md")]);
+    let out = "";
+    await doRunHookSessionStart({
+      readStdin: async () => JSON.stringify({ session_id: "s", cwd: repo, source: "startup" }),
+      write: (t) => {
+        out += t;
+      },
+      render: (cwd) =>
+        renderRegisteredWorkspacePosition(cwd, portfolioPath, async () => {
+          throw new Error("injected");
+        }),
+      observe: async () => {},
+    });
+    expect(out).toBe("");
+  });
+
+  it("stays silent when the registry cannot be read again to filter the position", async () => {
+    const other = await registerWithOther();
+    await placeSession([join(other, "notes.md")]);
+    let out = "";
+    await doRunHookSessionStart({
+      readStdin: async () => JSON.stringify({ session_id: "s", cwd: repo, source: "startup" }),
+      write: (t) => {
+        out += t;
+      },
+      render: (cwd) =>
+        renderRegisteredWorkspacePosition(cwd, portfolioPath, async () => ({ checked: false })),
+      observe: async () => {},
+    });
+    expect(out).toBe("");
   });
 
   // A registry may also list the workspace's own view (`basou view --check`
