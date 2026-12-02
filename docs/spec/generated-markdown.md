@@ -274,6 +274,37 @@ sessions)`, `## What is in flight` (structured facts), `## Where you are
 heading`, `## Is this current` (capture freshness / coverage) — localized per
 §10.0.
 
+**Budgeted.** The body, as the file holds it (trailing newline included), is at
+most **8,000 UTF-16 code units** — a JavaScript string's `length` — and
+therefore at most 24,000 UTF-8 bytes, since one code unit is at most three
+bytes. The reason is delivery: a session-start hook hands this text to an agent
+session, and Claude Code was observed to pass a hook's output whole only up to
+10,000 code units, saving anything longer to a file and passing the session
+just its opening lines. The budget sits under that observed limit with room to
+spare, because the limit is internal to the tool and can move.
+
+- **Planned tasks are counted, not listed.** The tasks heading counts the tasks
+  in progress and the planned ones (`### In-flight tasks (in_progress N,
+  planned M)`) and lists only those in progress; the forward section says how
+  many tasks are planned and that `basou task list --status planned` lists
+  them.
+- **Each section has a share** of the budget. It fits its open-ended entries
+  (paths, recent sessions, tasks in progress, pending approvals, suspect
+  sessions, open tracks, host names) into the share in a fixed order, stops at
+  the first one that does not fit, and says how many it left out. An unused
+  share is not lent to another section. The lines a section always carries —
+  headings and counts, the latest session and decision with their notes, the
+  newest recent session, the recorded next step, the freshness verdict — are
+  kept whatever the share.
+- **Recorded texts are cut to a length**: session labels, decision, track and
+  task titles, and an approval's kind and reason to 200 code units; host labels
+  to 40; the recorded next step in the forward section to 1,000. A list shows
+  at most ten entries before saying how many more.
+- The in-flight count that `basou orient --quiet` and `basou refresh` print
+  (and `refresh --json` carries as `orientation.inFlightTaskCount`) still adds
+  planned and in-progress tasks together.
+- `--verbose` telemetry is outside the budget; the hook does not ask for it.
+
 ## §10.8 Which artifact answers which question
 
 Four artifacts are generated from the same event log, and they are not nested —
@@ -308,6 +339,8 @@ Two consequences follow, and both are deliberate:
   almost never needs. Point at the section, not the file.
 - **`orient` does not absorb it.** The roster cannot go into an artifact that is
   injected at session start, and of the seven sections above it, six restate
-  material `orient` already carries — only "Files to read next" is unique to it.
-  The two are kept separate because their delivery differs, not because their
-  content was split arbitrarily.
+  material `orient` already carries or counts — only "Files to read next" is
+  unique to it. ("Work to do next" lists every planned and in-progress task;
+  `orient` lists the tasks in progress and counts the planned ones, to stay
+  within its budget, §10.7.) The two are kept separate because their delivery
+  differs, not because their content was split arbitrarily.

@@ -821,6 +821,69 @@ export async function renderOrientation(
   };
 }
 
+/**
+ * The most a position may hold, in UTF-16 code units (a JavaScript string's
+ * `length`), measured over the body as `.basou/orientation.md` holds it,
+ * trailing newline included.
+ *
+ * The position is what a session-start hook hands an agent session, and the
+ * tool on the receiving end decides by that same length whether to pass a
+ * hook's output whole: Claude Code was observed to pass it whole up to 10,000
+ * code units, and past that to save it to a file and pass the session only its
+ * first two kilobytes or so. A position over the limit therefore loses
+ * everything below its opening lines, the forward section and the freshness
+ * verdict included. The budget sits well under the observed limit, leaving
+ * room for lines substituted into what a session is handed and for a limit
+ * that moves between versions.
+ *
+ * One UTF-16 code unit is at most three UTF-8 bytes, so a body within the
+ * budget is also within three times as many bytes.
+ */
+export const ORIENTATION_BODY_BUDGET = 8_000;
+
+/**
+ * Each section's share of {@link ORIENTATION_BODY_BUDGET}, in the same unit and
+ * summing to it. A section fills its share with its open-ended entries (paths,
+ * sessions, tasks, approvals, tracks, host names) in a fixed order, stops at the
+ * first entry that does not fit, and says how many it left out. A share a
+ * section leaves unused is not lent to another, so where a list was cut never
+ * depends on what happened in a different section.
+ *
+ * The lines a section always carries -- its headings and counts, the latest
+ * session and decision, the newest recent session, the recorded next step, the
+ * freshness verdict -- are kept even when they alone exceed the share. Each
+ * share was sized so that does not happen in English, the longer of the two
+ * languages, with every recorded text at its display cap.
+ */
+export const ORIENTATION_SECTION_BUDGET = {
+  header: 700,
+  where: 1_300,
+  recent: 1_400,
+  inFlight: 800,
+  forward: 3_100,
+  currency: 600,
+  /** The blank lines that separate the sections. */
+  separators: 100,
+} as const;
+
+/** The longest a recorded title, label or reason is shown, in UTF-16 code units. */
+export const ORIENTATION_TEXT_MAX = 200;
+
+/** The longest a host label is shown, in UTF-16 code units. */
+export const ORIENTATION_HOST_MAX = 40;
+
+/** The most entries a list in the position shows before it says how many more there are. */
+export const ORIENTATION_LIST_MAX = 10;
+
+/**
+ * The longest the recorded next step is shown in the forward section, in UTF-16
+ * code units. Wider than the recent-direction digest's cap, which it does not
+ * change: the next step is the note a resuming session starts from, and one
+ * written to be resumed from routinely runs to several hundred characters, so
+ * the digest's width left a session only its opening.
+ */
+export const NEXT_STEP_MAX = 1_000;
+
 function formatOrientationBody(
   summary: OrientationSummary,
   opts: {
@@ -835,328 +898,527 @@ function formatOrientationBody(
   },
 ): string {
   const t = viewStrings(opts.language);
-  const lines: string[] = [];
   const now = new Date(summary.generatedAt);
+  const sections = [
+    headerSection(summary, opts.staleness, t, now),
+    whereSection(summary, opts.board, t, now),
+    recentSection(summary, t, now),
+    inFlightSection(summary, t),
+    forwardSection(summary, t, now),
+    currencySection(summary, opts.staleness, opts.verbose, t, now),
+  ];
+  return sections.map((lines) => lines.join("\n")).join("\n\n");
+}
+
+/** Code units a block of lines adds to the body, each line with its line break. */
+function linesCost(lines: readonly string[]): number {
+  let cost = 0;
+  for (const line of lines) cost += line.length + 1;
+  return cost;
+}
+
+/**
+ * How many of `max` entries to show: count up from zero and stop at the first
+ * count that `fits` rejects, so what is shown is always a prefix of the list in
+ * its own order -- never a later, shorter entry in place of an earlier one.
+ * Zero is not checked: what a section always carries is kept whether or not it
+ * fits.
+ */
+function countFitting(max: number, fits: (count: number) => boolean): number {
+  let count = 0;
+  while (count < max && fits(count + 1)) count += 1;
+  return count;
+}
+
+/** Collapse a recorded text onto one line and cut it to `max` UTF-16 code units. */
+function clip(text: string, max: number): string {
+  const collapsed = oneLine(text);
+  if (collapsed.length <= max) return collapsed;
+  let end = max - 1;
+  // Never end on the first half of a surrogate pair: alone it is no character,
+  // and it encodes as a replacement character.
+  const last = collapsed.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${collapsed.slice(0, end)}…`;
+}
+
+// Multi-host attribution suffix: only non-local rows carry it, so a
+// single-host (local-only) orientation is byte-identical to before.
+function hostSuffix(host: string | null): string {
+  return host !== null ? ` @${clip(host, ORIENTATION_HOST_MAX)}` : "";
+}
+
+/** "a, b (... +3 more)": the shown entries, then how many were left out. */
+function inlineList(shown: readonly string[], hidden: number): string {
+  const parts: string[] = [];
+  if (shown.length > 0) parts.push(shown.join(", "));
+  if (hidden > 0) parts.push(`(... +${hidden} more)`);
+  return parts.join(" ");
+}
+
+function headerSection(
+  summary: OrientationSummary,
+  staleness: Parameters<typeof stalenessBanner>[0],
+  t: ViewStrings,
+  now: Date,
+): string[] {
   const newestRel = relativeAge(summary.freshness.newestStartedAt ?? undefined, now);
-  // Multi-host attribution suffix: only non-local rows carry it, so a
-  // single-host (local-only) orientation is byte-identical to before.
-  const hostSuffix = (h: string | null): string => (h !== null ? ` @${h}` : "");
-
-  lines.push("# Orientation");
-  lines.push("");
-  lines.push(
-    `> Generated at ${summary.generatedAt} · sessions ${summary.sessionCount} · newest ${newestRel} · pending ${summary.pendingApprovals.length} · suspect ${summary.suspects.length}`,
+  const hosts = summary.hosts.map((host) => clip(host, ORIENTATION_HOST_MAX));
+  const render = (shownHosts: number): string[] => {
+    const lines = [
+      "# Orientation",
+      "",
+      `> Generated at ${summary.generatedAt} · sessions ${summary.sessionCount} · newest ${newestRel} · pending ${summary.pendingApprovals.length} · suspect ${summary.suspects.length}`,
+    ];
+    if (hosts.length > 0) {
+      const hidden = hosts.length - shownHosts;
+      lines.push(
+        `> hosts: ${["local", ...hosts.slice(0, shownHosts)].join(", ")}${hidden > 0 ? ` (+${hidden} more)` : ""}`,
+      );
+    }
+    // Staleness banner up top: when there is uncaptured/grown native work, a
+    // reader grounding top-down should meet the warning BEFORE the direction /
+    // "next step" sections, not only in the "is this current" verdict at the
+    // very bottom (which is easy to start working before ever reaching). Shown
+    // only for the actionable-stale states; the full verdict still renders at
+    // the end.
+    const banner = stalenessBanner(staleness, t);
+    if (banner.length > 0) lines.push("", ...banner);
+    return lines;
+  };
+  return render(
+    countFitting(
+      hosts.length,
+      (count) => linesCost(render(count)) <= ORIENTATION_SECTION_BUDGET.header,
+    ),
   );
-  if (summary.hosts.length > 0) {
-    lines.push(`> hosts: local, ${summary.hosts.join(", ")}`);
-  }
-  lines.push("");
+}
 
-  // Staleness banner up top: when there is uncaptured/grown native work, a
-  // reader grounding top-down should meet the warning BEFORE the direction /
-  // "next step" sections, not only in the "is this current" verdict at the very
-  // bottom (which is easy to start working before ever reaching). Shown only for
-  // the actionable-stale states; the full verdict still renders at the end.
-  const banner = stalenessBanner(opts.staleness, t);
-  if (banner.length > 0) {
-    for (const line of banner) lines.push(line);
-    lines.push("");
-  }
-
-  // "where am I now"
-  lines.push(t.orientation.headingWhere);
-  lines.push("");
-  if (summary.latestSession !== null) {
-    const s = summary.latestSession;
-    const sid = shortId(s.sessionId);
-    if (s.label !== null && s.label !== "") {
-      lines.push(
-        `- ${t.common.lastSessionLabel}: ${oneLine(s.label)} (${s.status}) [${sid}]${hostSuffix(s.host)}`,
-      );
-    } else {
-      lines.push(`- ${t.common.lastSessionLabel}: ${sid} (${s.status})${hostSuffix(s.host)}`);
-    }
-  } else {
-    lines.push(`- ${t.common.lastSessionLabel}: (no live sessions)`);
-  }
-  if (summary.latestDecision !== null) {
-    const dec = summary.latestDecision;
-    const decAge = t.relativeAge(dec.occurredAt, now);
-    lines.push(
-      `- ${t.common.latestDecisionLabel}: ${oneLine(dec.title)} [${dec.decisionId}] (${decAge})${hostSuffix(dec.host)}`,
-    );
-    // Honesty over recency theater: this is the latest *recorded* decision, not
-    // necessarily the latest decision. When captured activity continued well
-    // past it, the operator's current direction may simply be unrecorded
-    // (conversational decisions are not auto-captured), so note the gap rather
-    // than presenting a stale decision as the current direction. The wording
-    // states only what is certain — the decision predates the latest activity —
-    // and does not assert that decisions were made in between, so it stays
-    // honest whether the later activity is in the same session or another.
-    const activityAt = summary.freshness.latestActivityAt;
-    if (activityAt !== null && isTrailingStale(activityAt, dec.occurredAt)) {
-      lines.push(`  - ${t.orientation.decisionStaleNote(t.relativeAge(activityAt, now))}`);
-    }
-    // When the latest recorded decision comes from a DIFFERENT session than the
-    // representative latest session, the two "latest" pointers disagree. Say so,
-    // so a resume reader does not treat an older thread's decision as this
-    // session's direction (a linear-timeline cue, not a stale claim). The
-    // summary decides it, because session ids alone call every decision captured
-    // from the CLI foreign: see `isDecisionFromAnotherSession`.
-    if (summary.latestDecisionFromOtherSession) {
-      lines.push(`  - ${t.common.decisionOtherSessionNote(shortId(dec.sessionId))}`);
-    }
-    if (summary.decisionCount > 1) {
-      lines.push(`  - ${summary.decisionCount} decisions total — see decisions.md`);
-    }
-  } else {
-    lines.push(
-      `- ${t.common.latestDecisionLabel}: (no decisions recorded yet; capture with \`basou decision capture\`)`,
-    );
-  }
-  if (summary.relatedFiles.displayed.length > 0 || summary.relatedFiles.omitted > 0) {
-    const parts: string[] = [];
-    if (summary.relatedFiles.displayed.length > 0) {
-      const more =
-        summary.relatedFiles.overflow > 0 ? ` (... +${summary.relatedFiles.overflow} more)` : "";
-      // Shown, not stored: a raw name can carry a newline, and this line is
-      // what a session reads as its position (see `displayPath`).
-      parts.push(`${summary.relatedFiles.displayed.map(displayPath).join(", ")}${more}`);
-    }
-    if (summary.relatedFiles.omitted > 0) {
-      parts.push(t.orientation.scratchOmitted(summary.relatedFiles.omitted));
-    }
-    lines.push(`- ${t.common.recentFilesLabel}: ${parts.join(" ")}`);
-    if (summary.relatedFiles.outOfRoot.length > 0) {
-      // Cross-project boundary crossing: the latest session edited files
-      // outside this project's source_roots. Flag it so a resuming agent does
-      // not adopt another repo's work as this project's continuation. The count
-      // reflects ALL out-of-root files; the listed paths are capped like the
-      // line above.
-      const OUT_OF_ROOT_DISPLAY = 10;
-      const out = summary.relatedFiles.outOfRoot;
-      const shownOut = out.slice(0, OUT_OF_ROOT_DISPLAY).map(displayPath).join(", ");
-      const outMore =
-        out.length > OUT_OF_ROOT_DISPLAY ? ` (... +${out.length - OUT_OF_ROOT_DISPLAY} more)` : "";
-      lines.push(`  - ${t.orientation.outOfRootWarning(out.length, `${shownOut}${outMore}`)}`);
-    }
-  } else {
-    lines.push(`- ${t.common.recentFilesLabel}: (none recorded)`);
-  }
-  if (opts.board !== null) {
-    const at = opts.board.lastRecordAt;
-    const last =
-      at === null || at === undefined
-        ? at
-        : {
-            date: localDay(new Date(at)),
-            age: t.relativeAge(at, now),
-          };
-    lines.push(`- ${t.orientation.boardLine(last, opts.board.axisVersion)}`);
-  }
-  lines.push("");
-
-  // "recent direction" — the arc of the last N sessions, the read-side safety
-  // net so a resuming agent sees the recent trajectory of intent (decisions /
-  // next steps), or the activity (changed files) when capture was missed, rather
-  // than only the single latest decision/note above.
-  lines.push(t.orientation.headingRecent(RECENT_DIRECTION_SESSIONS));
-  lines.push("");
-  if (summary.recentDirection.length === 0) {
-    lines.push(`- ${t.orientation.recentEmpty}`);
-  } else {
-    for (const s of summary.recentDirection) {
+function whereSection(
+  summary: OrientationSummary,
+  board: BoardGlance | null,
+  t: ViewStrings,
+  now: Date,
+): string[] {
+  const files = summary.relatedFiles;
+  const render = (shownFiles: number, shownOutOfRoot: number): string[] => {
+    const lines = [t.orientation.headingWhere, ""];
+    if (summary.latestSession !== null) {
+      const s = summary.latestSession;
       const sid = shortId(s.sessionId);
-      const age = t.relativeAge(s.occurredAt, now);
-      const head = s.label !== null && s.label !== "" ? oneLine(s.label) : sid;
-      lines.push(`- ${head} (${age})${hostSuffix(s.host)}`);
-      if (s.decisions.length > 0) {
-        const more = s.decisionsOverflow > 0 ? ` (+${s.decisionsOverflow})` : "";
+      if (s.label !== null && s.label !== "") {
         lines.push(
-          `  - ${t.orientation.recentDecisionsLabel}: ${s.decisions.map(noteSummary).join("; ")}${more}`,
+          `- ${t.common.lastSessionLabel}: ${clip(s.label, ORIENTATION_TEXT_MAX)} (${s.status}) [${sid}]${hostSuffix(s.host)}`,
         );
+      } else {
+        lines.push(`- ${t.common.lastSessionLabel}: ${sid} (${s.status})${hostSuffix(s.host)}`);
       }
-      for (const note of s.notes) {
-        lines.push(`  - ${t.orientation.recentNextStepLabel}: ${noteSummary(note)}`);
-      }
-      // Files appear only as the fallback (no decision and no note this session).
-      if (s.files.length > 0) {
-        lines.push(
-          `  - ${t.orientation.recentChangedLabel}: ${s.files.map(displayPath).join(", ")}`,
-        );
-      }
-    }
-  }
-  lines.push("");
-
-  // "what is in flight" — structured facts
-  lines.push(t.orientation.headingInFlight);
-  lines.push("");
-  lines.push(t.orientation.inFlightTasksHeading(summary.inFlightTasks.length));
-  if (summary.inFlightTasks.length === 0) {
-    // Three states share one count of zero, and a bare "(none)" collapses
-    // them into a claim about the work. Each line below names only what the
-    // record supports: nothing filed, nothing open, or nothing readable
-    // enough to say. Handoff draws the first distinction too but answers the
-    // second with "(no pending tasks)" -- a claim about the work; the two
-    // documents word this state differently on purpose, and handoff's is
-    // reasoned at length in the 0.42.1 notes.
-    lines.push(
-      `- ${
-        summary.unreadableTaskCount > 0
-          ? t.orientation.tasksUnreadable
-          : summary.anyTaskEverRecorded
-            ? t.orientation.noTasksInFlight
-            : t.orientation.noTasksRecorded
-      }`,
-    );
-  } else {
-    for (const t of summary.inFlightTasks) {
-      const linkedSuffix = t.linkedSessions > 1 ? ` — linked_sessions: ${t.linkedSessions}` : "";
-      lines.push(`- ${oneLine(t.title)} (${t.status}) [${shortId(t.id)}]${linkedSuffix}`);
-    }
-    // A non-empty list can be incomplete, and the heading count cannot say so:
-    // it counts what was readable. Without this line, an unreadable task file
-    // is something basou mentions only when it has nothing else to show.
-    if (summary.unreadableTaskCount > 0) {
-      lines.push(`- ${t.orientation.tasksUnreadableAlongside(summary.unreadableTaskCount)}`);
-    }
-  }
-  lines.push("");
-  lines.push(t.orientation.pendingApprovalsHeading(summary.pendingApprovals.length));
-  if (summary.pendingApprovals.length === 0) {
-    lines.push("- (none)");
-  } else {
-    for (const a of summary.pendingApprovals) {
-      const expired = a.expired ? " (expired)" : "";
-      lines.push(
-        `- [${a.risk}] ${a.kind}: ${oneLine(a.reason)} — session ${shortId(a.sessionId)}, since ${a.createdAt}${expired}`,
-      );
-    }
-  }
-  lines.push("");
-  lines.push(t.orientation.suspectSessionsHeading(summary.suspects.length));
-  if (summary.suspects.length === 0) {
-    lines.push("- (none)");
-  } else {
-    for (const e of summary.suspects) {
-      lines.push(
-        `- ${shortId(e.sessionId)} (${e.status}) — ${suspectText(e.reason)}${hostSuffix(e.host)}`,
-      );
-    }
-  }
-  lines.push("");
-
-  // "where am I heading"
-  lines.push(t.orientation.headingForward);
-  lines.push("");
-  // Open tracks lead the forward section: a strategic, unfinished direction
-  // ("the next essential thing to build, and why") is the most important thing to
-  // carry across a session boundary, and it resurfaces here every time until
-  // explicitly closed. Distinct from the recorded next step (a terminal `note`)
-  // and from in-flight tasks (mechanical). This is the intent-continuity layer —
-  // without it an agreed direction sinks into the flat decision list and the next
-  // session never sees it (the failure this section exists to prevent).
-  if (summary.openTracks.length > 0) {
-    const TRACK_DISPLAY_LIMIT = 10;
-    const shownTracks = summary.openTracks.slice(0, TRACK_DISPLAY_LIMIT);
-    const trackOverflow = summary.openTracks.length - shownTracks.length;
-    lines.push(t.orientation.openTracksHeading(summary.openTracks.length));
-    for (const track of shownTracks) {
-      const trackAge = t.relativeAge(track.occurredAt, now);
-      // A DECISION id is printed in full, here and on the latest-decision line.
-      // Two reasons. The section's closing line tells the reader to run
-      // `basou decision void <decision_id>`, which accepts only a complete
-      // `decision_<ULID>` and refuses a short one -- a short id here asks for a
-      // command it does not supply. And a short id cannot be shortened safely:
-      // `decision capture` mints a batch inside one millisecond, and monotonic
-      // ULIDs increment by one, so ADJACENT ids in a batch differ only in the
-      // final character; no usefully short prefix tells them apart. Session and
-      // task ids stay short: one is minted per command, so they do not collide.
-      lines.push(
-        `- ${oneLine(track.title)} [${track.decisionId}] (${trackAge})${hostSuffix(track.host)}`,
-      );
-      if (track.rationale !== null && track.rationale.trim() !== "") {
-        lines.push(`  - ${t.common.trackWhyLabel}: ${trackRationale(track.rationale)}`);
-      }
-    }
-    if (trackOverflow > 0) {
-      lines.push(`- ... +${trackOverflow} more (see decisions.md)`);
-    }
-    // Section-scoped close instruction: a top-level line (not an indented sub-
-    // bullet) so it reads as guidance for the whole list, mirroring handoff.
-    lines.push(t.orientation.trackCloseInstruction);
-    lines.push("");
-  }
-  // The recorded next step (a `basou note`) is the operator's explicit resume
-  // hint; surface it first so a free-text handoff survives into the next session
-  // rather than living only in a decision title or an external memory file.
-  if (summary.latestNote !== null) {
-    const noteAge = t.relativeAge(summary.latestNote.occurredAt, now);
-    lines.push(
-      `- ${t.orientation.nextStepRecordedLabel(noteAge)}: ${noteSummary(summary.latestNote.body)} [session ${shortId(summary.latestNote.sessionId)}]${hostSuffix(summary.latestNote.host)}`,
-    );
-    // Same honesty guard as the latest decision: if captured activity continued
-    // well past when this resume hint was recorded, the work may have moved on,
-    // so flag it rather than presenting a stale starting point as current.
-    const activityAt = summary.freshness.latestActivityAt;
-    if (activityAt !== null && isTrailingStale(activityAt, summary.latestNote.occurredAt)) {
-      lines.push(`  - ${t.orientation.noteStaleNote(t.relativeAge(activityAt, now))}`);
-    }
-  }
-  // One line, not the list: the same-day ruling capped what session start
-  // injects, and a count plus the command that expands it is the least this can
-  // be and still reach a session that would otherwise never run it.
-  if (summary.openDecisionGaps > 0) {
-    lines.push(`- ${t.orientation.decisionGapsLine(summary.openDecisionGaps)}`);
-  }
-  for (const task of summary.plannedTasks) {
-    lines.push(`- ${oneLine(task.title)} [${shortId(task.id)}]`);
-  }
-  // Fall back to the decision hint only when there is no open track, no recorded
-  // next step, and no planned task — otherwise the section already says where to
-  // go (an open track is the strongest such signal).
-  if (
-    summary.openTracks.length === 0 &&
-    summary.latestNote === null &&
-    summary.plannedTasks.length === 0
-  ) {
-    const dec = summary.latestDecision;
-    if (dec === null) {
-      lines.push("- (no planned tasks or recorded next step yet)");
-    } else if (isTrailingStale(summary.freshness.latestActivityAt, dec.occurredAt)) {
-      // The misfire guard: do NOT present a STALE decision as direction. Activity
-      // continued well after it, so it may already be resolved/executed; an agent
-      // that treats it as the next task can re-attempt completed work. Ask for the
-      // continuation point instead, and demote the decision to a labelled
-      // reference rather than an instruction (aligns the forward section with the
-      // staleness warning already shown on the latest-decision line above).
-      lines.push(t.orientation.fallbackStaleDirection);
-      lines.push(`  - ${t.orientation.fallbackStaleReferenceLabel}: ${oneLine(dec.title)}`);
     } else {
-      lines.push("- (no planned tasks — direction is inferred from recent decisions)");
-      lines.push(`  - ${t.common.latestDecisionLabel}: ${oneLine(dec.title)}`);
+      lines.push(`- ${t.common.lastSessionLabel}: (no live sessions)`);
     }
-    // Discoverability nudge: fires when there ARE recorded decisions but none give
-    // a durable forward direction (latest is stale, or just point-in-time) — the
-    // moment a strategic direction is most likely sitting only in conversation.
-    // Point the agent at tracks so the next agreed direction is captured durably
-    // instead of leaking again. Suppressed for a pristine workspace (no decisions
-    // yet) so it is a hint at the right time, not noise, and never shown when an
-    // open track / note / planned task already gives direction.
-    if (dec !== null) {
-      lines.push(`  - ${t.orientation.trackNudge}`);
+    if (summary.latestDecision !== null) {
+      const dec = summary.latestDecision;
+      const decAge = t.relativeAge(dec.occurredAt, now);
+      lines.push(
+        `- ${t.common.latestDecisionLabel}: ${clip(dec.title, ORIENTATION_TEXT_MAX)} [${dec.decisionId}] (${decAge})${hostSuffix(dec.host)}`,
+      );
+      // Honesty over recency theater: this is the latest *recorded* decision,
+      // not necessarily the latest decision. When captured activity continued
+      // well past it, the operator's current direction may simply be
+      // unrecorded (conversational decisions are not auto-captured), so note the
+      // gap rather than presenting a stale decision as the current direction.
+      // The wording states only what is certain — the decision predates the
+      // latest activity — and does not assert that decisions were made in
+      // between, so it stays honest whether the later activity is in the same
+      // session or another.
+      const activityAt = summary.freshness.latestActivityAt;
+      if (activityAt !== null && isTrailingStale(activityAt, dec.occurredAt)) {
+        lines.push(`  - ${t.orientation.decisionStaleNote(t.relativeAge(activityAt, now))}`);
+      }
+      // When the latest recorded decision comes from a DIFFERENT session than
+      // the representative latest session, the two "latest" pointers disagree.
+      // Say so, so a resume reader does not treat an older thread's decision as
+      // this session's direction (a linear-timeline cue, not a stale claim). The
+      // summary decides it, because session ids alone call every decision
+      // captured from the CLI foreign: see `isDecisionFromAnotherSession`.
+      if (summary.latestDecisionFromOtherSession) {
+        lines.push(`  - ${t.common.decisionOtherSessionNote(shortId(dec.sessionId))}`);
+      }
+      if (summary.decisionCount > 1) {
+        lines.push(`  - ${summary.decisionCount} decisions total — see decisions.md`);
+      }
+    } else {
+      lines.push(
+        `- ${t.common.latestDecisionLabel}: (no decisions recorded yet; capture with \`basou decision capture\`)`,
+      );
     }
-  }
-  lines.push("");
+    if (files.displayed.length > 0 || files.omitted > 0) {
+      const parts: string[] = [];
+      if (files.displayed.length > 0) {
+        // Shown, not stored: a raw name can carry a newline, and this line is
+        // what a session reads as its position (see `displayPath`).
+        parts.push(
+          inlineList(
+            files.displayed.slice(0, shownFiles).map(displayPath),
+            files.overflow + files.displayed.length - shownFiles,
+          ),
+        );
+      }
+      if (files.omitted > 0) {
+        parts.push(t.orientation.scratchOmitted(files.omitted));
+      }
+      lines.push(`- ${t.common.recentFilesLabel}: ${parts.join(" ")}`);
+      if (files.outOfRoot.length > 0) {
+        // Cross-project boundary crossing: the latest session edited files
+        // outside this project's source_roots. Flag it so a resuming agent does
+        // not adopt another repo's work as this project's continuation. The
+        // count reflects ALL out-of-root files; the listed paths are fitted
+        // like the line above.
+        const out = files.outOfRoot;
+        lines.push(
+          `  - ${t.orientation.outOfRootWarning(
+            out.length,
+            inlineList(out.slice(0, shownOutOfRoot).map(displayPath), out.length - shownOutOfRoot),
+          )}`,
+        );
+      }
+    } else {
+      lines.push(`- ${t.common.recentFilesLabel}: (none recorded)`);
+    }
+    if (board !== null) {
+      const at = board.lastRecordAt;
+      const last =
+        at === null || at === undefined
+          ? at
+          : {
+              date: localDay(new Date(at)),
+              age: t.relativeAge(at, now),
+            };
+      lines.push(`- ${t.orientation.boardLine(last, board.axisVersion)}`);
+    }
+    return lines;
+  };
+  const budget = ORIENTATION_SECTION_BUDGET.where;
+  const shownFiles = countFitting(
+    files.displayed.length,
+    (count) => linesCost(render(count, 0)) <= budget,
+  );
+  const shownOutOfRoot = countFitting(
+    Math.min(files.outOfRoot.length, ORIENTATION_LIST_MAX),
+    (count) => linesCost(render(shownFiles, count)) <= budget,
+  );
+  return render(shownFiles, shownOutOfRoot);
+}
 
-  // "is this current" — a plain verdict for a supervisor, not telemetry: is what
-  // I am looking at the latest and complete, and if not, what should I do? Raw
-  // ISO / per-source counts / source roots / a zero suspect count are diagnostics
-  // and move under `--verbose`.
-  lines.push(t.orientation.headingCurrency);
-  lines.push("");
-  for (const line of freshnessVerdict(summary, opts.staleness, now, t)) lines.push(line);
+/**
+ * "Recent direction" — the arc of the last N sessions, the read-side safety net
+ * so a resuming agent sees the recent trajectory of intent (decisions / next
+ * steps), or the activity (changed files) when capture was missed, rather than
+ * only the single latest decision/note above. Sessions go in whole, newest
+ * first, as far as the share allows; the newest is always shown, its changed
+ * files fitted like any other path list.
+ */
+function recentSection(summary: OrientationSummary, t: ViewStrings, now: Date): string[] {
+  const digests = summary.recentDirection;
+  const render = (newestFiles: number, shownSessions: number): string[] => {
+    const lines = [t.orientation.headingRecent(RECENT_DIRECTION_SESSIONS), ""];
+    if (digests.length === 0) {
+      lines.push(`- ${t.orientation.recentEmpty}`);
+      return lines;
+    }
+    digests.slice(0, shownSessions).forEach((digest, index) => {
+      lines.push(...digestLines(digest, index === 0 ? newestFiles : digest.files.length, t, now));
+    });
+    const hidden = digests.length - shownSessions;
+    if (hidden > 0) lines.push(`- ${t.orientation.recentOverflow(hidden)}`);
+    return lines;
+  };
+  const newest = digests[0];
+  if (newest === undefined) return render(0, 0);
+  const budget = ORIENTATION_SECTION_BUDGET.recent;
+  const newestFiles = countFitting(
+    newest.files.length,
+    (count) => linesCost(render(count, 1)) <= budget,
+  );
+  const shownSessions =
+    1 +
+    countFitting(
+      digests.length - 1,
+      (count) => linesCost(render(newestFiles, 1 + count)) <= budget,
+    );
+  return render(newestFiles, shownSessions);
+}
+
+function digestLines(
+  digest: RecentSessionDigest,
+  shownFiles: number,
+  t: ViewStrings,
+  now: Date,
+): string[] {
+  const lines: string[] = [];
+  const head =
+    digest.label !== null && digest.label !== ""
+      ? clip(digest.label, ORIENTATION_TEXT_MAX)
+      : shortId(digest.sessionId);
+  lines.push(`- ${head} (${t.relativeAge(digest.occurredAt, now)})${hostSuffix(digest.host)}`);
+  if (digest.decisions.length > 0) {
+    const more = digest.decisionsOverflow > 0 ? ` (+${digest.decisionsOverflow})` : "";
+    lines.push(
+      `  - ${t.orientation.recentDecisionsLabel}: ${digest.decisions.map(noteSummary).join("; ")}${more}`,
+    );
+  }
+  for (const note of digest.notes) {
+    lines.push(`  - ${t.orientation.recentNextStepLabel}: ${noteSummary(note)}`);
+  }
+  // Files appear only as the fallback (no decision and no note this session).
+  if (digest.files.length > 0) {
+    lines.push(
+      `  - ${t.orientation.recentChangedLabel}: ${inlineList(
+        digest.files.slice(0, shownFiles).map(displayPath),
+        digest.files.length - shownFiles,
+      )}`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * "What is in flight" — structured facts. Tasks are listed only while in
+ * progress: the heading counts the planned ones too, and the forward section
+ * names the command that lists them, because a backlog of planned work is
+ * what pushed the position past what a session is handed whole. The section's
+ * share goes first to tasks in progress, then to pending approvals, then to
+ * suspect sessions.
+ */
+function inFlightSection(summary: OrientationSummary, t: ViewStrings): string[] {
+  const inProgress = summary.inFlightTasks.filter((task) => task.status === "in_progress");
+  const planned = summary.plannedTasks.length;
+  const approvals = summary.pendingApprovals;
+  const suspects = summary.suspects;
+  const render = (shownTasks: number, shownApprovals: number, shownSuspects: number): string[] => {
+    const lines = [t.orientation.headingInFlight, ""];
+    lines.push(t.orientation.inFlightTasksHeading(inProgress.length, planned));
+    if (inProgress.length === 0) {
+      // Four states share a count of zero in progress, and a bare "(none)"
+      // collapses them into a claim about the work. Each line names only what
+      // the record supports: nothing readable enough to say, nothing in
+      // progress while some is planned, nothing open, or nothing filed. Handoff
+      // draws the last distinction too but answers the one before it with "(no
+      // pending tasks)" -- a claim about the work; the two documents word this
+      // state differently on purpose, and handoff's is reasoned at length in
+      // the 0.42.1 notes.
+      lines.push(
+        `- ${
+          summary.unreadableTaskCount > 0
+            ? t.orientation.tasksUnreadable
+            : planned > 0
+              ? t.orientation.noTasksInProgress
+              : summary.anyTaskEverRecorded
+                ? t.orientation.noTasksInFlight
+                : t.orientation.noTasksRecorded
+        }`,
+      );
+    } else {
+      for (const task of inProgress.slice(0, shownTasks)) {
+        const linkedSuffix =
+          task.linkedSessions > 1 ? ` — linked_sessions: ${task.linkedSessions}` : "";
+        lines.push(
+          `- ${clip(task.title, ORIENTATION_TEXT_MAX)} (${task.status}) [${shortId(task.id)}]${linkedSuffix}`,
+        );
+      }
+      const hidden = inProgress.length - shownTasks;
+      if (hidden > 0) {
+        lines.push(
+          `- ${t.orientation.listOverflow(hidden, "basou task list --status in_progress")}`,
+        );
+      }
+      // A non-empty list can be incomplete, and the heading count cannot say
+      // so: it counts what was readable. Without this line, an unreadable task
+      // file is something basou mentions only when it has nothing else to show.
+      if (summary.unreadableTaskCount > 0) {
+        lines.push(`- ${t.orientation.tasksUnreadableAlongside(summary.unreadableTaskCount)}`);
+      }
+    }
+    lines.push("");
+    lines.push(t.orientation.pendingApprovalsHeading(approvals.length));
+    if (approvals.length === 0) {
+      lines.push("- (none)");
+    } else {
+      for (const a of approvals.slice(0, shownApprovals)) {
+        const expired = a.expired ? " (expired)" : "";
+        lines.push(
+          `- [${a.risk}] ${clip(a.kind, ORIENTATION_TEXT_MAX)}: ${clip(a.reason, ORIENTATION_TEXT_MAX)} — session ${shortId(a.sessionId)}, since ${a.createdAt}${expired}`,
+        );
+      }
+      const hidden = approvals.length - shownApprovals;
+      if (hidden > 0) lines.push(`- ${t.orientation.listOverflow(hidden, "basou approval list")}`);
+    }
+    lines.push("");
+    lines.push(t.orientation.suspectSessionsHeading(suspects.length));
+    if (suspects.length === 0) {
+      lines.push("- (none)");
+    } else {
+      for (const e of suspects.slice(0, shownSuspects)) {
+        lines.push(
+          `- ${shortId(e.sessionId)} (${e.status}) — ${suspectText(e.reason)}${hostSuffix(e.host)}`,
+        );
+      }
+      const hidden = suspects.length - shownSuspects;
+      if (hidden > 0) lines.push(`- ${t.orientation.listOverflow(hidden, null)}`);
+    }
+    return lines;
+  };
+  const budget = ORIENTATION_SECTION_BUDGET.inFlight;
+  const shownTasks = countFitting(
+    Math.min(inProgress.length, ORIENTATION_LIST_MAX),
+    (count) => linesCost(render(count, 0, 0)) <= budget,
+  );
+  const shownApprovals = countFitting(
+    Math.min(approvals.length, ORIENTATION_LIST_MAX),
+    (count) => linesCost(render(shownTasks, count, 0)) <= budget,
+  );
+  const shownSuspects = countFitting(
+    Math.min(suspects.length, ORIENTATION_LIST_MAX),
+    (count) => linesCost(render(shownTasks, shownApprovals, count)) <= budget,
+  );
+  return render(shownTasks, shownApprovals, shownSuspects);
+}
+
+/** "Where you are heading" — open tracks, the recorded next step, and what is planned. */
+function forwardSection(summary: OrientationSummary, t: ViewStrings, now: Date): string[] {
+  const tracks = summary.openTracks;
+  const planned = summary.plannedTasks.length;
+  const render = (shownTracks: number): string[] => {
+    const lines = [t.orientation.headingForward, ""];
+    // Open tracks lead the forward section: a strategic, unfinished direction
+    // ("the next essential thing to build, and why") is the most important
+    // thing to carry across a session boundary, and it resurfaces here every
+    // time until explicitly closed. Distinct from the recorded next step (a
+    // terminal `note`) and from in-flight tasks (mechanical). This is the
+    // intent-continuity layer — without it an agreed direction sinks into the
+    // flat decision list and the next session never sees it (the failure this
+    // section exists to prevent). Newest first, as many as the share holds.
+    if (tracks.length > 0) {
+      lines.push(t.orientation.openTracksHeading(tracks.length));
+      for (const track of tracks.slice(0, shownTracks)) {
+        const trackAge = t.relativeAge(track.occurredAt, now);
+        // A DECISION id is printed in full, here and on the latest-decision
+        // line. Two reasons. The section's closing line tells the reader to run
+        // `basou decision void <decision_id>`, which accepts only a complete
+        // `decision_<ULID>` and refuses a short one -- a short id here asks for
+        // a command it does not supply. And a short id cannot be shortened
+        // safely: `decision capture` mints a batch inside one millisecond, and
+        // monotonic ULIDs increment by one, so ADJACENT ids in a batch differ
+        // only in the final character; no usefully short prefix tells them
+        // apart. Session and task ids stay short: one is minted per command, so
+        // they do not collide.
+        lines.push(
+          `- ${clip(track.title, ORIENTATION_TEXT_MAX)} [${track.decisionId}] (${trackAge})${hostSuffix(track.host)}`,
+        );
+        if (track.rationale !== null && track.rationale.trim() !== "") {
+          lines.push(`  - ${t.common.trackWhyLabel}: ${trackRationale(track.rationale)}`);
+        }
+      }
+      const hidden = tracks.length - shownTracks;
+      if (hidden > 0) {
+        lines.push(`- ... +${hidden} more (see decisions.md)`);
+      }
+      // Section-scoped close instruction: a top-level line (not an indented
+      // sub-bullet) so it reads as guidance for the whole list, mirroring
+      // handoff.
+      lines.push(t.orientation.trackCloseInstruction);
+      lines.push("");
+    }
+    // The recorded next step (a `basou note`) is the operator's explicit resume
+    // hint; surface it first so a free-text handoff survives into the next
+    // session rather than living only in a decision title or an external
+    // memory file.
+    if (summary.latestNote !== null) {
+      const noteAge = t.relativeAge(summary.latestNote.occurredAt, now);
+      lines.push(
+        `- ${t.orientation.nextStepRecordedLabel(noteAge)}: ${clip(summary.latestNote.body, NEXT_STEP_MAX)} [session ${shortId(summary.latestNote.sessionId)}]${hostSuffix(summary.latestNote.host)}`,
+      );
+      // Same honesty guard as the latest decision: if captured activity
+      // continued well past when this resume hint was recorded, the work may
+      // have moved on, so flag it rather than presenting a stale starting point
+      // as current.
+      const activityAt = summary.freshness.latestActivityAt;
+      if (activityAt !== null && isTrailingStale(activityAt, summary.latestNote.occurredAt)) {
+        lines.push(`  - ${t.orientation.noteStaleNote(t.relativeAge(activityAt, now))}`);
+      }
+    }
+    // One line, not the list: the same-day ruling capped what session start
+    // injects, and a count plus the command that expands it is the least this
+    // can be and still reach a session that would otherwise never run it.
+    if (summary.openDecisionGaps > 0) {
+      lines.push(`- ${t.orientation.decisionGapsLine(summary.openDecisionGaps)}`);
+    }
+    // Planned tasks get the same treatment: a count and the command that lists
+    // them. Listed, they were most of the position, and in two places.
+    if (planned > 0) {
+      lines.push(`- ${t.orientation.plannedTasksLine(planned)}`);
+    }
+    // Fall back to the decision hint only when there is no open track, no
+    // recorded next step, and no planned task — otherwise the section already
+    // says where to go (an open track is the strongest such signal).
+    if (tracks.length === 0 && summary.latestNote === null && planned === 0) {
+      const dec = summary.latestDecision;
+      if (dec === null) {
+        lines.push("- (no planned tasks or recorded next step yet)");
+      } else if (isTrailingStale(summary.freshness.latestActivityAt, dec.occurredAt)) {
+        // The misfire guard: do NOT present a STALE decision as direction.
+        // Activity continued well after it, so it may already be
+        // resolved/executed; an agent that treats it as the next task can
+        // re-attempt completed work. Ask for the continuation point instead,
+        // and demote the decision to a labelled reference rather than an
+        // instruction (aligns the forward section with the staleness warning
+        // already shown on the latest-decision line above).
+        lines.push(t.orientation.fallbackStaleDirection);
+        lines.push(
+          `  - ${t.orientation.fallbackStaleReferenceLabel}: ${clip(dec.title, ORIENTATION_TEXT_MAX)}`,
+        );
+      } else {
+        lines.push("- (no planned tasks — direction is inferred from recent decisions)");
+        lines.push(`  - ${t.common.latestDecisionLabel}: ${clip(dec.title, ORIENTATION_TEXT_MAX)}`);
+      }
+      // Discoverability nudge: fires when there ARE recorded decisions but
+      // none give a durable forward direction (latest is stale, or just
+      // point-in-time) — the moment a strategic direction is most likely
+      // sitting only in conversation. Point the agent at tracks so the next
+      // agreed direction is captured durably instead of leaking again.
+      // Suppressed for a pristine workspace (no decisions yet) so it is a hint
+      // at the right time, not noise, and never shown when an open track /
+      // note / planned task already gives direction.
+      if (dec !== null) {
+        lines.push(`  - ${t.orientation.trackNudge}`);
+      }
+    }
+    return lines;
+  };
+  return render(
+    countFitting(
+      Math.min(tracks.length, ORIENTATION_LIST_MAX),
+      (count) => linesCost(render(count)) <= ORIENTATION_SECTION_BUDGET.forward,
+    ),
+  );
+}
+
+/**
+ * "Is this current" — a plain verdict for a supervisor, not telemetry: is what
+ * I am looking at the latest and complete, and if not, what should I do? Raw
+ * ISO / per-source counts / source roots / a zero suspect count are diagnostics
+ * and move under `--verbose`, which is outside the budget (a session-start hook
+ * does not ask for it).
+ */
+function currencySection(
+  summary: OrientationSummary,
+  staleness: Parameters<typeof stalenessBanner>[0],
+  verbose: boolean,
+  t: ViewStrings,
+  now: Date,
+): string[] {
+  const lines = [t.orientation.headingCurrency, ""];
+  for (const line of freshnessVerdict(summary, staleness, now, t)) lines.push(line);
   // The verdict above reflects the LOCAL store only (the dry-run probe reads
   // this machine's native logs). With federated hosts merged in, do not let it
   // imply the whole multi-host view is current — the other hosts' freshness is
@@ -1166,7 +1428,8 @@ function formatOrientationBody(
     lines.push(t.orientation.federatedFreshnessNote);
   }
 
-  if (opts.verbose) {
+  if (verbose) {
+    const newestRel = relativeAge(summary.freshness.newestStartedAt ?? undefined, now);
     lines.push("");
     lines.push("<!-- verbose: raw freshness telemetry -->");
     if (summary.freshness.newestStartedAt !== null) {
@@ -1192,13 +1455,12 @@ function formatOrientationBody(
     }
     lines.push(`- suspect sessions: ${summary.suspects.length}`);
     const probe =
-      opts.staleness === null
+      staleness === null
         ? "not run"
-        : `new ${opts.staleness.newSessions}, updated ${opts.staleness.updatedSessions}, unverifiable ${opts.staleness.unverifiableSessions ?? 0}`;
+        : `new ${staleness.newSessions}, updated ${staleness.updatedSessions}, unverifiable ${staleness.unverifiableSessions ?? 0}`;
     lines.push(`- staleness probe: ${probe}`);
   }
-
-  return lines.join("\n");
+  return lines;
 }
 
 /**
@@ -1363,10 +1625,7 @@ const FILES_PER_DIGEST = 3;
 // dominate the view. The full body is preserved in the event (see session show).
 const NOTE_SUMMARY_MAX = 200;
 function noteSummary(body: string): string {
-  const collapsed = oneLine(body);
-  return collapsed.length > NOTE_SUMMARY_MAX
-    ? `${collapsed.slice(0, NOTE_SUMMARY_MAX - 1)}…`
-    : collapsed;
+  return clip(body, NOTE_SUMMARY_MAX);
 }
 
 // A track's rationale is the WHY behind the direction; like a note it can be
@@ -1374,10 +1633,7 @@ function noteSummary(body: string): string {
 // text is preserved in the decision_recorded event (see decisions.md).
 const TRACK_RATIONALE_MAX = 240;
 function trackRationale(rationale: string): string {
-  const collapsed = oneLine(rationale);
-  return collapsed.length > TRACK_RATIONALE_MAX
-    ? `${collapsed.slice(0, TRACK_RATIONALE_MAX - 1)}…`
-    : collapsed;
+  return clip(rationale, TRACK_RATIONALE_MAX);
 }
 
 function suspectText(reason: SuspectReason | null): string {
