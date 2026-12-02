@@ -8,8 +8,8 @@ All notable changes to **basou** are recorded here. The project follows
 ### Changed
 
 - **`basou orient` holds the position to a budget of 8,000 UTF-16 code units**
-  (a JavaScript string's length, trailing newline included), and so to 24,000
-  UTF-8 bytes. A session-start hook hands this same text to an agent session,
+  (a JavaScript string's length, trailing newline included; the telemetry
+  `--verbose` appends is outside it), and so to 24,000 UTF-8 bytes. A session-start hook hands this same text to an agent session,
   and Claude Code was observed to pass a hook's output whole only up to 10,000
   code units: past that it saved the output to a file and passed the session
   its first two kilobytes or so, which left out the forward section and the
@@ -26,16 +26,18 @@ All notable changes to **basou** are recorded here. The project follows
     decided as before, by whether any task is planned.
   - **Each section has a share of the budget** and fills it in a fixed order
     -- paths, recent sessions, tasks in progress, pending approvals, suspect
-    sessions, open tracks, host names -- stopping at the first entry that
-    does not fit and saying how many it left out (`... +3 more`, with the
-    command that lists them where there is one). The lines a section always
+    sessions, open tracks, host names. Each list stops at its first entry
+    that does not fit and says how many it left out (`... +3 more`, with the
+    command that lists them where there is one); the next list takes what
+    room is left. The recent-direction digest of a session now also counts
+    the changed files past the three it shows. The lines a section always
     carries stay whatever the share: the headings and their counts, the latest
     session and decision with their notes, the newest recent session, the
     recorded next step, and the freshness verdict.
   - **Recorded texts are cut where they were not.** A session label, a
     decision or track title, a task title and an approval's kind and reason
-    are shown up to 200 code units, a host label up to 40; a list shows up to
-    ten entries before it says how many more. A cut never ends inside a
+    are shown up to 200 code units, a host label up to 40; a list, host
+    labels included, shows up to ten entries before it says how many more. A cut never ends inside a
     surrogate pair.
   - **The recorded next step is shown up to 1,000 code units** in the forward
     section, where it was cut at 200. The recent-direction digest still cuts

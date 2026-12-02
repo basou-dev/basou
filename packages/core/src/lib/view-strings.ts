@@ -159,7 +159,11 @@ export type ViewStrings = {
      * were left out, and the command that shows them all when there is one.
      */
     listOverflow: (n: number, command: string | null) => string;
-    /** Closes the recent-direction digest when some of its sessions did not fit. */
+    /**
+     * Closes the recent-direction digest when some of its sessions did not
+     * fit. It names no command: the sessions may be another host's, which no
+     * command run here lists.
+     */
     recentOverflow: (n: number) => string;
     nextStepRecordedLabel: (age: string) => string;
     noteStaleNote: (activityAge: string) => string;
@@ -332,7 +336,7 @@ const EN: ViewStrings = {
     plannedTasksLine: (n) =>
       `${n} planned task${n === 1 ? "" : "s"} — list ${n === 1 ? "it" : "them"} with \`basou task list --status planned\`.`,
     listOverflow: (n, command) => `... +${n} more${command !== null ? ` (\`${command}\`)` : ""}`,
-    recentOverflow: (n) => `... +${n} more session${n === 1 ? "" : "s"} (\`basou session list\`)`,
+    recentOverflow: (n) => `... +${n} more session${n === 1 ? "" : "s"}`,
     nextStepRecordedLabel: (age) => `Next step (recorded, ${age})`,
     noteStaleNote: (age) =>
       `Note: work continued after this was recorded (latest activity ${age}), so this starting point may be stale.`,
@@ -473,7 +477,7 @@ const JA: ViewStrings = {
     plannedTasksLine: (n) =>
       `planned の task が ${n} 件あります — \`basou task list --status planned\` で一覧できます。`,
     listOverflow: (n, command) => `... ほか ${n} 件${command !== null ? ` (\`${command}\`)` : ""}`,
-    recentOverflow: (n) => `... ほか ${n} session (\`basou session list\`)`,
+    recentOverflow: (n) => `... ほか ${n} session`,
     nextStepRecordedLabel: (age) => `次の起点 (記録済み, ${age})`,
     noteStaleNote: (age) =>
       `注: この起点の記録後 (最終活動 ${age}) も作業が続いています。再開点が古い可能性があります。`,

@@ -274,10 +274,10 @@ sessions)`, `## What is in flight` (structured facts), `## Where you are
 heading`, `## Is this current` (capture freshness / coverage) — localized per
 §10.0.
 
-**Budgeted.** The body, as the file holds it (trailing newline included), is at
-most **8,000 UTF-16 code units** — a JavaScript string's `length` — and
-therefore at most 24,000 UTF-8 bytes, since one code unit is at most three
-bytes. The reason is delivery: a session-start hook hands this text to an agent
+**Budgeted.** The body, as the file holds it (trailing newline included) when
+rendered without `--verbose`, is at most **8,000 UTF-16 code units** — a
+JavaScript string's `length` — and therefore at most 24,000 UTF-8 bytes, since
+one code unit is at most three bytes. The reason is delivery: a session-start hook hands this text to an agent
 session, and Claude Code was observed to pass a hook's output whole only up to
 10,000 code units, saving anything longer to a file and passing the session
 just its opening lines. The budget sits under that observed limit with room to
@@ -288,11 +288,12 @@ spare, because the limit is internal to the tool and can move.
   planned M)`) and lists only those in progress; the forward section says how
   many tasks are planned and that `basou task list --status planned` lists
   them.
-- **Each section has a share** of the budget. It fits its open-ended entries
+- **Each section has a share** of the budget. It fits its open-ended lists
   (paths, recent sessions, tasks in progress, pending approvals, suspect
-  sessions, open tracks, host names) into the share in a fixed order, stops at
-  the first one that does not fit, and says how many it left out. An unused
-  share is not lent to another section. The lines a section always carries —
+  sessions, open tracks, host names) into the share in a fixed order: each list
+  stops at its first entry that does not fit and says how many it left out,
+  and the next list takes what room is left. An unused share is not lent to
+  another section. The lines a section always carries —
   headings and counts, the latest session and decision with their notes, the
   newest recent session, the recorded next step, the freshness verdict — are
   kept whatever the share.
@@ -303,7 +304,8 @@ spare, because the limit is internal to the tool and can move.
 - The in-flight count that `basou orient --quiet` and `basou refresh` print
   (and `refresh --json` carries as `orientation.inFlightTaskCount`) still adds
   planned and in-progress tasks together.
-- `--verbose` telemetry is outside the budget; the hook does not ask for it.
+- `--verbose` telemetry is outside the budget, in the file as on stdout; the
+  hook does not ask for it.
 
 ## §10.8 Which artifact answers which question
 

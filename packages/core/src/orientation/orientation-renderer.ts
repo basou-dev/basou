@@ -147,6 +147,8 @@ type RecentSessionDigest = {
   notes: string[];
   /** Top changed files, populated ONLY when the session has no decision and no note. */
   files: string[];
+  /** Count of this session's changed files beyond those in `files`. */
+  filesOverflow: number;
 };
 
 type PendingApproval = {
@@ -541,7 +543,7 @@ export async function summarizeOrientation(
       const hasIntent = decisionTitles.length > 0 || notes.length > 0;
       // Same drop as the recent-files line below: a per-session scratch path is
       // noise here and carries a workspace name in its directory name.
-      const files = hasIntent
+      const allFiles = hasIntent
         ? []
         : [
             ...new Set(
@@ -549,9 +551,8 @@ export async function summarizeOrientation(
                 (file) => !isTransientToolPath(file),
               ),
             ),
-          ]
-            .sort()
-            .slice(0, FILES_PER_DIGEST);
+          ].sort();
+      const files = allFiles.slice(0, FILES_PER_DIGEST);
       return {
         sessionId: entry.sessionId,
         label: entry.session.session.label ?? null,
@@ -561,6 +562,7 @@ export async function summarizeOrientation(
         decisionsOverflow: Math.max(0, decisionTitles.length - DECISIONS_PER_DIGEST),
         notes: notes.slice(0, NOTES_PER_DIGEST),
         files,
+        filesOverflow: allFiles.length - files.length,
       };
     });
 
@@ -824,7 +826,9 @@ export async function renderOrientation(
 /**
  * The most a position may hold, in UTF-16 code units (a JavaScript string's
  * `length`), measured over the body as `.basou/orientation.md` holds it,
- * trailing newline included.
+ * trailing newline included, when rendered without `verbose` -- the raw
+ * telemetry `basou orient --verbose` appends is outside the budget, and a
+ * session-start hook does not ask for it.
  *
  * The position is what a session-start hook hands an agent session, and the
  * tool on the receiving end decides by that same length whether to pass a
@@ -843,11 +847,12 @@ export const ORIENTATION_BODY_BUDGET = 8_000;
 
 /**
  * Each section's share of {@link ORIENTATION_BODY_BUDGET}, in the same unit and
- * summing to it. A section fills its share with its open-ended entries (paths,
- * sessions, tasks, approvals, tracks, host names) in a fixed order, stops at the
- * first entry that does not fit, and says how many it left out. A share a
- * section leaves unused is not lent to another, so where a list was cut never
- * depends on what happened in a different section.
+ * summing to it. A section fills its share with its open-ended lists (paths,
+ * sessions, tasks, approvals, tracks, host names) in a fixed order; each list
+ * stops at its first entry that does not fit and says how many it left out,
+ * and the next list takes what room is left. A share a section leaves unused
+ * is not lent to another, so where a list was cut never depends on what
+ * happened in a different section.
  *
  * The lines a section always carries -- its headings and counts, the latest
  * session and decision, the newest recent session, the recorded next step, the
@@ -918,13 +923,16 @@ function linesCost(lines: readonly string[]): number {
 }
 
 /**
- * How many of `max` entries to show: count up from zero and stop at the first
- * count that `fits` rejects, so what is shown is always a prefix of the list in
- * its own order -- never a later, shorter entry in place of an earlier one.
- * Zero is not checked: what a section always carries is kept whether or not it
- * fits.
+ * How many of `max` entries to show: all of them when they fit; otherwise
+ * count up from zero and stop at the first count that `fits` rejects, so what
+ * is shown is always a prefix of the list in its own order -- never a later,
+ * shorter entry in place of an earlier one. All is tried first because a
+ * prefix carries a "+N more" that the whole list does not, so the whole can
+ * fit where the prefix before it does not. Zero is not checked: what a section
+ * always carries is kept whether or not it fits.
  */
 function countFitting(max: number, fits: (count: number) => boolean): number {
+  if (max > 0 && fits(max)) return max;
   let count = 0;
   while (count < max && fits(count + 1)) count += 1;
   return count;
@@ -988,7 +996,7 @@ function headerSection(
   };
   return render(
     countFitting(
-      hosts.length,
+      Math.min(hosts.length, ORIENTATION_LIST_MAX),
       (count) => linesCost(render(count)) <= ORIENTATION_SECTION_BUDGET.header,
     ),
   );
@@ -1116,11 +1124,12 @@ function whereSection(
  * steps), or the activity (changed files) when capture was missed, rather than
  * only the single latest decision/note above. Sessions go in whole, newest
  * first, as far as the share allows; the newest is always shown, its changed
- * files fitted like any other path list.
+ * files fitted like any other path list -- and fitted first, before room is
+ * kept for saying how many older sessions were left out.
  */
 function recentSection(summary: OrientationSummary, t: ViewStrings, now: Date): string[] {
   const digests = summary.recentDirection;
-  const render = (newestFiles: number, shownSessions: number): string[] => {
+  const render = (newestFiles: number, shownSessions: number, countHidden = true): string[] => {
     const lines = [t.orientation.headingRecent(RECENT_DIRECTION_SESSIONS), ""];
     if (digests.length === 0) {
       lines.push(`- ${t.orientation.recentEmpty}`);
@@ -1130,7 +1139,7 @@ function recentSection(summary: OrientationSummary, t: ViewStrings, now: Date): 
       lines.push(...digestLines(digest, index === 0 ? newestFiles : digest.files.length, t, now));
     });
     const hidden = digests.length - shownSessions;
-    if (hidden > 0) lines.push(`- ${t.orientation.recentOverflow(hidden)}`);
+    if (countHidden && hidden > 0) lines.push(`- ${t.orientation.recentOverflow(hidden)}`);
     return lines;
   };
   const newest = digests[0];
@@ -1138,7 +1147,7 @@ function recentSection(summary: OrientationSummary, t: ViewStrings, now: Date): 
   const budget = ORIENTATION_SECTION_BUDGET.recent;
   const newestFiles = countFitting(
     newest.files.length,
-    (count) => linesCost(render(count, 1)) <= budget,
+    (count) => linesCost(render(count, 1, false)) <= budget,
   );
   const shownSessions =
     1 +
@@ -1175,7 +1184,7 @@ function digestLines(
     lines.push(
       `  - ${t.orientation.recentChangedLabel}: ${inlineList(
         digest.files.slice(0, shownFiles).map(displayPath),
-        digest.files.length - shownFiles,
+        digest.files.length - shownFiles + digest.filesOverflow,
       )}`,
     );
   }
