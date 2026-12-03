@@ -52,7 +52,7 @@ import {
 } from "../lib/codex-hook-trust.js";
 import { assertNotSymlink, writeFileDurable } from "../lib/durable-write.js";
 import { isVerbose, renderCliError } from "../lib/error-render.js";
-import { findForeignWorkspaceNames } from "../lib/foreign-workspace-warn.js";
+import { preparePositionHandover } from "../lib/foreign-workspace-warn.js";
 import { DEFAULT_TARGET_PATH as PROTOCOL_TARGET_PATH } from "../lib/protocols-config.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import { renderOrientationForRoot } from "./orient.js";
@@ -171,8 +171,8 @@ export function registerHookCommand(program: Command): void {
     .description(
       "SessionStart hook (Codex; Claude Code too): print the current position of the workspace the " +
         "session was opened in (read from the payload's cwd) so the tool adds it to that session's " +
-        "context. Stays silent outside a registered basou workspace, and when the position names " +
-        "another registered workspace; never fails the session.",
+        "context. Lines that name another registered workspace are withheld, with a note saying how " +
+        "many. Stays silent outside a registered basou workspace; never fails the session.",
     )
     .addHelpText("after", HOOK_SESSION_START_HELP)
     .action(async () => {
@@ -352,12 +352,17 @@ desktop app has bound a folder, when cwd is '/') gets nothing. That is how one
 user-global hook serves every workspace without any workspace's position ever
 being written where another workspace's session would read it.
 
-The hook stays silent in one more case: when the position it would print names
-ANOTHER registered workspace (a recorded path under it, a captured decision that
-mentions it). 'basou orient' and 'basou refresh' report that as a stderr
-advisory the operator can read; a hook has no reader for stderr and its stdout
-becomes the session's trusted context, so it withholds the position instead.
-Run 'basou refresh' to see which lines are responsible.
+Lines of the position that name ANOTHER registered workspace (a recorded path
+under it, a captured decision that mentions it) are withheld: each run of them
+is replaced by a line saying how many, and a note under the first lines says
+how many in all and that the session should tell the operator rather than go
+and read them. Nothing names the workspace or the text that matched. 'basou
+orient' prints the same withheld form; the file .basou/orientation.md keeps
+every line, and 'basou orient' says on stderr which lines they are, judging
+them as the hook does ('basou refresh' warns too, for the position it
+writes). The check matches names: a line that describes another workspace
+without naming it is not withheld, and commands that print records as stored
+('basou task list', for instance) are not filtered.
 
 Claude Code's SessionStart hook sends the same kind of payload (a JSON object
 with 'cwd') and adds stdout to context the same way. 'basou hook install'
@@ -688,10 +693,13 @@ export type HookSessionStartContext = {
  * The render does not write `.basou/orientation.md`: a session-start hook must
  * not leave a file in a repository it only read, and a workspace whose store is
  * read-only must still get its position.
+ *
+ * `prepare` is {@link preparePositionHandover} unless a test replaces it.
  */
 export async function renderRegisteredWorkspacePosition(
   cwd: string,
   portfolioConfigPath: string = defaultPortfolioConfigPath(),
+  prepare: typeof preparePositionHandover = preparePositionHandover,
 ): Promise<{ body: string }> {
   const root = await resolveBasouRootForCommand(cwd, "hook session-start", {
     portfolioConfigPath,
@@ -702,21 +710,28 @@ export async function renderRegisteredWorkspacePosition(
   const rendered = await renderOrientationForRoot(root, {}, { cwd }, { write: false });
   // Second gate, on the CONTENT. The position is assembled from recorded paths
   // and captured decisions, and either can carry another registered
-  // workspace's name. On the commands an operator runs that is a stderr
-  // advisory they can read and act on; here nobody reads stderr, and the body
-  // is about to become another tool's trusted context. So the hook withholds
-  // the position rather than hand a foreign name to the session: silence, the
-  // same outcome as an unregistered workspace. The next `basou refresh` or
-  // `basou orient` says which lines are responsible.
-  const foreign = await findForeignWorkspaceNames({
-    text: rendered.body,
+  // workspace's name. Nobody reads a hook's stderr, and its stdout is about to
+  // become another tool's trusted context, so the lines that carry one are
+  // withheld -- not the whole position, which would cost the session its
+  // next step and its freshness verdict over one path -- and a note up top
+  // says how many, so the session can tell the operator. The next `basou
+  // refresh` or `basou orient` says on stderr which lines they are.
+  //
+  // Fail-closed: when the lines cannot be judged or replaced, or the
+  // registry that just admitted this workspace cannot be read again, this
+  // throws, and the hook says nothing rather than hand over what it could not
+  // filter.
+  const handover = await prepare({
+    position: rendered,
     selfPath: root,
     configPath: portfolioConfigPath,
   });
-  if (foreign !== null) {
-    throw new Error("The position names another registered workspace; the hook stays silent.");
+  if (!handover.checked) {
+    throw new Error(
+      "The registry could not be read to filter the position; the hook stays silent.",
+    );
   }
-  return { body: rendered.body };
+  return { body: handover.text };
 }
 
 /**
@@ -757,13 +772,14 @@ export async function runHookSessionStart(ctx: HookSessionStartContext = {}): Pr
 
 /**
  * Read the SessionStart payload, take its `cwd`, and print that workspace's
- * position. Silent — by returning, not by printing — when the payload has no
- * usable `cwd`, when the cwd is not inside a git repo (the desktop app opens a
+ * position, with the lines that name another registered workspace withheld.
+ * Silent — by returning, not by printing — when the payload has no usable
+ * `cwd`, when the cwd is not inside a git repo (the desktop app opens a
  * placeholder thread at `/` before a folder is chosen), when the repo is not a
  * basou workspace, when the workspace is not registered in the operator's
- * portfolio, or when its position names another registered workspace: none of
- * those is an error the session should hear about. The output is plain text;
- * Codex, and Claude Code, add plain stdout to the session's context.
+ * portfolio, or when the position could not be filtered: none of those is an
+ * error the session should hear about. The output is plain text; Codex, and
+ * Claude Code, add plain stdout to the session's context.
  */
 export async function doRunHookSessionStart(ctx: HookSessionStartContext): Promise<void> {
   const readStdin = ctx.readStdin ?? defaultReadStdin;
@@ -1249,7 +1265,7 @@ function describeSessionStartInstall(outcome: SessionStartInstallOutcome, dryRun
   }
   const prefix = dryRun ? "[dry-run] Would " : "";
   if (action === "replaced") {
-    return `${prefix}${dryRun ? "replace" : "Replaced"} the hand-registered 'basou orient' SessionStart hook with 'basou hook session-start': the same position, plus the baseline the Stop hook measures the session's file changes against. It differs in three ways: it speaks only for a workspace registered in ~/.basou/portfolio.yaml, it does not rewrite .basou/orientation.md at session start, and it stays silent when the position names another registered workspace.`;
+    return `${prefix}${dryRun ? "replace" : "Replaced"} the hand-registered 'basou orient' SessionStart hook with 'basou hook session-start': the same position, plus the baseline the Stop hook measures the session's file changes against. It differs in two ways: it speaks only for a workspace registered in ~/.basou/portfolio.yaml, and it does not rewrite .basou/orientation.md at session start.`;
   }
   if (action === "updated") {
     return `${prefix}${dryRun ? "update" : "Updated"} the basou SessionStart hook.`;

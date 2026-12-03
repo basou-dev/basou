@@ -13,6 +13,7 @@ import {
 } from "@basou/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
+import { preparePositionHandover } from "../lib/foreign-workspace-warn.js";
 import { regenerateOrientation } from "../lib/provenance-actions.js";
 import { renderRegisteredWorkspacePosition } from "./hook.js";
 import {
@@ -317,11 +318,8 @@ describe("basou orient", () => {
     }
   });
 
-  // The position is handed to the agent session running in this workspace, so a
-  // name from ANOTHER registered workspace that reached the body through a
-  // recorded path travels with it. The advisory goes to stderr, never into the
-  // body it is reporting on.
-  it("warns on stderr when the position names another registered workspace", async () => {
+  /** A workspace registered beside `beta-planning`, whose last session touched a file there. */
+  async function setupNamingOther(): Promise<{ repo: string; portfolio: string }> {
     const repo = await setupInitedRepo();
     const other = join(dirname(repo), "beta-planning");
     const portfolio = join(repo, "portfolio.yaml");
@@ -331,17 +329,153 @@ describe("basou orient", () => {
       source: "claude-code-import",
       relatedFiles: [join(other, "notes.md")],
     });
+    return { repo, portfolio };
+  }
+
+  // What `basou orient` prints is mostly read by an agent in a session, and
+  // the whole position now fits in what a session takes in. So stdout gets
+  // what the session-start hook hands over -- the lines naming another
+  // registered workspace withheld, with a note -- while the file keeps every
+  // line and stderr says where they are.
+  it("withholds from stdout the lines that name another registered workspace, and the file keeps them", async () => {
+    const { repo, portfolio } = await setupNamingOther();
 
     const out = captureStdout();
     const err = captureStderr();
     await doRunOrient({}, { ...ctxFor(repo), portfolioConfigPath: portfolio });
 
-    expect(joinCalls(err)).toContain("names another registered workspace");
-    expect(joinCalls(err)).toContain("nothing was withheld");
-    // The warning stays out of the body, and the body is unchanged by it.
-    const body = await readFile(basouPaths(repo).files.orientation, "utf8");
-    expect(body).not.toContain("registered workspace");
-    expect(joinCalls(out)).not.toContain("registered workspace");
+    const stdout = joinCalls(out);
+    expect(stdout).not.toContain("beta-planning");
+    expect(stdout).toContain("> Withheld: 2 lines of this position");
+    expect(stdout).toContain("- (withheld: 1 line)");
+
+    const file = await readFile(basouPaths(repo).files.orientation, "utf8");
+    expect(file).toContain("beta-planning");
+    expect(file).not.toContain("Withheld");
+    // The warning gives the file's own line numbers for the withheld lines.
+    const named = file
+      .split("\n")
+      .flatMap((line, index) => (line.includes("beta-planning") ? [index + 1] : []));
+    expect(named).toHaveLength(2);
+    const stderr = joinCalls(err);
+    expect(stderr).toContain("names another registered workspace");
+    expect(stderr).toContain(`lines ${named.join(", ")})`);
+    expect(stderr).toContain("Those lines are withheld from what basou hands an agent session");
+    expect(stderr).not.toContain("nothing was withheld");
+    // The warning names no workspace.
+    expect(stderr).not.toContain("beta-planning");
+  });
+
+  it("prints the position whole, and says so, when the lines cannot be withheld", async () => {
+    const { repo, portfolio } = await setupNamingOther();
+
+    const out = captureStdout();
+    const err = captureStderr();
+    await doRunOrient(
+      {},
+      {
+        ...ctxFor(repo),
+        portfolioConfigPath: portfolio,
+        prepareHandover: async () => {
+          throw new Error("injected");
+        },
+      },
+    );
+
+    expect(joinCalls(out)).toContain("beta-planning");
+    expect(joinCalls(out)).not.toContain("Withheld");
+    const stderr = joinCalls(err);
+    expect(stderr).toContain("could not be withheld from this output");
+    expect(stderr).not.toContain("are withheld");
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  // Withholding failed after the lines were judged: stdout carries them, and
+  // the warning still names every judged line -- the one whose name the cut
+  // hid included, which a scan of the printed text alone would miss.
+  it("names the judged lines when only withholding them failed", async () => {
+    const { repo, portfolio } = await setupNamingOther();
+    const id = SES("F01");
+    await writeFile(
+      join(basouPaths(repo).sessions, id, "events.jsonl"),
+      `${JSON.stringify({
+        schema_version: "0.1.0",
+        type: "decision_recorded",
+        id: "evt_01HXABCDEF1234567890ABCE01",
+        session_id: id,
+        occurred_at: "2026-05-08T12:00:00+09:00",
+        source: "human",
+        decision_id: "decision_01HXABCDEF1234567890ABCD01",
+        title: `${"x".repeat(195)}beta-planning notes`,
+      })}\n`,
+    );
+    const failing = {
+      ...ctxFor(repo),
+      portfolioConfigPath: portfolio,
+      prepareHandover: (args: Parameters<typeof preparePositionHandover>[0]) =>
+        preparePositionHandover({
+          ...args,
+          replace: () => {
+            throw new Error("injected");
+          },
+        }),
+    };
+
+    const out = captureStdout();
+    const err = captureStderr();
+    await doRunOrient({}, failing);
+    expect(joinCalls(out)).toContain(`${"x".repeat(195)}beta…`);
+    const file = await readFile(basouPaths(repo).files.orientation, "utf8");
+    const named = file
+      .split("\n")
+      .flatMap((line, index) =>
+        line.includes("beta-planning") || line.includes("x".repeat(195)) ? [index + 1] : [],
+      );
+    expect(named.length).toBeGreaterThan(2);
+    const stderr = joinCalls(err);
+    expect(stderr).toContain(`lines ${named.join(", ")})`);
+    expect(stderr).toContain("could not be withheld from this output");
+    out.mockRestore();
+    err.mockRestore();
+
+    // Under --quiet nothing was printed, and the warning says what that leaves.
+    captureStdout();
+    const quietErr = captureStderr();
+    await doRunOrient({ quiet: true }, failing);
+    expect(joinCalls(quietErr)).toContain("`basou orient` without --quiet prints them");
+    expect(joinCalls(quietErr)).not.toContain("are withheld");
+  });
+
+  it("prints the position whole, with no warning, when the registry cannot be read", async () => {
+    const { repo, portfolio } = await setupNamingOther();
+    await writeFile(portfolio, "workspaces: [unterminated\n");
+
+    const out = captureStdout();
+    const err = captureStderr();
+    await doRunOrient({}, { ...ctxFor(repo), portfolioConfigPath: portfolio });
+
+    expect(joinCalls(out)).toContain("beta-planning");
+    expect(joinCalls(err)).not.toContain("registered workspace");
+  });
+
+  it("prints exactly the file when nothing names another workspace", async () => {
+    const repo = await setupInitedRepo();
+    const portfolio = join(repo, "portfolio.yaml");
+    await writeFile(
+      portfolio,
+      `workspaces:\n  - path: ${repo}\n  - path: ${join(dirname(repo), "beta-planning")}\n`,
+    );
+    await placeSession(repo, {
+      id: SES("F03"),
+      source: "claude-code-import",
+      relatedFiles: [join(repo, "notes.md")],
+    });
+
+    const out = captureStdout();
+    await doRunOrient({}, { ...ctxFor(repo), portfolioConfigPath: portfolio });
+    const file = await readFile(basouPaths(repo).files.orientation, "utf8");
+    expect(`${joinCalls(out)}\n`).toBe(file);
+    expect(file).not.toContain("Withheld");
   });
 
   it("stays silent when the position names only this workspace", async () => {

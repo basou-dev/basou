@@ -22,7 +22,8 @@ import { normalize, sep } from "node:path";
  * sanitizer spells with a leading `~`), so removing the temp-root ones closes
  * no route on its own. What keeps a workspace's name out of another
  * workspace's session is the registry-based scan the CLI runs over the
- * rendered text, and the hook that withholds a position on a hit.
+ * rendered text, and the withholding of the lines it finds from what a
+ * session is handed.
  *
  * The filter is on the RENDERED view only. The trail keeps every recorded path
  * exactly as it was written: what a session touched stays answerable, and only

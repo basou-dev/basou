@@ -398,7 +398,8 @@ describe("basou refresh (foreign-workspace advisory)", () => {
 
     const stderr = err.mock.calls.flat().join(" ");
     expect(stderr).toContain("names another registered workspace");
-    expect(stderr).toContain("nothing was withheld");
+    expect(stderr).toContain("Those lines are withheld from what basou hands an agent session");
+    expect(stderr).not.toContain("nothing was withheld");
     // The advisory never lands in the file it is reporting on.
     const body = await readFile(basouPaths(repo).files.orientation, "utf8");
     expect(body).not.toContain("registered workspace");

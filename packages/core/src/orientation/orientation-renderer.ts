@@ -95,6 +95,16 @@ export type OrientationRendererResult = {
   decisionCount: number;
   /** Open (non-voided) `kind: "track"` decisions surfaced as strategic continuation. */
   openTrackCount: number;
+  /**
+   * For each line of `body`, in order, the recorded texts it was made from,
+   * whole: before any cut, so a name a cut would have split is still there.
+   * Lines basou writes on its own (headings, counts, notes) carry none. What
+   * a caller uses to judge which lines to withhold from a session; see
+   * {@link withholdOrientationLines}.
+   */
+  lineSources: (readonly string[])[];
+  /** The language the body was rendered in. */
+  language: ViewLanguage;
 };
 
 type DecisionRecord = {
@@ -807,13 +817,16 @@ export async function renderOrientation(
 ): Promise<OrientationRendererResult> {
   const summary = await summarizeOrientation(input);
   const language = input.language ?? (await resolveViewLanguageFromPaths(input.paths));
+  const { body, lineSources } = formatOrientationBody(summary, {
+    staleness: input.staleness ?? null,
+    verbose: input.verbose === true,
+    language,
+    board: input.board ?? null,
+  });
   return {
-    body: formatOrientationBody(summary, {
-      staleness: input.staleness ?? null,
-      verbose: input.verbose === true,
-      language,
-      board: input.board ?? null,
-    }),
+    body,
+    lineSources,
+    language,
     sessionCount: summary.sessionCount,
     pendingApprovalsCount: summary.pendingApprovals.length,
     suspectCount: summary.suspects.length,
@@ -821,6 +834,69 @@ export async function renderOrientation(
     decisionCount: summary.decisionCount,
     openTrackCount: summary.openTracks.length,
   };
+}
+
+/**
+ * The most a position handed to a session may hold once lines were withheld
+ * from it, in UTF-16 code units. Any line but a blank one can be withheld --
+ * the scan of the line as written reaches headings and basou's own words too
+ * -- and a non-blank line is at least 6 code units, so replacing one adds at
+ * most 18 (a replacement is at most 24, indent included). Replacements are
+ * apart from each other, so there are at most half the body's lines, rounded
+ * up; with every list at its cap the body has at most 124 lines (6 in the
+ * header, 10 where you are, 23 recent, 42 in flight, 31 heading, 7 current,
+ * 5 between sections), so at most 62 replacements -- 1,116 more than
+ * {@link ORIENTATION_BODY_BUDGET}, rounded up. The notice withholding adds up
+ * top is already inside the header's share. Still under the 10,000 observed
+ * to be passed whole.
+ */
+export const ORIENTATION_DELIVERED_MAX = 9_200;
+
+/**
+ * The position as a session is handed it when some of its lines must not
+ * reach that session: each run of adjacent withheld lines becomes one line
+ * that says how many were withheld, indented as the first of them, and a line
+ * under the generated line says how many were withheld in all. Neither names
+ * what was withheld or why it matched: the replacement must not carry what it
+ * replaced.
+ *
+ * `withheld` holds 0-based indexes into the body's lines. Returns the body
+ * unchanged when it is empty. Throws when the body has no generated line to
+ * place the notice under, so a caller never hands over a position that hides
+ * lines without saying so.
+ */
+export function withholdOrientationLines(
+  body: string,
+  withheld: ReadonlySet<number>,
+  language: ViewLanguage,
+): string {
+  if (withheld.size === 0) return body;
+  const t = viewStrings(language);
+  const lines = body.split("\n");
+  const generated = lines.findIndex((line) => line.startsWith("> Generated at "));
+  if (generated === -1) {
+    throw new Error("The position has no generated line to place the withheld notice under.");
+  }
+  const out: string[] = [];
+  let noticeAt = -1;
+  let count = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (withheld.has(index)) {
+      let run = 1;
+      while (index + run < lines.length && withheld.has(index + run)) run += 1;
+      const indent = /^\s*/.exec(lines[index] ?? "")?.[0] ?? "";
+      out.push(`${indent}${t.orientation.withheldLines(run)}`);
+      count += run;
+      index += run - 1;
+    } else {
+      out.push(lines[index] ?? "");
+    }
+    // Under the generated line, or under what replaced it.
+    if (noticeAt === -1 && index >= generated) noticeAt = out.length;
+  }
+  if (count === 0) return body;
+  out.splice(noticeAt, 0, t.orientation.withheldNotice(count));
+  return out.join("\n");
 }
 
 /**
@@ -901,10 +977,10 @@ function formatOrientationBody(
     language: ViewLanguage;
     board: BoardGlance | null;
   },
-): string {
+): { body: string; lineSources: (readonly string[])[] } {
   const t = viewStrings(opts.language);
   const now = new Date(summary.generatedAt);
-  const sections = [
+  const sections: Rows[] = [
     headerSection(summary, opts.staleness, t, now),
     whereSection(summary, opts.board, t, now),
     recentSection(summary, t, now),
@@ -912,13 +988,42 @@ function formatOrientationBody(
     forwardSection(summary, t, now),
     currencySection(summary, opts.staleness, opts.verbose, t, now),
   ];
-  return sections.map((lines) => lines.join("\n")).join("\n\n");
+  // Sections are separated by one blank line, which carries nothing recorded.
+  const all = new Rows();
+  sections.forEach((section, index) => {
+    if (index > 0) all.push("");
+    all.append(section);
+  });
+  return { body: all.text.join("\n"), lineSources: all.from };
+}
+
+/**
+ * A section's lines, each paired with the recorded texts it was made from,
+ * whole -- before any cut. A caller that must keep a recorded text out of what
+ * it hands on (another workspace's name, say) judges a line by these, not by
+ * what the line shows: a cut can leave only the start of a name, which no
+ * longer reads as the name.
+ */
+class Rows {
+  readonly text: string[] = [];
+  readonly from: (readonly string[])[] = [];
+  constructor(...lines: string[]) {
+    for (const line of lines) this.push(line);
+  }
+  push(line: string, from: readonly (string | null)[] = []): void {
+    this.text.push(line);
+    this.from.push(from.filter((text): text is string => text !== null));
+  }
+  append(rows: Rows): void {
+    this.text.push(...rows.text);
+    this.from.push(...rows.from);
+  }
 }
 
 /** Code units a block of lines adds to the body, each line with its line break. */
-function linesCost(lines: readonly string[]): number {
+function linesCost(rows: Rows): number {
   let cost = 0;
-  for (const line of lines) cost += line.length + 1;
+  for (const line of rows.text) cost += line.length + 1;
   return cost;
 }
 
@@ -969,19 +1074,20 @@ function headerSection(
   staleness: Parameters<typeof stalenessBanner>[0],
   t: ViewStrings,
   now: Date,
-): string[] {
+): Rows {
   const newestRel = relativeAge(summary.freshness.newestStartedAt ?? undefined, now);
   const hosts = summary.hosts.map((host) => clip(host, ORIENTATION_HOST_MAX));
-  const render = (shownHosts: number): string[] => {
-    const lines = [
+  const render = (shownHosts: number): Rows => {
+    const lines = new Rows(
       "# Orientation",
       "",
       `> Generated at ${summary.generatedAt} · sessions ${summary.sessionCount} · newest ${newestRel} · pending ${summary.pendingApprovals.length} · suspect ${summary.suspects.length}`,
-    ];
+    );
     if (hosts.length > 0) {
       const hidden = hosts.length - shownHosts;
       lines.push(
         `> hosts: ${["local", ...hosts.slice(0, shownHosts)].join(", ")}${hidden > 0 ? ` (+${hidden} more)` : ""}`,
+        summary.hosts.slice(0, shownHosts),
       );
     }
     // Staleness banner up top: when there is uncaptured/grown native work, a
@@ -991,13 +1097,19 @@ function headerSection(
     // only for the actionable-stale states; the full verdict still renders at
     // the end.
     const banner = stalenessBanner(staleness, t);
-    if (banner.length > 0) lines.push("", ...banner);
+    if (banner.length > 0) {
+      lines.push("");
+      for (const line of banner) lines.push(line);
+    }
     return lines;
   };
+  // The share also holds the line a caller adds under the generated line when
+  // it withholds lines from the position (see `withholdOrientationLines`).
+  const notice = t.orientation.withheldNotice(9_999).length + 1;
   return render(
     countFitting(
       Math.min(hosts.length, ORIENTATION_LIST_MAX),
-      (count) => linesCost(render(count)) <= ORIENTATION_SECTION_BUDGET.header,
+      (count) => linesCost(render(count)) + notice <= ORIENTATION_SECTION_BUDGET.header,
     ),
   );
 }
@@ -1007,19 +1119,22 @@ function whereSection(
   board: BoardGlance | null,
   t: ViewStrings,
   now: Date,
-): string[] {
+): Rows {
   const files = summary.relatedFiles;
-  const render = (shownFiles: number, shownOutOfRoot: number): string[] => {
-    const lines = [t.orientation.headingWhere, ""];
+  const render = (shownFiles: number, shownOutOfRoot: number): Rows => {
+    const lines = new Rows(t.orientation.headingWhere, "");
     if (summary.latestSession !== null) {
       const s = summary.latestSession;
       const sid = shortId(s.sessionId);
       if (s.label !== null && s.label !== "") {
         lines.push(
           `- ${t.common.lastSessionLabel}: ${clip(s.label, ORIENTATION_TEXT_MAX)} (${s.status}) [${sid}]${hostSuffix(s.host)}`,
+          [s.label, s.host],
         );
       } else {
-        lines.push(`- ${t.common.lastSessionLabel}: ${sid} (${s.status})${hostSuffix(s.host)}`);
+        lines.push(`- ${t.common.lastSessionLabel}: ${sid} (${s.status})${hostSuffix(s.host)}`, [
+          s.host,
+        ]);
       }
     } else {
       lines.push(`- ${t.common.lastSessionLabel}: (no live sessions)`);
@@ -1029,6 +1144,7 @@ function whereSection(
       const decAge = t.relativeAge(dec.occurredAt, now);
       lines.push(
         `- ${t.common.latestDecisionLabel}: ${clip(dec.title, ORIENTATION_TEXT_MAX)} [${dec.decisionId}] (${decAge})${hostSuffix(dec.host)}`,
+        [dec.title, dec.host],
       );
       // Honesty over recency theater: this is the latest *recorded* decision,
       // not necessarily the latest decision. When captured activity continued
@@ -1075,7 +1191,10 @@ function whereSection(
       if (files.omitted > 0) {
         parts.push(t.orientation.scratchOmitted(files.omitted));
       }
-      lines.push(`- ${t.common.recentFilesLabel}: ${parts.join(" ")}`);
+      lines.push(
+        `- ${t.common.recentFilesLabel}: ${parts.join(" ")}`,
+        files.displayed.slice(0, shownFiles),
+      );
       if (files.outOfRoot.length > 0) {
         // Cross-project boundary crossing: the latest session edited files
         // outside this project's source_roots. Flag it so a resuming agent does
@@ -1088,6 +1207,7 @@ function whereSection(
             out.length,
             inlineList(out.slice(0, shownOutOfRoot).map(displayPath), out.length - shownOutOfRoot),
           )}`,
+          out.slice(0, shownOutOfRoot),
         );
       }
     } else {
@@ -1127,16 +1247,16 @@ function whereSection(
  * files fitted like any other path list -- and fitted first, before room is
  * kept for saying how many older sessions were left out.
  */
-function recentSection(summary: OrientationSummary, t: ViewStrings, now: Date): string[] {
+function recentSection(summary: OrientationSummary, t: ViewStrings, now: Date): Rows {
   const digests = summary.recentDirection;
-  const render = (newestFiles: number, shownSessions: number, countHidden = true): string[] => {
-    const lines = [t.orientation.headingRecent(RECENT_DIRECTION_SESSIONS), ""];
+  const render = (newestFiles: number, shownSessions: number, countHidden = true): Rows => {
+    const lines = new Rows(t.orientation.headingRecent(RECENT_DIRECTION_SESSIONS), "");
     if (digests.length === 0) {
       lines.push(`- ${t.orientation.recentEmpty}`);
       return lines;
     }
     digests.slice(0, shownSessions).forEach((digest, index) => {
-      lines.push(...digestLines(digest, index === 0 ? newestFiles : digest.files.length, t, now));
+      lines.append(digestRows(digest, index === 0 ? newestFiles : digest.files.length, t, now));
     });
     const hidden = digests.length - shownSessions;
     if (countHidden && hidden > 0) lines.push(`- ${t.orientation.recentOverflow(hidden)}`);
@@ -1158,26 +1278,30 @@ function recentSection(summary: OrientationSummary, t: ViewStrings, now: Date): 
   return render(newestFiles, shownSessions);
 }
 
-function digestLines(
+function digestRows(
   digest: RecentSessionDigest,
   shownFiles: number,
   t: ViewStrings,
   now: Date,
-): string[] {
-  const lines: string[] = [];
+): Rows {
+  const lines = new Rows();
   const head =
     digest.label !== null && digest.label !== ""
       ? clip(digest.label, ORIENTATION_TEXT_MAX)
       : shortId(digest.sessionId);
-  lines.push(`- ${head} (${t.relativeAge(digest.occurredAt, now)})${hostSuffix(digest.host)}`);
+  lines.push(`- ${head} (${t.relativeAge(digest.occurredAt, now)})${hostSuffix(digest.host)}`, [
+    digest.label,
+    digest.host,
+  ]);
   if (digest.decisions.length > 0) {
     const more = digest.decisionsOverflow > 0 ? ` (+${digest.decisionsOverflow})` : "";
     lines.push(
       `  - ${t.orientation.recentDecisionsLabel}: ${digest.decisions.map(noteSummary).join("; ")}${more}`,
+      digest.decisions,
     );
   }
   for (const note of digest.notes) {
-    lines.push(`  - ${t.orientation.recentNextStepLabel}: ${noteSummary(note)}`);
+    lines.push(`  - ${t.orientation.recentNextStepLabel}: ${noteSummary(note)}`, [note]);
   }
   // Files appear only as the fallback (no decision and no note this session).
   if (digest.files.length > 0) {
@@ -1186,6 +1310,7 @@ function digestLines(
         digest.files.slice(0, shownFiles).map(displayPath),
         digest.files.length - shownFiles + digest.filesOverflow,
       )}`,
+      digest.files.slice(0, shownFiles),
     );
   }
   return lines;
@@ -1199,13 +1324,13 @@ function digestLines(
  * share goes first to tasks in progress, then to pending approvals, then to
  * suspect sessions.
  */
-function inFlightSection(summary: OrientationSummary, t: ViewStrings): string[] {
+function inFlightSection(summary: OrientationSummary, t: ViewStrings): Rows {
   const inProgress = summary.inFlightTasks.filter((task) => task.status === "in_progress");
   const planned = summary.plannedTasks.length;
   const approvals = summary.pendingApprovals;
   const suspects = summary.suspects;
-  const render = (shownTasks: number, shownApprovals: number, shownSuspects: number): string[] => {
-    const lines = [t.orientation.headingInFlight, ""];
+  const render = (shownTasks: number, shownApprovals: number, shownSuspects: number): Rows => {
+    const lines = new Rows(t.orientation.headingInFlight, "");
     lines.push(t.orientation.inFlightTasksHeading(inProgress.length, planned));
     if (inProgress.length === 0) {
       // Four states share a count of zero in progress, and a bare "(none)"
@@ -1233,6 +1358,7 @@ function inFlightSection(summary: OrientationSummary, t: ViewStrings): string[] 
           task.linkedSessions > 1 ? ` — linked_sessions: ${task.linkedSessions}` : "";
         lines.push(
           `- ${clip(task.title, ORIENTATION_TEXT_MAX)} (${task.status}) [${shortId(task.id)}]${linkedSuffix}`,
+          [task.title],
         );
       }
       const hidden = inProgress.length - shownTasks;
@@ -1257,6 +1383,7 @@ function inFlightSection(summary: OrientationSummary, t: ViewStrings): string[] 
         const expired = a.expired ? " (expired)" : "";
         lines.push(
           `- [${a.risk}] ${clip(a.kind, ORIENTATION_TEXT_MAX)}: ${clip(a.reason, ORIENTATION_TEXT_MAX)} — session ${shortId(a.sessionId)}, since ${a.createdAt}${expired}`,
+          [a.kind, a.reason],
         );
       }
       const hidden = approvals.length - shownApprovals;
@@ -1270,6 +1397,7 @@ function inFlightSection(summary: OrientationSummary, t: ViewStrings): string[] 
       for (const e of suspects.slice(0, shownSuspects)) {
         lines.push(
           `- ${shortId(e.sessionId)} (${e.status}) — ${suspectText(e.reason)}${hostSuffix(e.host)}`,
+          [e.host],
         );
       }
       const hidden = suspects.length - shownSuspects;
@@ -1294,11 +1422,11 @@ function inFlightSection(summary: OrientationSummary, t: ViewStrings): string[] 
 }
 
 /** "Where you are heading" — open tracks, the recorded next step, and what is planned. */
-function forwardSection(summary: OrientationSummary, t: ViewStrings, now: Date): string[] {
+function forwardSection(summary: OrientationSummary, t: ViewStrings, now: Date): Rows {
   const tracks = summary.openTracks;
   const planned = summary.plannedTasks.length;
-  const render = (shownTracks: number): string[] => {
-    const lines = [t.orientation.headingForward, ""];
+  const render = (shownTracks: number): Rows => {
+    const lines = new Rows(t.orientation.headingForward, "");
     // Open tracks lead the forward section: a strategic, unfinished direction
     // ("the next essential thing to build, and why") is the most important
     // thing to carry across a session boundary, and it resurfaces here every
@@ -1323,9 +1451,12 @@ function forwardSection(summary: OrientationSummary, t: ViewStrings, now: Date):
         // they do not collide.
         lines.push(
           `- ${clip(track.title, ORIENTATION_TEXT_MAX)} [${track.decisionId}] (${trackAge})${hostSuffix(track.host)}`,
+          [track.title, track.host],
         );
         if (track.rationale !== null && track.rationale.trim() !== "") {
-          lines.push(`  - ${t.common.trackWhyLabel}: ${trackRationale(track.rationale)}`);
+          lines.push(`  - ${t.common.trackWhyLabel}: ${trackRationale(track.rationale)}`, [
+            track.rationale,
+          ]);
         }
       }
       const hidden = tracks.length - shownTracks;
@@ -1346,6 +1477,7 @@ function forwardSection(summary: OrientationSummary, t: ViewStrings, now: Date):
       const noteAge = t.relativeAge(summary.latestNote.occurredAt, now);
       lines.push(
         `- ${t.orientation.nextStepRecordedLabel(noteAge)}: ${clip(summary.latestNote.body, NEXT_STEP_MAX)} [session ${shortId(summary.latestNote.sessionId)}]${hostSuffix(summary.latestNote.host)}`,
+        [summary.latestNote.body, summary.latestNote.host],
       );
       // Same honesty guard as the latest decision: if captured activity
       // continued well past when this resume hint was recorded, the work may
@@ -1385,10 +1517,14 @@ function forwardSection(summary: OrientationSummary, t: ViewStrings, now: Date):
         lines.push(t.orientation.fallbackStaleDirection);
         lines.push(
           `  - ${t.orientation.fallbackStaleReferenceLabel}: ${clip(dec.title, ORIENTATION_TEXT_MAX)}`,
+          [dec.title],
         );
       } else {
         lines.push("- (no planned tasks — direction is inferred from recent decisions)");
-        lines.push(`  - ${t.common.latestDecisionLabel}: ${clip(dec.title, ORIENTATION_TEXT_MAX)}`);
+        lines.push(
+          `  - ${t.common.latestDecisionLabel}: ${clip(dec.title, ORIENTATION_TEXT_MAX)}`,
+          [dec.title],
+        );
       }
       // Discoverability nudge: fires when there ARE recorded decisions but
       // none give a durable forward direction (latest is stale, or just
@@ -1425,8 +1561,8 @@ function currencySection(
   verbose: boolean,
   t: ViewStrings,
   now: Date,
-): string[] {
-  const lines = [t.orientation.headingCurrency, ""];
+): Rows {
+  const lines = new Rows(t.orientation.headingCurrency, "");
   for (const line of freshnessVerdict(summary, staleness, now, t)) lines.push(line);
   // The verdict above reflects the LOCAL store only (the dry-run probe reads
   // this machine's native logs). With federated hosts merged in, do not let it
@@ -1458,7 +1594,10 @@ function currencySection(
       `- sessions: ${summary.sessionCount}${sourceBreakdown !== "" ? ` (${sourceBreakdown})` : ""}`,
     );
     if (summary.freshness.sourceRoots !== null && summary.freshness.sourceRoots.length > 0) {
-      lines.push(`- source roots: ${summary.freshness.sourceRoots.join(", ")}`);
+      lines.push(
+        `- source roots: ${summary.freshness.sourceRoots.map(displayPath).join(", ")}`,
+        summary.freshness.sourceRoots,
+      );
     } else {
       lines.push("- source roots: (single root)");
     }

@@ -7,10 +7,46 @@ All notable changes to **basou** are recorded here. The project follows
 
 ### Changed
 
+- **The session-start hook withholds the lines that name another registered
+  workspace, not the whole position.** It used to print nothing at all when
+  any line of the position named one, so a session lost its next step and its
+  freshness verdict over a single path or title -- and nothing told it so. Now
+  each run of such lines is replaced by one line saying how many
+  (`- (withheld: 2 lines)`, indented as the first of them), and a line under
+  the generated line says how many were withheld in all and that the session
+  should tell the operator rather than go and read them. Neither names the
+  workspace or the text that matched. A line is judged by the recorded texts it
+  was made from, whole -- a title cut to fit can keep only the start of a name
+  -- and then by the line as written, once more after the replacement (a
+  workspace named like a word of the notice would be named by it). When the
+  lines cannot be judged or replaced, or a name survives, the hook still prints
+  nothing. The notice points at `basou orient`, whose stderr names the lines
+  judged as the hook judges them.
+- **`basou orient` prints the same withheld form on stdout**, since what it
+  prints is mostly read by an agent in a session and the whole position now
+  fits in what a session takes in. `.basou/orientation.md` keeps every line.
+  With no registry to check against (`~/.basou/portfolio.yaml` missing or
+  unreadable), stdout is the file's text, as before; when the lines cannot be
+  withheld, stdout carries them and the warning says so.
+- **The warning from `basou orient` and `basou refresh`** no longer says
+  "Advisory only: nothing was withheld" -- untrue of the hook, which withheld
+  the whole position. It names the file and its line numbers as before, then
+  says those lines are withheld from what basou hands an agent session, that
+  the file keeps them, and that the check matches names: a line describing
+  another workspace without naming it is not withheld, and commands that print
+  records as stored (`basou task list`, for instance) are not filtered.
+  `basou refresh` now finds a name a cut hid in the file the way the hook does.
+  The protocol block's warning is unchanged.
+- `basou hook install`, replacing a hand-registered `basou orient`
+  SessionStart hook, names two differences rather than three: both now
+  withhold the same lines.
+
 - **`basou orient` holds the position to a budget of 8,000 UTF-16 code units**
   (a JavaScript string's length, trailing newline included; the telemetry
-  `--verbose` appends is outside it), and so to 24,000 UTF-8 bytes. A session-start hook hands this same text to an agent session,
-  and Claude Code was observed to pass a hook's output whole only up to 10,000
+  `--verbose` appends is outside it), and so to 24,000 UTF-8 bytes. A
+  session-start hook hands this text to an agent session (with the lines that
+  name another registered workspace withheld, it stays within 9,200), and
+  Claude Code was observed to pass a hook's output whole only up to 10,000
   code units: past that it saved the output to a file and passed the session
   its first two kilobytes or so, which left out the forward section and the
   freshness verdict. A workspace with some eighty planned tasks had reached
