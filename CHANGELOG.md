@@ -3,6 +3,47 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Changed
+
+- **`basou hook stop --require-review` reminds about a ship once.** The
+  reminder that a session shipped code without recording a review used to
+  come at the end of every later turn until a review was recorded, including
+  turns that shipped nothing, because the hook counted every ship and every
+  file edit in the part of the session it reads. Now the reminder names the
+  newest ship it covers, with a `basou:review-reminded:` mark carrying that
+  ship's tool-use id, and the hook reads the mark back from the transcript: it
+  reminds again only for a ship made after the one the last reminder covered.
+  The file edits counted against `--min-edits` are those made after that
+  earlier ship and before the newest one; an edit made after a ship counts
+  toward the next ship. So a later turn that shipped nothing gets no reminder,
+  and neither does a ship made after fewer than `--min-edits` further edits,
+  such as merging the pull request a reminder was about with no file edits in
+  between.
+  - Only edits made with the file-edit tools count, as before: a change made
+    through the shell (a heredoc, sed, a script) does not. The old rule
+    counted every file-tool edit in the session, so a ship whose changes were
+    all made through the shell was sometimes reminded about on the strength of
+    earlier edits; now the edits made before a ship already reminded about no
+    longer count toward a later one.
+  - Since a ship is reminded about once, a review that returns after the
+    reminder is not prompted again: the reminder now says to record it when it
+    returns. A review recorded in the part of the session the hook reads still
+    silences the reminder for every ship, before or after it.
+  - The mark is read from the records the agent was shown, where Claude Code
+    records a blocking hook's reason (`--block`, the form `basou hook install
+    --block` registers). Where a reminder is not recorded there, as may be the
+    case without `--block`, it is given again on later turns, as before. A
+    ship whose tool use carries no id is also reminded about as before, and a
+    session already reminded before this version may be reminded once more,
+    since that reminder carries no mark.
+  - For a given session record, the hook gives a reminder only where the old
+    rule would have given it too. This is a change to when the reminder is
+    given, which `docs/spec/compatibility.md` lets change within `1.x`: the
+    gate stays opt-in, `--block` and the hook's exit code are unchanged, and
+    so are the capture reminder and the protocol delivery.
+
 ## 1.3.0 — 2026-12-03
 
 ### Changed

@@ -66,9 +66,12 @@ const CAPTURE_COMMAND_PATTERN = new RegExp(
  * quote), so hyphenated sibling subcommands are NOT mistaken for a ship act.
  *
  * Best-effort heuristic, like the capture predicate: a separator inside a
- * quoted argument can still satisfy the guard, and wrapper forms (env prefix,
- * `xargs`, …) are not recognized. The cost of a miss is one redundant nudge,
- * never a blocked turn.
+ * quoted argument (or a heredoc's text) can still satisfy the guard, wrapper
+ * forms (env prefix, `xargs`, ...) are not recognized, and every `git merge`
+ * counts, a local fast-forward included. Since the gate reminds once per ship,
+ * the cost of a false match is one reminder given at the wrong command: it
+ * covers the edits made before that command, so a real ship right after them
+ * is not reminded about again. Never a blocked turn beyond that one.
  */
 const SHIP_ACT_PATTERN =
   /(?:^|[\n;&|(])\s*(?:git\s+push|git\s+merge|gh\s+pr\s+(?:create|merge))(?![-\w])/;
@@ -106,6 +109,44 @@ const REVIEW_RECORD_PATTERN = new RegExp(
 /** Tool-use names that mutate a file; each counts as one substantive edit. */
 const FILE_EDIT_TOOLS = new Set(["Edit", "Write", "NotebookEdit"]);
 
+/**
+ * The mark a review reminder carries: this prefix, a colon, and the tool_use id
+ * of the newest ship act the reminder covers.
+ *
+ * The transcript is what remembers that a ship was already reminded about, the
+ * way the protocol delivery remembers what it delivered: the tool records a
+ * blocking hook's output in the transcript (as the feedback the blocked turn
+ * continues from, and as an attachment), so on a later turn the mark is found
+ * there and no state is written to disk. A mark counts only when its id is the
+ * id of a ship act in the part of the transcript read, so where else the mark
+ * sits (an agent quoting it, a copy of the conversation) and how many times it
+ * appears does not change the answer, and a mark copied from elsewhere (a test
+ * fixture, another session) names no ship here and counts for nothing.
+ *
+ * Two kinds of record are left out, being the tool's own bookkeeping rather
+ * than anything the agent was shown: a `system` record (a turn's Stop summary
+ * among them), and a `hook_success` attachment, the tool's copy of a hook's raw
+ * output. A reminder found only there may never have reached the agent, so it
+ * is not taken as given, and it is given again on a later turn.
+ */
+const REVIEW_REMINDER_MARK = "basou:review-reminded";
+const REVIEW_REMINDER_MARK_PATTERN = /basou:review-reminded:([A-Za-z0-9_-]+)/g;
+
+/**
+ * The ids a mark can carry: exactly what {@link REVIEW_REMINDER_MARK_PATTERN}
+ * reads back. A ship act whose id holds anything else is treated as having no
+ * id, so the reminder never promises a once-per-ship it could not keep.
+ */
+const MARKABLE_SHIP_ID = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * How deep {@link collectReviewReminderMarks} descends into a record. A
+ * transcript record nests a few levels at most; the cap only keeps a
+ * pathological record from exhausting the stack, at the cost of one repeated
+ * reminder if a mark were ever nested past it.
+ */
+const MARK_SCAN_MAX_DEPTH = 32;
+
 export type StopHookEvaluationInput = {
   /**
    * Parsed transcript records, one per JSONL line of the current session's
@@ -127,18 +168,24 @@ export type StopHookEvaluationInput = {
 export type StopHookSilentReason = "stop_hook_active" | "not_substantive" | "already_captured";
 
 /**
- * Why the review gate stayed silent. The gate fires only when a SHIP act, a
- * substantive-code edit, and the ABSENCE of a review record all hold; each
- * reason names the first of those three that did not.
+ * Why the review gate stayed silent. The gate fires only when a ship act not yet
+ * reminded about, enough file edits before it, and the ABSENCE of a review
+ * record all hold; each reason names the first of those that did not. Every
+ * count is over the part of the session's transcript the hook reads.
  *  - `stop_hook_active`: loop guard — a continuation turn never fires.
- *  - `no_ship_act`: nothing was shipped this turn (review is a pre-ship act, so
- *    a turn that did not push / open / merge owes no review).
- *  - `not_substantive_code`: shipped, but fewer than `minEdits` file edits.
+ *  - `no_ship_act`: the session shipped nothing (review is a pre-ship act, so a
+ *    session that did not push / open / merge owes no review).
+ *  - `already_reminded`: every ship act is one an earlier reminder already
+ *    covered; nothing was shipped since.
+ *  - `not_substantive_code`: shipped since the last reminder, but fewer than
+ *    `minEdits` file edits were made between that reminder's ship and this
+ *    newest one.
  *  - `already_reviewed`: a `basou review record` ran this session.
  */
 export type ReviewGateSilentReason =
   | "stop_hook_active"
   | "no_ship_act"
+  | "already_reminded"
   | "not_substantive_code"
   | "already_reviewed";
 
@@ -146,8 +193,8 @@ export type ReviewGateSilentReason =
  * The review gate's verdict, computed INDEPENDENTLY of the capture gate in the
  * same transcript pass: a session can have captured its decisions yet still owe
  * a review (it shipped code without recording one), and vice versa. Returned
- * alongside the capture verdict; no caller renders it yet — a follow-on slice
- * will have the CLI compose it with the capture signal into the nudge / block.
+ * alongside the capture verdict; the CLI composes the two into one nudge or
+ * block.
  */
 export type ReviewGateResult =
   | { fires: false; reason: ReviewGateSilentReason }
@@ -188,11 +235,12 @@ export type StopHookEvaluation =
  *    left alone.
  *
  * It ALSO computes a second, independent verdict: the {@link ReviewGateResult}
- * (whether a substantive-code session shipped — push / PR / merge — without
- * recording a review). The two are computed in one transcript pass and returned
- * together; the CLI composes them. The review verdict is purely additive here —
- * the capture `kind` / `additionalContext` / `reason` are byte-identical to
- * before, so consumers that read only the capture signal are unaffected.
+ * (whether the session shipped (a push / PR / merge) after enough file edits,
+ * without recording a review, and was not already reminded about that ship).
+ * The two are computed from one read of the records and returned together; the
+ * CLI composes them. The review verdict is purely additive here: the capture
+ * `kind` / `additionalContext` / `reason` do not depend on it, so consumers
+ * that read only the capture signal are unaffected.
  */
 export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvaluation {
   const minEdits = input.minEdits ?? DEFAULT_STOP_HOOK_MIN_EDITS;
@@ -214,8 +262,10 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
   let commandCount = 0;
   let fileCount = 0;
   let captured = false;
-  let shipped = false;
   let reviewed = false;
+  // Ship acts and file edits in transcript order: the review gate counts the
+  // edits that fall between two ship acts, so it needs where each one sits.
+  const acts: ReviewGateAct[] = [];
 
   for (const record of input.records) {
     if (readString(record.type) !== "assistant") continue;
@@ -228,11 +278,12 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
         const command = toolInput !== undefined ? readString(toolInput.command) : undefined;
         if (command !== undefined) {
           if (CAPTURE_COMMAND_PATTERN.test(command)) captured = true;
-          if (isShipAct(command)) shipped = true;
+          if (isShipAct(command)) acts.push({ kind: "ship", id: markableShipId(tool.id) });
           if (REVIEW_RECORD_PATTERN.test(command)) reviewed = true;
         }
       } else if (FILE_EDIT_TOOLS.has(name)) {
         fileCount += 1;
+        acts.push({ kind: "edit" });
       }
     }
   }
@@ -242,7 +293,14 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
   // The review gate is independent of the capture outcome, so compute it once
   // and attach it to every post-scan return (e.g. a session can be
   // `already_captured` yet still owe a review).
-  const review = evaluateReviewGate({ shipped, reviewed, fileCount, minEdits });
+  const review = evaluateReviewGate({
+    acts,
+    reviewed,
+    reminded: acts.some((act) => act.kind === "ship")
+      ? collectReviewReminderMarks(input.records)
+      : new Set(),
+    minEdits,
+  });
 
   if (captured) {
     return { kind: "silent", reason: "already_captured", review, ...counts };
@@ -259,28 +317,114 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
   return { kind: "nudge", additionalContext: renderNudge(counts), review, ...counts };
 }
 
+/** A ship act or a file edit, as the review gate sees it, in transcript order. */
+type ReviewGateAct = { kind: "ship"; id: string | undefined } | { kind: "edit" };
+
 /**
- * Decide whether a finished turn warrants a review nudge: it SHIPPED work (a
- * push / PR / merge appeared this session) after a substantive-code edit
- * (>= `minEdits` file edits) yet recorded NO review (`basou review record`).
+ * Decide whether a finished turn warrants a review nudge. It is given once per
+ * ship: it fires when the session SHIPPED work (a push / PR / merge) that no
+ * earlier reminder covered, after at least `minEdits` file edits made since the
+ * ship the last reminder covered (or since the start of what was read), and
+ * recorded NO review (`basou review record`).
+ *
+ * Which ships a reminder covered is read back from the transcript: each
+ * reminder carries a mark naming the newest ship act it covers (see
+ * {@link REVIEW_REMINDER_MARK}), which also covers every ship before it. Only
+ * the edits made BEFORE the newest ship count toward the threshold; an edit
+ * made after it has not been shipped yet, and counts toward the next ship. So a
+ * later turn that shipped nothing stays silent, and so does a ship with too few
+ * edits since the last reminded one (merging the pull request the reminder was
+ * about, say).
+ *
+ * A ship act without an id (or with one a mark cannot carry) cannot be named by
+ * a mark, so nothing records that it was reminded about and it is reminded
+ * about again, as before marks existed. Whatever the marks say, the gate fires
+ * only where firing on every ship and every edit in what was read would have
+ * fired too.
  *
  * Unlike the capture gate, a free-form decision point does NOT make this fire —
  * you review code that shipped, not a conversation — so it keys on file edits
- * alone. MVP: built-in ship patterns at the same edit threshold as capture,
- * with no code-vs-docs filter; dogfeedback tunes it. The reasons are checked in
- * the AND order (ship → substantive → not-reviewed) so the silent reason names
- * the first unmet condition.
+ * alone, with no code-vs-docs filter. The reasons are checked in the AND order
+ * (ship -> not yet reminded -> substantive -> not reviewed) so the silent
+ * reason names the first unmet condition.
  */
 function evaluateReviewGate(input: {
-  shipped: boolean;
+  acts: ReadonlyArray<ReviewGateAct>;
   reviewed: boolean;
-  fileCount: number;
+  reminded: ReadonlySet<string>;
   minEdits: number;
 }): ReviewGateResult {
-  if (!input.shipped) return { fires: false, reason: "no_ship_act" };
-  if (input.fileCount < input.minEdits) return { fires: false, reason: "not_substantive_code" };
+  let newestShip = -1;
+  let newestRemindedShip = -1;
+  input.acts.forEach((act, index) => {
+    if (act.kind !== "ship") return;
+    newestShip = index;
+    if (act.id !== undefined && input.reminded.has(act.id)) newestRemindedShip = index;
+  });
+  if (newestShip < 0) return { fires: false, reason: "no_ship_act" };
+  if (newestShip <= newestRemindedShip) return { fires: false, reason: "already_reminded" };
+
+  let edits = 0;
+  for (let index = newestRemindedShip + 1; index < newestShip; index += 1) {
+    if (input.acts[index]?.kind === "edit") edits += 1;
+  }
+  if (edits < input.minEdits) return { fires: false, reason: "not_substantive_code" };
   if (input.reviewed) return { fires: false, reason: "already_reviewed" };
-  return { fires: true, additionalContext: renderReviewNudge() };
+
+  const newest = input.acts[newestShip];
+  const shipId = newest?.kind === "ship" ? newest.id : undefined;
+  return { fires: true, additionalContext: renderReviewNudge(shipId) };
+}
+
+/**
+ * The ids named by review-reminder marks in `records`. Every string in every
+ * record but the tool's bookkeeping is searched, not one field of one record
+ * type: the tool records a hook's output in more than one place and in an
+ * undocumented shape, and a mark only counts when its id is a ship act's id,
+ * which a mark from anywhere else cannot be. The bookkeeping left out is what
+ * the agent was not shown (see {@link REVIEW_REMINDER_MARK}).
+ */
+function collectReviewReminderMarks(records: ReadonlyArray<ClaudeTranscriptRecord>): Set<string> {
+  const ids = new Set<string>();
+  const visit = (value: unknown, depth: number): void => {
+    if (typeof value === "string") {
+      if (!value.includes(REVIEW_REMINDER_MARK)) return;
+      for (const match of value.matchAll(REVIEW_REMINDER_MARK_PATTERN)) {
+        const id = match[1];
+        if (id !== undefined) ids.add(id);
+      }
+      return;
+    }
+    if (depth >= MARK_SCAN_MAX_DEPTH) return;
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1);
+    } else if (isObject(value)) {
+      for (const item of Object.values(value)) visit(item, depth + 1);
+    }
+  };
+  for (const record of records) {
+    if (isToolBookkeeping(record)) continue;
+    visit(record, 0);
+  }
+  return ids;
+}
+
+/**
+ * Whether a record is the tool's own bookkeeping rather than something the
+ * agent was shown: a `system` record, or a `hook_success` attachment (the raw
+ * output of a hook, kept beside what the agent is given).
+ */
+function isToolBookkeeping(record: ClaudeTranscriptRecord): boolean {
+  const type = readString(record.type);
+  if (type === "system") return true;
+  if (type !== "attachment" || !isObject(record.attachment)) return false;
+  return readString(record.attachment.type) === "hook_success";
+}
+
+/** A ship act's tool_use id, when a mark can carry it (see {@link MARKABLE_SHIP_ID}). */
+function markableShipId(value: unknown): string | undefined {
+  const id = readString(value);
+  return id !== undefined && MARKABLE_SHIP_ID.test(id) ? id : undefined;
 }
 
 /**
@@ -319,10 +463,23 @@ function renderNudge(counts: StopHookCounts): string {
  * the trigger is the ship-act + missing review, not a quantity. Names the
  * `basou review record` verb and gives the model an out so it does not
  * fabricate a review record.
+ *
+ * The lead line carries the mark naming the ship it covers, which is how a
+ * later turn knows this ship was already reminded about. A ship act without an
+ * id gets no mark, and so no once-per-ship promise either.
  */
-function renderReviewNudge(): string {
+function renderReviewNudge(shipId: string | undefined): string {
+  const lead =
+    shipId === undefined
+      ? [
+          "This session shipped code (a push / PR / merge) after substantive edits but recorded no review.",
+        ]
+      : [
+          `This session shipped code (a push / PR / merge) after substantive edits but recorded no review (${REVIEW_REMINDER_MARK}:${shipId}).`,
+          "Once this reminder is in the session's record, it is not repeated for this ship. It comes again only for a later ship made after further file edits (edits made with the edit tools; a change made through the shell is not counted). If a review is still running, record it when it returns; do not wait for this reminder to come back.",
+        ];
   return [
-    "This session shipped code (a push / PR / merge) after substantive edits but recorded no review.",
+    ...lead,
     "An adversarial / second-opinion review before shipping is the discipline here. If a review ran, record it now so it lands on the durable trail:",
     '  - run `basou review record` and pipe a JSON object: { "reviewer": "...", "target": "..." }, with optional "verdict" (one of "pass", "needs-attention", "fail"), "findings" (a list of objects: { "title", with optional "severity" of "high" / "medium" / "low", "location", "summary" }) and "blocked" (a list of objects: { "title", "reason" of "spec-deviation" / "design-reversal", with optional "why" }). An explicit "blocked": [] records that you blocked nothing. `basou review record --help` shows the whole shape.',
     "If no review ran, that is the gap this is meant to catch — review before relying on this. If a review genuinely was not warranted, just stop — do not fabricate a review record.",
