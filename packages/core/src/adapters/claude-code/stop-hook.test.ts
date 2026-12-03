@@ -516,6 +516,316 @@ describe("evaluateStopHook (review gate)", () => {
   });
 });
 
+/** One assistant record running a single Bash command, with a tool_use id. */
+function ship(command: string, id: string): ClaudeTranscriptRecord {
+  return assistant([{ name: "Bash", id, input: { command } }]);
+}
+
+/**
+ * The ways the tool records a Stop hook's output in the transcript, as observed:
+ * the feedback a blocked turn continues from, the blocking-error attachment,
+ * and the turn's Stop summary (blocking errors, or additional context when the
+ * hook does not block).
+ */
+const hookOutputRecords = {
+  feedback: (text: string): ClaudeTranscriptRecord => ({
+    type: "user",
+    isMeta: true,
+    message: { role: "user", content: `Stop hook feedback:\n${text}` },
+  }),
+  attachment: (text: string): ClaudeTranscriptRecord => ({
+    type: "attachment",
+    attachment: {
+      type: "hook_blocking_error",
+      hookName: "Stop",
+      hookEvent: "Stop",
+      blockingError: { blockingError: text, command: "node cli/dist/index.js hook stop" },
+    },
+  }),
+  summaryError: (text: string): ClaudeTranscriptRecord => ({
+    type: "system",
+    subtype: "stop_hook_summary",
+    hookErrors: [text],
+    hookAdditionalContext: [],
+  }),
+  summaryContext: (text: string): ClaudeTranscriptRecord => ({
+    type: "system",
+    subtype: "stop_hook_summary",
+    hookErrors: [],
+    hookAdditionalContext: [text],
+  }),
+  // The tool's copy of a hook's raw output, kept beside what the agent is
+  // given (observed for other hooks with `content` empty and the hook's JSON
+  // in `stdout`).
+  rawOutput: (text: string): ClaudeTranscriptRecord => ({
+    type: "attachment",
+    attachment: {
+      type: "hook_success",
+      hookName: "Stop",
+      hookEvent: "Stop",
+      content: "",
+      stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: text } }),
+      stderr: "",
+      exitCode: 0,
+      command: "node cli/dist/index.js hook stop",
+    },
+  }),
+};
+
+/** The review reminder the gate gives for `records`; fails the test if none. */
+function reminderFor(records: ClaudeTranscriptRecord[]): string {
+  const result = evaluateStopHook({ records, stopHookActive: false });
+  if (!result.review.fires) throw new Error(`expected a reminder, got ${result.review.reason}`);
+  return result.review.additionalContext;
+}
+
+describe("evaluateStopHook (review gate, once per ship)", () => {
+  it("names the newest ship it covers in its lead line", () => {
+    const text = reminderFor([edits(2), ship("git push origin main", "toolu_A")]);
+    const lead = text.split("\n")[0] ?? "";
+    expect(lead).toContain("recorded no review (basou:review-reminded:toolu_A).");
+    // It says it will not come again for this ship, what it counts, and what to
+    // do about a review that has not returned yet.
+    expect(text).toContain("it is not repeated for this ship.");
+    expect(text).toContain("a change made through the shell is not counted");
+    expect(text).toContain("If a review is still running, record it when it returns");
+  });
+
+  it("stays silent on a later turn that shipped nothing", () => {
+    // The reported fault: after one reminder, every later turn ended with it
+    // again until a review was recorded, though nothing new was shipped.
+    const shipped = [edits(2), ship("git push origin main", "toolu_A")];
+    const after: ClaudeTranscriptRecord[] = [
+      ...shipped,
+      hookOutputRecords.feedback(reminderFor(shipped)),
+    ];
+    for (const later of [[bashes(3)], [edits(4)], []]) {
+      const records = [...after, ...later];
+      const result = evaluateStopHook({ records, stopHookActive: false });
+      expect(result.review).toEqual({ fires: false, reason: "already_reminded" });
+    }
+  });
+
+  it("finds the mark where the agent was shown the reminder", () => {
+    const shipped = [edits(2), ship("git push", "toolu_A")];
+    const text = reminderFor(shipped);
+    for (const render of [hookOutputRecords.feedback, hookOutputRecords.attachment]) {
+      const result = evaluateStopHook({
+        records: [...shipped, render(text), bashes(1)],
+        stopHookActive: false,
+      });
+      expect(result.review).toEqual({ fires: false, reason: "already_reminded" });
+    }
+  });
+
+  it("does not take a mark found only in the tool's own bookkeeping as given", () => {
+    // A system record (the turn's Stop summary) and the copy of a hook's raw
+    // output are not what the agent was shown; a reminder recorded only there
+    // may never have reached it.
+    const shipped = [edits(2), ship("git push", "toolu_A")];
+    const text = reminderFor(shipped);
+    for (const render of [
+      hookOutputRecords.summaryError,
+      hookOutputRecords.summaryContext,
+      hookOutputRecords.rawOutput,
+    ]) {
+      const result = evaluateStopHook({
+        records: [...shipped, render(text), bashes(1)],
+        stopHookActive: false,
+      });
+      expect(result.review.fires).toBe(true);
+    }
+  });
+
+  it("reminds again for a new ship made after enough further edits", () => {
+    const first = [edits(2), ship("git push", "toolu_A")];
+    const records = [
+      ...first,
+      hookOutputRecords.feedback(reminderFor(first)),
+      edits(2),
+      ship("git push", "toolu_B"),
+    ];
+    expect(reminderFor(records)).toContain("(basou:review-reminded:toolu_B)");
+  });
+
+  it("does not remind for a new ship with too few edits since the last reminded ship", () => {
+    // Merging the pull request the reminder was about ships nothing new.
+    const first = [edits(3), ship("gh pr create --fill", "toolu_A")];
+    const reminded = [...first, hookOutputRecords.feedback(reminderFor(first))];
+    for (const between of [[], [edits(1)]]) {
+      const records = [...reminded, ...between, ship("gh pr merge 12 --squash", "toolu_B")];
+      const result = evaluateStopHook({ records, stopHookActive: false });
+      expect(result.review).toEqual({ fires: false, reason: "not_substantive_code" });
+    }
+  });
+
+  it("starts counting from the newest reminded ship when several were reminded", () => {
+    // Two ships, each reminded about in turn: what follows is measured from the
+    // second, not the first.
+    const first = [edits(2), ship("git push", "toolu_A")];
+    const second = [
+      ...first,
+      hookOutputRecords.feedback(reminderFor(first)),
+      edits(2),
+      ship("git push", "toolu_B"),
+    ];
+    const both = [...second, hookOutputRecords.feedback(reminderFor(second))];
+    expect(
+      evaluateStopHook({ records: [...both, bashes(2)], stopHookActive: false }).review,
+    ).toEqual({ fires: false, reason: "already_reminded" });
+    expect(
+      evaluateStopHook({
+        records: [...both, edits(1), ship("git push", "toolu_C")],
+        stopHookActive: false,
+      }).review,
+    ).toEqual({ fires: false, reason: "not_substantive_code" });
+    expect(reminderFor([...both, edits(2), ship("git push", "toolu_C")])).toContain(
+      "(basou:review-reminded:toolu_C)",
+    );
+  });
+
+  it("counts an edit after a ship in the same record toward the next ship", () => {
+    const record = assistant([
+      { name: "Bash", id: "toolu_A", input: { command: "git push" } },
+      { name: "Edit", input: { file_path: "/x/a.ts" } },
+      { name: "Edit", input: { file_path: "/x/b.ts" } },
+    ]);
+    expect(evaluateStopHook({ records: [record], stopHookActive: false }).review).toEqual({
+      fires: false,
+      reason: "not_substantive_code",
+    });
+  });
+
+  it("counts only the edits made before the newest ship", () => {
+    // Edits after a ship have not been shipped; they count toward the next one.
+    const shippedThenEdited = [edits(1), ship("git push", "toolu_A"), edits(5)];
+    expect(evaluateStopHook({ records: shippedThenEdited, stopHookActive: false }).review).toEqual({
+      fires: false,
+      reason: "not_substantive_code",
+    });
+    const shippedAgain = [...shippedThenEdited, ship("git push", "toolu_B")];
+    expect(reminderFor(shippedAgain)).toContain("(basou:review-reminded:toolu_B)");
+  });
+
+  it("covers every ship up to the newest one it names", () => {
+    const turn = [
+      edits(2),
+      ship("git push -u origin feat", "toolu_A"),
+      ship("gh pr create", "toolu_B"),
+    ];
+    const text = reminderFor(turn);
+    expect(text).toContain("(basou:review-reminded:toolu_B)");
+    expect(text).not.toContain("toolu_A");
+    const result = evaluateStopHook({
+      records: [...turn, hookOutputRecords.feedback(text), bashes(1)],
+      stopHookActive: false,
+    });
+    expect(result.review).toEqual({ fires: false, reason: "already_reminded" });
+  });
+
+  it("counts a mark only when it names a ship act in what was read", () => {
+    const shipped = [edits(2), ship("git push", "toolu_A")];
+    for (const elsewhere of [
+      "basou:review-reminded:toolu_OTHER",
+      "basou:review-reminded:",
+      "basou:review-reminded toolu_A",
+    ]) {
+      const result = evaluateStopHook({
+        records: [...shipped, hookOutputRecords.feedback(elsewhere)],
+        stopHookActive: false,
+      });
+      expect(result.review.fires, elsewhere).toBe(true);
+    }
+  });
+
+  it("counts a mark naming a ship act wherever it sits in the transcript", () => {
+    // The answer depends on the id, not on which record carries the mark, so an
+    // agent quoting the reminder (or a copy of the conversation) changes nothing.
+    const shipped = [edits(2), ship("git push", "toolu_A")];
+    const quoted: ClaudeTranscriptRecord = {
+      type: "assistant",
+      message: { content: [{ type: "text", text: "Noted (basou:review-reminded:toolu_A)." }] },
+    };
+    const result = evaluateStopHook({ records: [...shipped, quoted], stopHookActive: false });
+    expect(result.review).toEqual({ fires: false, reason: "already_reminded" });
+  });
+
+  it("reminds again about a ship act that has no id, as before marks existed", () => {
+    const shipped = [edits(2), bash("git push")];
+    const text = reminderFor(shipped);
+    expect(text).not.toContain("basou:review-reminded");
+    expect(text).not.toContain("not repeated for this ship");
+    const result = evaluateStopHook({
+      records: [...shipped, hookOutputRecords.feedback(text), bashes(1)],
+      stopHookActive: false,
+    });
+    expect(result.review.fires).toBe(true);
+  });
+
+  it("treats a ship act whose id a mark cannot carry as having no id", () => {
+    // A mark is read back up to the first character outside [A-Za-z0-9_-], so
+    // such an id could never be matched; no once-per-ship promise is made.
+    const shipped = [edits(2), ship("git push", "toolu.01X")];
+    const text = reminderFor(shipped);
+    expect(text).not.toContain("basou:review-reminded");
+    expect(text).not.toContain("not repeated for this ship");
+    const result = evaluateStopHook({
+      records: [...shipped, hookOutputRecords.feedback(text), bashes(1)],
+      stopHookActive: false,
+    });
+    expect(result.review.fires).toBe(true);
+  });
+
+  it("a recorded review still silences it, marks or not", () => {
+    const first = [edits(2), ship("git push", "toolu_A")];
+    const records = [
+      ...first,
+      hookOutputRecords.feedback(reminderFor(first)),
+      bash("basou review record --file r.json"),
+      edits(2),
+      ship("git push", "toolu_B"),
+    ];
+    expect(evaluateStopHook({ records, stopHookActive: false }).review).toEqual({
+      fires: false,
+      reason: "already_reviewed",
+    });
+  });
+
+  it("never reminds where counting every ship and every edit read would not", () => {
+    // Every sequence of up to seven steps over: an edit, a new ship, and the
+    // tool recording a reminder for the newest ship so far. Wherever the gate
+    // fires, the rule before marks (any ship, edits >= the threshold over all
+    // that was read, no review) fires too.
+    const steps = ["edit", "ship", "remind"] as const;
+    let checked = 0;
+    const walk = (prefix: Array<(typeof steps)[number]>): void => {
+      if (prefix.length > 0) {
+        const records: ClaudeTranscriptRecord[] = [];
+        let ships = 0;
+        let editCount = 0;
+        for (const step of prefix) {
+          if (step === "edit") {
+            records.push(edits(1));
+            editCount += 1;
+          } else if (step === "ship") {
+            ships += 1;
+            records.push(ship("git push", `toolu_${ships}`));
+          } else if (ships > 0) {
+            records.push(hookOutputRecords.feedback(`(basou:review-reminded:toolu_${ships})`));
+          }
+        }
+        const result = evaluateStopHook({ records, stopHookActive: false });
+        const before = ships > 0 && editCount >= DEFAULT_STOP_HOOK_MIN_EDITS;
+        if (result.review.fires) expect(before, prefix.join(",")).toBe(true);
+        checked += 1;
+      }
+      if (prefix.length < 7) for (const step of steps) walk([...prefix, step]);
+    };
+    walk([]);
+    expect(checked).toBe(3 + 9 + 27 + 81 + 243 + 729 + 2187);
+  });
+});
+
 describe("transcriptStartedAt", () => {
   it("returns the first record's timestamp", () => {
     expect(

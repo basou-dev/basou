@@ -79,10 +79,11 @@ export type HookStopOptions = {
    */
   block?: boolean;
   /**
-   * Opt-in review gate: when true, a session that shipped work and made at
-   * least `minEdits` file edits, in either order, without recording a review
-   * also warrants a nudge (composed into the same envelope as the capture
-   * nudge). Default (false) ignores the review verdict
+   * Opt-in review gate: when true, a session that shipped work after at least
+   * `minEdits` file edits without recording a review also warrants a nudge
+   * (composed into the same envelope as the capture nudge), once per ship: the
+   * edits counted are those made since the ship an earlier reminder covered and
+   * before the newest ship. Default (false) ignores the review verdict
    * entirely, keeping the capture-only output byte-identical.
    */
   requireReview?: boolean;
@@ -199,7 +200,7 @@ export function registerHookCommand(program: Command): void {
     )
     .option(
       "--require-review",
-      "Opt-in review gate: also remind when a session shipped work (push / PR / merge) and made enough file edits (--min-edits) without recording a review",
+      "Opt-in review gate: also remind, once per ship, when a session shipped work (push / PR / merge) after enough file edits (--min-edits) without recording a review",
     )
     .addHelpText("after", HOOK_STOP_HELP)
     .action(async (options: RawHookStopOptions) => {
@@ -391,11 +392,20 @@ git status) does NOT count.
 
 With --require-review (opt-in, 'basou hook install --require-review') it also
 reminds when the session SHIPPED work (git push / git merge /
-gh pr create|merge) and made at least as many file edits as the threshold
-above (--min-edits), in either order, without recording a review ('basou
-review record'). Only file edits count toward it: an AskUserQuestion answer is
-not code to review. This gate is off by default; when on, its reminder is
-composed into the same envelope as the capture reminder.
+gh pr create|merge) after at least as many file edits as the threshold above
+(--min-edits), without recording a review ('basou review record'). It reminds
+once per ship: the reminder names the ship it covers, and a later turn that
+shipped nothing gets no reminder. The edits counted are those made after the
+ship the last reminder covered and before the newest ship; an edit made after
+a ship counts toward the next one. Only edits made with the file-edit tools
+count: a change made through the shell (a heredoc, sed, a script) does not,
+and neither does an AskUserQuestion answer, which is not code to review. A
+review recorded in the part of the session the hook reads silences the
+reminder for every ship, before or after it. The once-per-ship memory is read
+back from the transcript, where Claude Code records a blocking hook's reason;
+where a reminder is not recorded there, it is given again on later turns. This
+gate is off by default; when on, its reminder is composed into the same
+envelope as the capture reminder.
 
 It also hands a RUNNING session the standing protocols when they changed after
 that session started. The protocol block in ~/.claude/CLAUDE.md is read at

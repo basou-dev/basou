@@ -386,6 +386,103 @@ describe("doRunHookStop --require-review (opt-in review gate)", () => {
     expect(context).toContain("basou decision capture");
     expect(context).not.toContain("basou review record");
   });
+
+  it("blocks once for a ship, not again on a later turn that shipped nothing", async () => {
+    // The blocked turn's feedback is recorded in the transcript the next turn's
+    // hook reads; the mark in it says this ship was already reminded about.
+    const shipped = [
+      editLine(2),
+      cmdLine("basou decision capture <<'JSON'\n[]\nJSON"),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_01ship",
+              name: "Bash",
+              input: { command: "git push origin main" },
+            },
+          ],
+        },
+      }),
+    ];
+    const opts = { requireReview: true, block: true };
+    const first = await run(
+      { transcript_path: "/t.jsonl", stop_hook_active: false },
+      shipped.join("\n"),
+      opts,
+    );
+    const { reason } = JSON.parse(first) as { decision: string; reason: string };
+    expect(reason).toContain("(basou:review-reminded:toolu_01ship)");
+
+    const laterTurn = [
+      ...shipped,
+      JSON.stringify({
+        type: "user",
+        isMeta: true,
+        message: { role: "user", content: `Stop hook feedback:\n${reason}` },
+      }),
+      JSON.stringify({ type: "user", message: { role: "user", content: "next" } }),
+      cmdLine("git status"),
+    ].join("\n");
+    const second = await run(
+      { transcript_path: "/t.jsonl", stop_hook_active: false },
+      laterTurn,
+      opts,
+    );
+    expect(second).toBe("");
+  });
+
+  it("finds the mark when the review reminder came after the capture reminder in one envelope", async () => {
+    // Nothing was captured, so both reminders fire and the review part comes
+    // last; the next turn still owes the capture, but not this ship's review.
+    const shipped = [
+      editLine(2),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_01both",
+              name: "Bash",
+              input: { command: "gh pr create --fill" },
+            },
+          ],
+        },
+      }),
+    ];
+    const opts = { requireReview: true, block: true };
+    const first = await run(
+      { transcript_path: "/t.jsonl", stop_hook_active: false },
+      shipped.join("\n"),
+      opts,
+    );
+    const { reason } = JSON.parse(first) as { decision: string; reason: string };
+    expect(reason.indexOf("basou decision capture")).toBeLessThan(
+      reason.indexOf("basou:review-reminded:toolu_01both"),
+    );
+
+    const laterTurn = [
+      ...shipped,
+      JSON.stringify({
+        type: "user",
+        isMeta: true,
+        message: { role: "user", content: `Stop hook feedback:\n${reason}` },
+      }),
+      JSON.stringify({ type: "user", message: { role: "user", content: "next" } }),
+      cmdLine("git status"),
+    ].join("\n");
+    const second = await run(
+      { transcript_path: "/t.jsonl", stop_hook_active: false },
+      laterTurn,
+      opts,
+    );
+    const { reason: again } = JSON.parse(second) as { decision: string; reason: string };
+    expect(again).toContain("basou decision capture");
+    expect(again).not.toContain("recorded no review");
+  });
 });
 
 describe("hook install / uninstall / status", () => {
