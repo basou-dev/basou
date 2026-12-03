@@ -838,10 +838,14 @@ export async function renderOrientation(
 
 /**
  * The most a position handed to a session may hold once lines were withheld
- * from it, in UTF-16 code units. Replacing a line adds at most 18 code units
- * (a replacement of up to 24, indent included, for a line of at least 6 that
- * can carry a recorded text), and the lines that can carry one, at most 99 of
- * them in at most 12 runs, allow at most 62 replacements -- 1,116 more than
+ * from it, in UTF-16 code units. Any line but a blank one can be withheld --
+ * the scan of the line as written reaches headings and basou's own words too
+ * -- and a non-blank line is at least 6 code units, so replacing one adds at
+ * most 18 (a replacement is at most 24, indent included). Replacements are
+ * apart from each other, so there are at most half the body's lines, rounded
+ * up; with every list at its cap the body has at most 124 lines (6 in the
+ * header, 10 where you are, 23 recent, 42 in flight, 31 heading, 7 current,
+ * 5 between sections), so at most 62 replacements -- 1,116 more than
  * {@link ORIENTATION_BODY_BUDGET}, rounded up. The notice withholding adds up
  * top is already inside the header's share. Still under the 10,000 observed
  * to be passed whole.
@@ -1591,7 +1595,7 @@ function currencySection(
     );
     if (summary.freshness.sourceRoots !== null && summary.freshness.sourceRoots.length > 0) {
       lines.push(
-        `- source roots: ${summary.freshness.sourceRoots.join(", ")}`,
+        `- source roots: ${summary.freshness.sourceRoots.map(displayPath).join(", ")}`,
         summary.freshness.sourceRoots,
       );
     } else {

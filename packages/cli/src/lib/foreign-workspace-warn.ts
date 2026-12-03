@@ -96,15 +96,30 @@ export async function loadForeignNameCheck(args: {
 }
 
 /**
+ * The text as it goes out: a lone surrogate half becomes the replacement
+ * character it is written as in UTF-8, so the scan reads what a reader gets.
+ */
+function asWritten(text: string): string {
+  return Buffer.from(text, "utf8").toString("utf8");
+}
+
+/**
  * Scan a position as written. The progress-board line is basou's own words
  * around a date and a version; blanked, not dropped, so the line numbers stay
- * the text's.
+ * the text's. `isExempt` says which board-shaped lines may be passed over:
+ * by default all of them (the file alone cannot tell more), and for a
+ * rendered position only those made from no recorded text -- a line made from
+ * a session's label can be shaped like the board line too.
  */
-function scanPositionText(check: ForeignNameCheck, text: string): ForeignWorkspaceHit[] {
+function scanPositionText(
+  check: ForeignNameCheck,
+  text: string,
+  isExempt: (line: string, index: number) => boolean = isPositionBoardLine,
+): ForeignWorkspaceHit[] {
   return check.scan(
-    text
+    asWritten(text)
       .split("\n")
-      .map((line) => (isPositionBoardLine(line) ? "" : line))
+      .map((line, index) => (isExempt(line, index) ? "" : line))
       .join("\n"),
   );
 }
@@ -160,18 +175,34 @@ export function findNamedPositionLines(
   const workspaces = new Set<string>();
   position.lineSources.forEach((sources, index) => {
     for (const source of sources) {
-      const hits = check.scan(source);
+      const hits = check.scan(asWritten(source));
       if (hits.length === 0) continue;
       named.add(index + 1);
       for (const hit of hits) workspaces.add(hit.workspacePath);
     }
   });
-  for (const hit of scanPositionText(check, position.body)) {
+  const isExempt = (line: string, index: number): boolean =>
+    isPositionBoardLine(line) && (position.lineSources[index]?.length ?? 0) === 0;
+  for (const hit of scanPositionText(check, position.body, isExempt)) {
     workspaces.add(hit.workspacePath);
     for (const line of hit.lines) named.add(line);
   }
   if (named.size === 0) return null;
   return { workspaceCount: workspaces.size, lines: [...named].sort((a, b) => a - b) };
+}
+
+/**
+ * Thrown when the lines that name another workspace were found but could not
+ * be withheld, carrying what was found, so a caller that prints the position
+ * whole can still say which lines carry the names.
+ */
+export class PositionWithholdError extends Error {
+  readonly report: ForeignWorkspaceReport;
+  constructor(report: ForeignWorkspaceReport, options?: { cause?: unknown }) {
+    super("The lines that name another registered workspace could not be withheld.", options);
+    this.name = "PositionWithholdError";
+    this.report = report;
+  }
 }
 
 /** What an agent session is handed of a position. */
@@ -192,14 +223,22 @@ export type PositionHandover =
  * and a line under the generated line says how many in all. Nothing names the
  * workspace or the text that matched. The file keeps every line.
  *
- * Throws when the lines cannot be judged or replaced, so that each caller
- * decides what a position it could not filter becomes: the hook says nothing,
- * `basou orient` prints it whole and says so.
+ * Before handing it over, the text as it will go out is scanned once more:
+ * the notice and the replacements are basou's words, and a workspace named
+ * like one of them would be named by them.
+ *
+ * Throws when the lines cannot be judged or replaced, or when a name survives
+ * the replacement ({@link PositionWithholdError} once the lines were judged),
+ * so that each caller decides what a position it could not filter becomes:
+ * the hook says nothing, `basou orient` prints it whole and says so.
+ *
+ * `replace` is {@link withholdOrientationLines} unless a test replaces it.
  */
 export async function preparePositionHandover(args: {
   position: PositionToHandOver;
   selfPath: string;
   configPath?: string | undefined;
+  replace?: typeof withholdOrientationLines;
 }): Promise<PositionHandover> {
   const check = await loadForeignNameCheck({
     selfPath: args.selfPath,
@@ -209,11 +248,30 @@ export async function preparePositionHandover(args: {
   const report = findNamedPositionLines(args.position, check);
   if (report === null) return { checked: true, text: args.position.body, report: null };
   const withheld = new Set(report.lines.map((line) => line - 1));
-  return {
-    checked: true,
-    text: withholdOrientationLines(args.position.body, withheld, args.position.language),
-    report,
-  };
+  // The board line, by its text, is the one line the last scan may pass over.
+  const bodyLines = args.position.body.split("\n");
+  const boardLines = new Set(
+    bodyLines.filter(
+      (line, index) =>
+        !withheld.has(index) &&
+        isPositionBoardLine(line) &&
+        (args.position.lineSources[index]?.length ?? 0) === 0,
+    ),
+  );
+  let text: string;
+  try {
+    text = (args.replace ?? withholdOrientationLines)(
+      args.position.body,
+      withheld,
+      args.position.language,
+    );
+  } catch (error: unknown) {
+    throw new PositionWithholdError(report, { cause: error });
+  }
+  if (scanPositionText(check, text, (line) => boardLines.has(line)).length > 0) {
+    throw new PositionWithholdError(report);
+  }
+  return { checked: true, text, report };
 }
 
 /** Which of several texts name another registered workspace, or why none was checked. */
@@ -277,12 +335,13 @@ export function describeForeignWorkspaceLines(lines: number[]): string {
  * `withheld` says what happened to those lines in what basou hands a session:
  * normally they are withheld, and the warning says so and what the check does
  * not cover. When `basou orient` could not withhold them, it printed them, and
- * the warning says that instead -- never that it withheld what it did not.
+ * the warning says that instead -- never that it withheld what it did not;
+ * under `--quiet` it printed nothing, and the warning says what that leaves.
  */
 export function positionForeignWorkspaceWarning(
   report: ForeignWorkspaceReport,
   where: string,
-  withheld: "withheld" | "not_withheld" = "withheld",
+  withheld: "withheld" | "not_withheld" | "not_withheld_quiet" = "withheld",
 ): string {
   const subject =
     report.workspaceCount === 1
@@ -293,6 +352,12 @@ export function positionForeignWorkspaceWarning(
     `(${where}, ${describeForeignWorkspaceLines(report.lines)}). `;
   if (withheld === "not_withheld") {
     return `${head}Those lines could not be withheld from this output: it carries those names.`;
+  }
+  if (withheld === "not_withheld_quiet") {
+    return (
+      `${head}Those lines could not be withheld: the session-start hook hands over nothing ` +
+      "while that is so, and `basou orient` without --quiet prints them as they are."
+    );
   }
   return (
     head +
@@ -367,7 +432,7 @@ export async function warnIfPositionNamesOtherWorkspaces(args: {
     const written = writtenPositions.get(args.paths);
     const body = file.replace(/\n$/, "");
     const report =
-      written !== undefined && written.body === body
+      written !== undefined && asWritten(written.body) === body
         ? findNamedPositionLines(written, check)
         : findNamedPositionLines({ body, lineSources: body.split("\n").map(() => []) }, check);
     if (report !== null) {

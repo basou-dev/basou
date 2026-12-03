@@ -30,7 +30,10 @@ import {
 } from "@basou/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findForeignWorkspaceNames } from "../lib/foreign-workspace-warn.js";
+import {
+  findForeignWorkspaceNames,
+  preparePositionHandover,
+} from "../lib/foreign-workspace-warn.js";
 import {
   doRunCodexHookInstall,
   doRunCodexHookStatus,
@@ -1718,48 +1721,66 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
     expect(out).not.toContain("withheld:");
     const rendered = await renderOrientationForRoot(repo, {}, { cwd: repo }, { write: false });
     // The generated line carries the moment of rendering; the rest is the same text.
-    const settle = (text: string) => text.replace(/^> Generated at [^\n]*$/m, "> Generated");
+    // Only the moment of rendering differs; the counts on the same line do not.
+    const settle = (text: string) => text.replace(/^(> Generated at )\S+/m, "$1(now)");
     expect(settle(out)).toBe(settle(`${rendered.body}\n`));
   });
 
   // Fail-closed: a position the hook could not filter is not handed over.
-  it("stays silent when the lines cannot be judged or replaced", async () => {
-    const other = await registerWithOther();
-    await placeSession([join(other, "notes.md")]);
+  /** Fire the hook with `prepare` standing in for the handover; returns what it printed. */
+  async function fireWith(prepare: Parameters<typeof renderRegisteredWorkspacePosition>[2]) {
     let out = "";
     await doRunHookSessionStart({
       readStdin: async () => JSON.stringify({ session_id: "s", cwd: repo, source: "startup" }),
       write: (t) => {
         out += t;
       },
-      render: (cwd) =>
-        renderRegisteredWorkspacePosition(cwd, portfolioPath, async () => {
-          throw new Error("injected");
-        }),
+      render: (cwd) => renderRegisteredWorkspacePosition(cwd, portfolioPath, prepare),
       observe: async () => {},
     });
+    return out;
+  }
+
+  // Fail-closed: a position the hook could not filter is not handed over.
+  it("stays silent when the lines cannot be replaced", async () => {
+    const other = await registerWithOther();
+    await placeSession([join(other, "notes.md")]);
+    let reached = false;
+    const out = await fireWith((args) =>
+      preparePositionHandover({
+        ...args,
+        replace: () => {
+          reached = true;
+          throw new Error("injected");
+        },
+      }),
+    );
+    expect(reached).toBe(true);
     expect(out).toBe("");
   });
 
   it("stays silent when the registry cannot be read again to filter the position", async () => {
     const other = await registerWithOther();
     await placeSession([join(other, "notes.md")]);
-    let out = "";
-    await doRunHookSessionStart({
-      readStdin: async () => JSON.stringify({ session_id: "s", cwd: repo, source: "startup" }),
-      write: (t) => {
-        out += t;
-      },
-      render: (cwd) =>
-        renderRegisteredWorkspacePosition(cwd, portfolioPath, async () => ({ checked: false })),
-      observe: async () => {},
-    });
+    const out = await fireWith((args) =>
+      preparePositionHandover({ ...args, configPath: join(dir, "gone.yaml") }),
+    );
     expect(out).toBe("");
   });
 
-  // A registry may also list the workspace's own view (`basou view --check`
-  // calls that `redundant`). It is another spelling of the self, not a foreign
-  // workspace, so a file recorded through the view must not silence the hook.
+  // The notice and the replacements are basou's words. A workspace named like
+  // one of them would be named by them, so the text is scanned once more as
+  // it goes out, and a name that survives silences the hook.
+  it("stays silent when a name would survive in the notice itself", async () => {
+    const operator = join(dir, "operator");
+    await writeFile(
+      portfolioPath,
+      `workspaces:\n  - path: ${JSON.stringify(repo)}\n  - path: ${JSON.stringify(operator)}\n`,
+    );
+    await placeSession([join(operator, "notes.md")]);
+    expect(await fire(repo)).toBe("");
+  });
+
   it("still prints when the registry also lists the workspace's own view", async () => {
     const view = join(dir, "ws-workspace");
     await mkdir(view);

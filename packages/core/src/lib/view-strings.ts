@@ -351,7 +351,7 @@ const EN: ViewStrings = {
     listOverflow: (n, command) => `... +${n} more${command !== null ? ` (\`${command}\`)` : ""}`,
     recentOverflow: (n) => `... +${n} more session${n === 1 ? "" : "s"}`,
     withheldNotice: (n) =>
-      `> Withheld: ${n} line${n === 1 ? "" : "s"} of this position name${n === 1 ? "s" : ""} another registered workspace and ${n === 1 ? "was" : "were"} not passed to this session. Do not go and read ${n === 1 ? "it" : "them"}; tell the operator (\`basou refresh\` shows which).`,
+      `> Withheld: ${n} line${n === 1 ? "" : "s"} of this position name${n === 1 ? "s" : ""} another registered workspace and ${n === 1 ? "was" : "were"} not passed to this session. Do not go and read ${n === 1 ? "it" : "them"}; tell the operator (\`basou orient\` shows which).`,
     withheldLines: (n) => `- (withheld: ${n} line${n === 1 ? "" : "s"})`,
     nextStepRecordedLabel: (age) => `Next step (recorded, ${age})`,
     noteStaleNote: (age) =>
@@ -495,7 +495,7 @@ const JA: ViewStrings = {
     listOverflow: (n, command) => `... ほか ${n} 件${command !== null ? ` (\`${command}\`)` : ""}`,
     recentOverflow: (n) => `... ほか ${n} session`,
     withheldNotice: (n) =>
-      `> 伏せた行: この現在地のうち ${n} 行は、ほかの登録 workspace の名前を含むため、この session には渡していません（どの workspace かは書きません）。伏せた行を読みに行かず、operator に伝えてください。operator は \`basou refresh\` の注意で、どの行かを確かめられます。`,
+      `> 伏せた行: この現在地のうち ${n} 行は、ほかの登録 workspace の名前を含むため、この session には渡していません（どの workspace かは書きません）。伏せた行を読みに行かず、operator に伝えてください。operator は \`basou orient\` の注意で、どの行かを確かめられます。`,
     withheldLines: (n) => `- （伏せた行 ${n}）`,
     nextStepRecordedLabel: (age) => `次の起点 (記録済み, ${age})`,
     noteStaleNote: (age) =>

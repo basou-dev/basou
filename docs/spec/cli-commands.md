@@ -155,8 +155,10 @@ the session should tell the operator rather than go and read them. Neither
 names the workspace or the text that matched. A line is judged by the recorded
 texts it was made from, whole — a title cut short can keep only the start of a
 name — and then by the line as written. `basou orient` prints the same withheld
-form on stdout; `.basou/orientation.md` keeps every line, and `basou orient` and
-`basou refresh` say on stderr which lines of that file they are, so the
+form on stdout; `.basou/orientation.md` keeps every line, and `basou orient`
+says on stderr which lines of that file they are, judging them as the hook does
+(`basou refresh` warns too, for the position it writes, which merges no other
+host's sessions), so the
 operator can find the record that carries the name. When the lines cannot be
 judged or replaced, the hook prints nothing.
 

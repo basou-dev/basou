@@ -287,8 +287,10 @@ heading`, `## Is this current` (capture freshness / coverage) — localized per
 **Budgeted.** The body, as the file holds it (trailing newline included) when
 rendered without `--verbose`, is at most **8,000 UTF-16 code units** — a
 JavaScript string's `length` — and therefore at most 24,000 UTF-8 bytes, since
-one code unit is at most three bytes. The reason is delivery: a session-start hook hands this text to an agent
-session, and Claude Code was observed to pass a hook's output whole only up to
+one code unit is at most three bytes. The reason is delivery: a session-start
+hook hands this text to an agent session -- with the lines that name another
+registered workspace withheld (below), which keeps it within 9,200 code units
+-- and Claude Code was observed to pass a hook's output whole only up to
 10,000 code units, saving anything longer to a file and passing the session
 just its opening lines. The budget sits under that observed limit with room to
 spare, because the limit is internal to the tool and can move.

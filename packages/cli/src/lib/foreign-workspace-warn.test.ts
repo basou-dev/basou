@@ -8,6 +8,7 @@ import {
   findForeignWorkspaceNames,
   findNamedPositionLines,
   loadForeignNameCheck,
+  PositionWithholdError,
   positionForeignWorkspaceWarning,
   preparePositionHandover,
   protocolForeignWorkspaceWarning,
@@ -171,6 +172,40 @@ describe("findNamedPositionLines", () => {
     expect(report).toEqual({ workspaceCount: 1, lines: [4, 6] });
   });
 
+  // A line made from a recorded text can be shaped like the board line; only
+  // a line made from none is passed over as the board line.
+  it("passes over the board line only when it carries no recorded text", async () => {
+    await writeFile(
+      configPath,
+      `workspaces:\n  - path: ${selfPath}\n  - path: ${join(dir, "blue team")}\n`,
+    );
+    const check = await loadForeignNameCheck({ selfPath, configPath });
+    if (check === null) throw new Error("registry expected");
+    const shaped = "- 進捗盤: blue team。更新は `basou board guide` の手順で。";
+    const body = ["# Orientation", "> Generated at x", shaped, shaped].join("\n");
+    const report = findNamedPositionLines(
+      { body, lineSources: [[], [], ["進捗盤: blue  team"], []] },
+      check,
+    );
+    expect(report?.lines).toEqual([3]);
+  });
+
+  // What goes out is UTF-8: a lone surrogate half is written as a replacement
+  // character, and the scan reads it the same way.
+  it("reads recorded texts as they are written out", async () => {
+    await writeFile(
+      configPath,
+      `workspaces:\n  - path: ${selfPath}\n  - path: ${join(dir, "kit\ufffd")}\n`,
+    );
+    const check = await loadForeignNameCheck({ selfPath, configPath });
+    if (check === null) throw new Error("registry expected");
+    const report = findNamedPositionLines(
+      { body: "# Orientation\n- kit\ud800", lineSources: [[], ["kit\ud800"]] },
+      check,
+    );
+    expect(report?.lines).toEqual([2]);
+  });
+
   it("refuses sources that do not match the lines", async () => {
     const check = await loadForeignNameCheck({ selfPath, configPath });
     if (check === null) throw new Error("registry expected");
@@ -203,12 +238,30 @@ describe("preparePositionHandover", () => {
       "# Orientation",
       "",
       "> Generated at 2026-05-09T03:00:00.000Z · sessions 1 · newest just now · pending 0 · suspect 0",
-      "> Withheld: 2 lines of this position name another registered workspace and were not passed to this session. Do not go and read them; tell the operator (`basou refresh` shows which).",
+      "> Withheld: 2 lines of this position name another registered workspace and were not passed to this session. Do not go and read them; tell the operator (`basou orient` shows which).",
       "- (withheld: 1 line)",
       "  - 2 decisions total — see decisions.md",
       "- (withheld: 1 line)",
       "- clean line",
     ]);
+  });
+
+  // The notice and the replacements are basou's words: a workspace named like
+  // one of them would be named by them, so the text going out is scanned once
+  // more, and a name that survives is refused with what was judged.
+  it("refuses to hand over a text in which a name survives", async () => {
+    await writeFile(
+      configPath,
+      `workspaces:\n  - path: ${selfPath}\n  - path: ${join(dir, "operator")}\n`,
+    );
+    const body = "# Orientation\n\n> Generated at x\n- see operator/notes.md";
+    const attempt = preparePositionHandover({
+      position: { body, lineSources: [[], [], [], []], language: "en" },
+      selfPath,
+      configPath,
+    });
+    await expect(attempt).rejects.toBeInstanceOf(PositionWithholdError);
+    await expect(attempt).rejects.toMatchObject({ report: { workspaceCount: 1, lines: [4] } });
   });
 
   it("hands the body over as it is when nothing is named", async () => {
@@ -237,6 +290,18 @@ describe("warnIfPositionNamesOtherWorkspaces", () => {
     const position = samplePosition();
     const paths = await writePosition(position.body);
     rememberWrittenPosition(paths, { ...position, language: "en" });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await warnIfPositionNamesOtherWorkspaces({ paths, configPath });
+    const stderr = err.mock.calls.flat().join(" ");
+    err.mockRestore();
+    expect(stderr).toContain("lines 4, 6)");
+  });
+
+  it("recognizes what it wrote when the file holds it as UTF-8 wrote it", async () => {
+    const position = samplePosition();
+    const body = `${position.body}\ud800`;
+    const paths = await writePosition(body);
+    rememberWrittenPosition(paths, { ...position, body, language: "en" });
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     await warnIfPositionNamesOtherWorkspaces({ paths, configPath });
     const stderr = err.mock.calls.flat().join(" ");

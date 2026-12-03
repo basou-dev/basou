@@ -3529,13 +3529,16 @@ describe("orientation budget", () => {
         board: { lastRecordAt: at(48), axisVersion: 4 },
       });
       expect(result.lineSources).toHaveLength(result.body.split("\n").length);
-      const carrying = result.lineSources.flatMap((sources, index) =>
-        sources.length > 0 ? [index] : [],
+      // Any line but a blank one can be withheld: the scan of the line as
+      // written reaches basou's own words too. Every other non-blank line
+      // (the most replacements), and every one of them (the longest runs).
+      const lines = result.body.split("\n");
+      const nonBlank = lines.flatMap((line, index) => (line !== "" ? [index] : []));
+      expect(lines.length).toBeLessThanOrEqual(124);
+      const everyOther = lines.flatMap((_, index) =>
+        index % 2 === 0 && lines[index] !== "" ? [index] : [],
       );
-      expect(carrying.length).toBeGreaterThan(10);
-      // Every other line that can carry a recorded text (the most runs), and
-      // every one of them (the longest runs).
-      for (const withheld of [carrying.filter((_, k) => k % 2 === 0), carrying]) {
+      for (const withheld of [everyOther, nonBlank]) {
         const handed = asFile(withholdOrientationLines(result.body, new Set(withheld), lang));
         expect(handed.length).toBeLessThanOrEqual(ORIENTATION_DELIVERED_MAX);
         expect(Buffer.byteLength(handed, "utf8")).toBeLessThanOrEqual(
@@ -3581,6 +3584,23 @@ describe("orientation budget", () => {
       expect(t.orientation.withheldNotice(9_999).length).toBeLessThanOrEqual(200);
       expect(t.orientation.withheldLines(99).length).toBeLessThanOrEqual(22);
     }
+  });
+
+  it("keeps lines and their sources paired when a source root carries a line break", async () => {
+    const paths = await setupSeparatePaths();
+    await writeManifest(
+      paths,
+      createManifest({ workspaceName: "roots-ws", sourceRoots: [".", "../one\ntwo"] }),
+    );
+    await placeSession(paths, { id: SES(b32(86)), status: "completed", startedAt: at(2) });
+    const result = await renderOrientation({ paths, nowIso: NOW, language: "en", verbose: true });
+    const lines = result.body.split("\n");
+    expect(result.lineSources).toHaveLength(lines.length);
+    const roots = lines.findIndex((l) => l.startsWith("- source roots:"));
+    // Shown escaped, on the one line.
+    expect(lines[roots]).toContain("one");
+    expect(lines[roots]).toContain("two");
+    expect(result.lineSources[roots]).toEqual([".", "../one\ntwo"]);
   });
 
   it("pairs every line with the whole texts it was made from", async () => {

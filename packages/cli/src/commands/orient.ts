@@ -16,9 +16,11 @@ import {
   renderCliError,
 } from "../lib/error-render.js";
 import {
+  type ForeignWorkspaceReport,
   findForeignWorkspaceNames,
   type PositionHandover,
   type PositionToHandOver,
+  PositionWithholdError,
   positionForeignWorkspaceWarning,
   preparePositionHandover,
 } from "../lib/foreign-workspace-warn.js";
@@ -94,14 +96,18 @@ export async function doRunOrient(options: OrientOptions, ctx: OrientContext): P
   // another registered workspace withheld, with a note saying how many. The
   // file keeps them, and the warning on stderr says where they are.
   let handover: PositionHandover | null;
+  // When the lines were judged and only withholding them failed, what was
+  // judged still says which lines carry the names.
+  let judged: ForeignWorkspaceReport | null = null;
   try {
     handover = await (ctx.prepareHandover ?? preparePositionHandover)({
       position: result,
       selfPath: result.workspaceRoot,
       configPath: ctx.portfolioConfigPath,
     });
-  } catch {
+  } catch (error: unknown) {
     handover = null;
+    if (error instanceof PositionWithholdError) judged = error.report;
   }
 
   if (options.quiet === true) {
@@ -118,18 +124,21 @@ export async function doRunOrient(options: OrientOptions, ctx: OrientContext): P
   if (handover === null) {
     // The lines could not be withheld, so stdout carried them as they are.
     // Say so -- never that they were withheld -- and never fail the command
-    // over an advisory.
-    const report = await findForeignWorkspaceNames({
-      text: result.body,
-      selfPath: result.workspaceRoot,
-      configPath: ctx.portfolioConfigPath,
-    });
+    // over an advisory. Without a judgment to go on, the file as written is
+    // scanned instead.
+    const report =
+      judged ??
+      (await findForeignWorkspaceNames({
+        text: result.body,
+        selfPath: result.workspaceRoot,
+        configPath: ctx.portfolioConfigPath,
+      }));
     if (report !== null) {
       console.error(
         positionForeignWorkspaceWarning(
           report,
           where,
-          options.quiet === true ? "withheld" : "not_withheld",
+          options.quiet === true ? "not_withheld_quiet" : "not_withheld",
         ),
       );
     }

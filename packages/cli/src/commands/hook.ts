@@ -358,8 +358,9 @@ is replaced by a line saying how many, and a note under the first lines says
 how many in all and that the session should tell the operator rather than go
 and read them. Nothing names the workspace or the text that matched. 'basou
 orient' prints the same withheld form; the file .basou/orientation.md keeps
-every line, and 'basou refresh' or 'basou orient' says on stderr which lines
-they are. The check matches names: a line that describes another workspace
+every line, and 'basou orient' says on stderr which lines they are, judging
+them as the hook does ('basou refresh' warns too, for the position it
+writes). The check matches names: a line that describes another workspace
 without naming it is not withheld, and commands that print records as stored
 ('basou task list', for instance) are not filtered.
 

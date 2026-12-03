@@ -17,8 +17,11 @@ All notable changes to **basou** are recorded here. The project follows
   should tell the operator rather than go and read them. Neither names the
   workspace or the text that matched. A line is judged by the recorded texts it
   was made from, whole -- a title cut to fit can keep only the start of a name
-  -- and then by the line as written. When the lines cannot be judged or
-  replaced, the hook still prints nothing.
+  -- and then by the line as written, once more after the replacement (a
+  workspace named like a word of the notice would be named by it). When the
+  lines cannot be judged or replaced, or a name survives, the hook still prints
+  nothing. The notice points at `basou orient`, whose stderr names the lines
+  judged as the hook judges them.
 - **`basou orient` prints the same withheld form on stdout**, since what it
   prints is mostly read by an agent in a session and the whole position now
   fits in what a session takes in. `.basou/orientation.md` keeps every line.
@@ -40,8 +43,10 @@ All notable changes to **basou** are recorded here. The project follows
 
 - **`basou orient` holds the position to a budget of 8,000 UTF-16 code units**
   (a JavaScript string's length, trailing newline included; the telemetry
-  `--verbose` appends is outside it), and so to 24,000 UTF-8 bytes. A session-start hook hands this same text to an agent session,
-  and Claude Code was observed to pass a hook's output whole only up to 10,000
+  `--verbose` appends is outside it), and so to 24,000 UTF-8 bytes. A
+  session-start hook hands this text to an agent session (with the lines that
+  name another registered workspace withheld, it stays within 9,200), and
+  Claude Code was observed to pass a hook's output whole only up to 10,000
   code units: past that it saved the output to a file and passed the session
   its first two kilobytes or so, which left out the forward section and the
   freshness verdict. A workspace with some eighty planned tasks had reached

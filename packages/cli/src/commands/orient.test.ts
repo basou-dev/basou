@@ -13,6 +13,7 @@ import {
 } from "@basou/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
+import { preparePositionHandover } from "../lib/foreign-workspace-warn.js";
 import { regenerateOrientation } from "../lib/provenance-actions.js";
 import { renderRegisteredWorkspacePosition } from "./hook.js";
 import {
@@ -387,6 +388,62 @@ describe("basou orient", () => {
     expect(stderr).toContain("could not be withheld from this output");
     expect(stderr).not.toContain("are withheld");
     expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  // Withholding failed after the lines were judged: stdout carries them, and
+  // the warning still names every judged line -- the one whose name the cut
+  // hid included, which a scan of the printed text alone would miss.
+  it("names the judged lines when only withholding them failed", async () => {
+    const { repo, portfolio } = await setupNamingOther();
+    const id = SES("F01");
+    await writeFile(
+      join(basouPaths(repo).sessions, id, "events.jsonl"),
+      `${JSON.stringify({
+        schema_version: "0.1.0",
+        type: "decision_recorded",
+        id: "evt_01HXABCDEF1234567890ABCE01",
+        session_id: id,
+        occurred_at: "2026-05-08T12:00:00+09:00",
+        source: "human",
+        decision_id: "decision_01HXABCDEF1234567890ABCD01",
+        title: `${"x".repeat(195)}beta-planning notes`,
+      })}\n`,
+    );
+    const failing = {
+      ...ctxFor(repo),
+      portfolioConfigPath: portfolio,
+      prepareHandover: (args: Parameters<typeof preparePositionHandover>[0]) =>
+        preparePositionHandover({
+          ...args,
+          replace: () => {
+            throw new Error("injected");
+          },
+        }),
+    };
+
+    const out = captureStdout();
+    const err = captureStderr();
+    await doRunOrient({}, failing);
+    expect(joinCalls(out)).toContain(`${"x".repeat(195)}beta…`);
+    const file = await readFile(basouPaths(repo).files.orientation, "utf8");
+    const named = file
+      .split("\n")
+      .flatMap((line, index) =>
+        line.includes("beta-planning") || line.includes("x".repeat(195)) ? [index + 1] : [],
+      );
+    expect(named.length).toBeGreaterThan(2);
+    const stderr = joinCalls(err);
+    expect(stderr).toContain(`lines ${named.join(", ")})`);
+    expect(stderr).toContain("could not be withheld from this output");
+    out.mockRestore();
+    err.mockRestore();
+
+    // Under --quiet nothing was printed, and the warning says what that leaves.
+    captureStdout();
+    const quietErr = captureStderr();
+    await doRunOrient({ quiet: true }, failing);
+    expect(joinCalls(quietErr)).toContain("`basou orient` without --quiet prints them");
+    expect(joinCalls(quietErr)).not.toContain("are withheld");
   });
 
   it("prints the position whole, with no warning, when the registry cannot be read", async () => {
