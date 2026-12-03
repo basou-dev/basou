@@ -85,7 +85,12 @@ export type ViewStrings = {
     headingInFlight: string;
     headingForward: string;
     headingCurrency: string;
-    inFlightTasksHeading: (n: number) => string;
+    /**
+     * The tasks heading: how many are in progress (the ones listed under it)
+     * and how many are planned (counted here, not listed -- see
+     * `plannedTasksLine`).
+     */
+    inFlightTasksHeading: (inProgress: number, planned: number) => string;
     /**
      * Body line under the in-flight-tasks heading when NO task was ever
      * recorded here. "(none)" states that nothing is pending — a claim about
@@ -117,6 +122,12 @@ export type ViewStrings = {
      */
     tasksUnreadable: string;
     /**
+     * Body line under the tasks heading when none is in progress and some are
+     * planned. The planned ones are counted in the heading and not listed, so
+     * the line says what is empty -- the in-progress list -- and nothing more.
+     */
+    noTasksInProgress: string;
+    /**
      * Appended under a NON-empty in-flight list when some task file could not
      * be read.
      *
@@ -141,6 +152,19 @@ export type ViewStrings = {
     trackCloseInstruction: string;
     /** Forward-section pointer to `basou decision gaps`; omitted when the count is 0. */
     decisionGapsLine: (n: number) => string;
+    /** Forward-section count of planned tasks and the command that lists them; omitted at 0. */
+    plannedTasksLine: (n: number) => string;
+    /**
+     * Closes a list the section's share could not hold whole: how many entries
+     * were left out, and the command that shows them all when there is one.
+     */
+    listOverflow: (n: number, command: string | null) => string;
+    /**
+     * Closes the recent-direction digest when some of its sessions did not
+     * fit. It names no command: the sessions may be another host's, which no
+     * command run here lists.
+     */
+    recentOverflow: (n: number) => string;
     nextStepRecordedLabel: (age: string) => string;
     noteStaleNote: (activityAge: string) => string;
     fallbackStaleDirection: string;
@@ -283,10 +307,12 @@ const EN: ViewStrings = {
     headingInFlight: "## What is in flight",
     headingForward: "## Where you are heading",
     headingCurrency: "## Is this current",
-    inFlightTasksHeading: (n) => `### In-flight tasks (${n})`,
+    inFlightTasksHeading: (inProgress, planned) =>
+      `### In-flight tasks (in_progress ${inProgress}, planned ${planned})`,
     noTasksRecorded: "(no tasks recorded)",
     noTasksInFlight: "(tasks on record, none in flight)",
     tasksUnreadable: "(tasks on record, some unreadable -- in flight unknown)",
+    noTasksInProgress: "(no tasks in progress)",
     tasksUnreadableAlongside: (n) =>
       n === 1
         ? "(and 1 task file could not be read -- what it holds is unknown)"
@@ -307,6 +333,10 @@ const EN: ViewStrings = {
       "When finished, close it with `basou decision void <decision_id>`. It stays listed here every time until closed.",
     decisionGapsLine: (n) =>
       `${n} recorded decision${n === 1 ? "" : "s"} ${n === 1 ? "has" : "have"} no task carrying ${n === 1 ? "it" : "them"} — list ${n === 1 ? "it" : "them"} with \`basou decision gaps\`.`,
+    plannedTasksLine: (n) =>
+      `${n} planned task${n === 1 ? "" : "s"} — list ${n === 1 ? "it" : "them"} with \`basou task list --status planned\`.`,
+    listOverflow: (n, command) => `... +${n} more${command !== null ? ` (\`${command}\`)` : ""}`,
+    recentOverflow: (n) => `... +${n} more session${n === 1 ? "" : "s"}`,
     nextStepRecordedLabel: (age) => `Next step (recorded, ${age})`,
     noteStaleNote: (age) =>
       `Note: work continued after this was recorded (latest activity ${age}), so this starting point may be stale.`,
@@ -421,10 +451,12 @@ const JA: ViewStrings = {
     headingInFlight: "## 何が動く",
     headingForward: "## どこへ向かう",
     headingCurrency: "## これは最新か",
-    inFlightTasksHeading: (n) => `### 進行中 task (${n})`,
+    inFlightTasksHeading: (inProgress, planned) =>
+      `### 進行中 task (in_progress ${inProgress}・planned ${planned})`,
     noTasksRecorded: "(task が 1 件も記録されていません)",
     noTasksInFlight: "(記録済みの task はありますが、進行中はありません)",
     tasksUnreadable: "(記録済みの task に読めないものがあり、進行中かは不明です)",
+    noTasksInProgress: "(in_progress の task はありません)",
     tasksUnreadableAlongside: (n) => `(ほかに読めない task ファイルが ${n} 件あり、内容は不明です)`,
     pendingApprovalsHeading: (n) => `### 承認待ち (${n})`,
     suspectSessionsHeading: (n) => `### 要注意 session (${n})`,
@@ -442,6 +474,10 @@ const JA: ViewStrings = {
       "完了したら `basou decision void <decision_id>` で閉じてください。閉じるまで毎回ここに表示されます。",
     decisionGapsLine: (n) =>
       `task が紐づいていない判断が ${n} 件あります — \`basou decision gaps\` で一覧できます。`,
+    plannedTasksLine: (n) =>
+      `planned の task が ${n} 件あります — \`basou task list --status planned\` で一覧できます。`,
+    listOverflow: (n, command) => `... ほか ${n} 件${command !== null ? ` (\`${command}\`)` : ""}`,
+    recentOverflow: (n) => `... ほか ${n} session`,
     nextStepRecordedLabel: (age) => `次の起点 (記録済み, ${age})`,
     noteStaleNote: (age) =>
       `注: この起点の記録後 (最終活動 ${age}) も作業が続いています。再開点が古い可能性があります。`,

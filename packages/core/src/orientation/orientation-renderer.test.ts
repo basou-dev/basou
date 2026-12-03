@@ -3,11 +3,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stringify } from "yaml";
+import { viewStrings } from "../lib/view-strings.js";
 import { LOCAL_CLI_EVENT_SOURCE } from "../schemas/shared.schema.js";
 import type { TaskStatus } from "../schemas/task.schema.js";
 import { type BasouPaths, ensureBasouDirectory } from "../storage/basou-dir.js";
 import { createManifest, writeManifest } from "../storage/manifest.js";
-import { renderOrientation, summarizeOrientation } from "./orientation-renderer.js";
+import {
+  NEXT_STEP_MAX,
+  ORIENTATION_BODY_BUDGET,
+  ORIENTATION_HOST_MAX,
+  ORIENTATION_LIST_MAX,
+  ORIENTATION_SECTION_BUDGET,
+  ORIENTATION_TEXT_MAX,
+  renderOrientation,
+  summarizeOrientation,
+} from "./orientation-renderer.js";
 
 const FIXED_WS_ID = "ws_01HXABCDEF1234567890ABCDEF";
 const FIXED_NOW_ISO = "2026-05-09T03:00:00.000Z";
@@ -317,7 +327,7 @@ describe("orientation-renderer", () => {
     const result = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
 
     expect(result.inFlightTaskCount).toBe(1);
-    expect(result.body).toContain("### In-flight tasks (1)");
+    expect(result.body).toContain("### In-flight tasks (in_progress 1, planned 0)");
     expect(result.body).toContain("ship orientation MVP (in_progress)");
     expect(result.body).toContain("linked_sessions: 3");
   });
@@ -689,7 +699,7 @@ describe("orientation-renderer", () => {
       sessionId: SES("S01"),
     });
     const result = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
-    expect(result.body).toContain("### In-flight tasks (0)");
+    expect(result.body).toContain("### In-flight tasks (in_progress 0, planned 0)");
     expect(result.body).toContain(`- ${NO_IN_FLIGHT_LINE}`);
     expect(result.body).not.toContain(NO_TASKS_LINE);
   });
@@ -703,7 +713,7 @@ describe("orientation-renderer", () => {
       taskCreatedLine(sid, "E77", TASK("T08"), "deleted since"),
     );
     const result = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
-    expect(result.body).toContain("### In-flight tasks (0)");
+    expect(result.body).toContain("### In-flight tasks (in_progress 0, planned 0)");
     expect(result.body).toContain(`- ${NO_IN_FLIGHT_LINE}`);
     expect(result.body).not.toContain(NO_TASKS_LINE);
   });
@@ -753,7 +763,7 @@ describe("orientation-renderer", () => {
 
     // All three are "In-flight tasks (0)" -- the count cannot tell them apart.
     for (const body of [never.body, closedOut.body, unreadable.body]) {
-      expect(body).toContain("### In-flight tasks (0)");
+      expect(body).toContain("### In-flight tasks (in_progress 0, planned 0)");
     }
 
     // The body line can, and each claims only what its record supports.
@@ -769,7 +779,8 @@ describe("orientation-renderer", () => {
     // "(none)" survives only where it is a claim about the record itself
     // (approvals, suspect sessions), never under the in-flight heading.
     for (const body of [never.body, closedOut.body, unreadable.body]) {
-      const inFlight = body.split("### In-flight tasks (0)")[1]?.split("###")[0] ?? "";
+      const inFlight =
+        body.split("### In-flight tasks (in_progress 0, planned 0)")[1]?.split("###")[0] ?? "";
       expect(inFlight).not.toContain("(none)");
     }
   });
@@ -811,7 +822,7 @@ describe("orientation-renderer", () => {
     await writeFile(join(paths.tasks, `${TASK("T16")}.md`), "not a task file at all\n");
 
     const out = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
-    expect(out.body).toContain("### In-flight tasks (1)");
+    expect(out.body).toContain("### In-flight tasks (in_progress 1, planned 0)");
     expect(out.body).toContain("a healthy purpose unit");
     expect(out.body).toContain("- (and 1 task file could not be read -- what it holds is unknown)");
   });
@@ -853,7 +864,8 @@ describe("orientation-renderer", () => {
       "- (記録済みの task に読めないものがあり、進行中かは不明です)",
     );
     for (const body of [never.body, closedOut.body, unreadable.body]) {
-      const inFlight = body.split("### 進行中 task (0)")[1]?.split("###")[0] ?? "";
+      const inFlight =
+        body.split("### 進行中 task (in_progress 0・planned 0)")[1]?.split("###")[0] ?? "";
       expect(inFlight).not.toContain("(none)");
       expect(inFlight.trim()).not.toBe("");
     }
@@ -883,7 +895,7 @@ describe("orientation-renderer", () => {
         "",
         "## What is in flight",
         "",
-        "### In-flight tasks (0)",
+        "### In-flight tasks (in_progress 0, planned 0)",
         `- ${NO_TASKS_LINE}`,
         "",
         "### Pending approvals (0)",
@@ -906,7 +918,7 @@ describe("orientation-renderer", () => {
 
   // Output-invariance lock for the populated branches the empty case can't reach:
   // multi-source breakdown ordering, related-file overflow, linked_sessions > 1,
-  // an expired approval, a planned task surfaced in both sections, and the
+  // an expired approval, a planned task counted in both sections, and the
   // `> 1 decisions total` line. The latest session is pinned to `nowIso` so its
   // relative age is the deterministic "just now" (avoids formatDurationMs drift).
   it("populated workspace body is byte-stable (regression lock for the summary extraction)", async () => {
@@ -934,9 +946,15 @@ describe("orientation-renderer", () => {
     await placeTaskFile(paths, {
       id: TASK("T01"),
       title: "ship portfolio MVP",
-      status: "planned",
+      status: "in_progress",
       sessionId: live,
       linkedSessions: [live, SES("X02"), SES("X03")],
+    });
+    await placeTaskFile(paths, {
+      id: TASK("T02"),
+      title: "draft the portfolio notes",
+      status: "planned",
+      sessionId: live,
     });
     await placePendingApproval(paths, {
       id: APPR("A01"),
@@ -975,8 +993,8 @@ describe("orientation-renderer", () => {
         "",
         "## What is in flight",
         "",
-        "### In-flight tasks (1)",
-        "- ship portfolio MVP (planned) [task_01HXABCDEF] — linked_sessions: 3",
+        "### In-flight tasks (in_progress 1, planned 1)",
+        "- ship portfolio MVP (in_progress) [task_01HXABCDEF] — linked_sessions: 3",
         "",
         "### Pending approvals (1)",
         "- [high] command: deploy to production — session ses_01HXABCDEF, since 2026-05-08T11:00:00+09:00 (expired)",
@@ -986,7 +1004,7 @@ describe("orientation-renderer", () => {
         "",
         "## Where you are heading",
         "",
-        "- ship portfolio MVP [task_01HXABCDEF]",
+        "- 1 planned task — list it with `basou task list --status planned`.",
         "",
         "## Is this current",
         "",
@@ -1051,7 +1069,7 @@ describe("orientation-renderer", () => {
     await placeTaskFile(paths, {
       id: TASK("T51"),
       title: hostile("task"),
-      status: "planned",
+      status: "in_progress",
       sessionId: id,
     });
     const result = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
@@ -1559,10 +1577,13 @@ describe("summarizeOrientation", () => {
     );
   });
 
+  // The forward section's next step is the note a session resumes from, so it
+  // is cut at its own, wider cap; the recent-direction digest keeps the
+  // narrower one it shares with decision titles.
   it("truncates a very long next-step note body with an ellipsis", async () => {
     const paths = await setupPaths();
     const id = SES("S01");
-    const longBody = "x".repeat(250);
+    const longBody = "x".repeat(NEXT_STEP_MAX + 100);
     await placeSession(
       paths,
       { id, status: "completed", source: "claude-code-import" },
@@ -1570,9 +1591,13 @@ describe("summarizeOrientation", () => {
     );
 
     const result = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
-    // Body is capped (199 chars + ellipsis) so a verbose handoff cannot dominate.
-    expect(result.body).toContain(`${"x".repeat(199)}…`);
-    expect(result.body).not.toContain("x".repeat(201));
+    const lines = result.body.split("\n");
+    const forward = lines.filter((l) => l.startsWith("- Next step (recorded,"));
+    expect(forward).toHaveLength(1);
+    expect(forward[0]).toContain(`: ${"x".repeat(NEXT_STEP_MAX - 1)}… [session `);
+    const digest = lines.filter((l) => l.startsWith("  - Next step: "));
+    expect(digest).toEqual([`  - Next step: ${"x".repeat(199)}…`]);
+    expect(result.body).not.toContain("x".repeat(NEXT_STEP_MAX));
   });
 
   it("carries no work-stats / surveillance fields (positioning guard)", async () => {
@@ -2303,7 +2328,12 @@ describe("renderOrientation (cross-project out-of-root files)", () => {
       relatedFiles: [...inRepo, "/tmp/claude-501/-home-tester-projects-beta-workspace/x.md"],
     });
     const { body } = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
-    expect(body).not.toContain("more)");
+    // The recently-changed line; the recent-direction digest below it shows
+    // three of the ten and counts the other seven, which is a different cap.
+    const filesLine = body.split("\n").find((l) => l.startsWith("- Recently changed files:"));
+    expect(filesLine).toBeDefined();
+    expect(filesLine).not.toContain("more)");
+    expect(body).toContain("  - Changed: src/f00.ts, src/f01.ts, src/f02.ts (... +7 more)");
     expect(body).not.toContain("beta-workspace");
   });
 
@@ -2727,8 +2757,8 @@ const JA_GOLDEN_BODY = [
   "",
   "## 何が動く",
   "",
-  "### 進行中 task (1)",
-  "- golden task (planned) [task_01HXABCDEF]",
+  "### 進行中 task (in_progress 0・planned 1)",
+  "- (in_progress の task はありません)",
   "",
   "### 承認待ち (1)",
   "- [high] command: deploy to production — session ses_01HXABCDEF, since 2026-05-08T11:00:00+09:00",
@@ -2744,7 +2774,7 @@ const JA_GOLDEN_BODY = [
   "完了したら `basou decision void <decision_id>` で閉じてください。閉じるまで毎回ここに表示されます。",
   "",
   "- 次の起点 (記録済み, 1日前): wire the golden fixture into CI [session ses_01HXABCDEF]",
-  "- golden task [task_01HXABCDEF]",
+  "- planned の task が 1 件あります — `basou task list --status planned` で一覧できます。",
   "",
   "## これは最新か",
   "",
@@ -2873,5 +2903,610 @@ describe("orientation: the workspace's progress board", () => {
     expect(line.startsWith("- ")).toBe(true);
     expect(line).not.toContain("Progress board");
     expect(line).toContain("v3");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The budget. A position is handed whole to an agent session only while it is
+// short enough, and the tool on the receiving end measures it as a JavaScript
+// string's length; past its limit the session gets the opening lines and a
+// file path instead. These tests hold the body to the renderer's own
+// constants, in both languages, at the worst a store can hold.
+// ---------------------------------------------------------------------------
+describe("orientation budget", () => {
+  const NOW = "2026-12-01T00:00:00.000Z";
+  // Two UTF-16 code units and four UTF-8 bytes: the character that makes a
+  // code-unit budget and a byte budget come apart.
+  const WIDE = "\u{20BB7}";
+  const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  const b32 = (n: number): string =>
+    `${CROCKFORD[(n >> 10) & 31]}${CROCKFORD[(n >> 5) & 31]}${CROCKFORD[n & 31]}`;
+  let eventSeq = 0;
+  const nextEvt = (): string => b32(eventSeq++);
+  /** At least `units` code units of text, every word carrying a wide character. */
+  const filler = (tag: string, units: number): string =>
+    `${tag} ${`word${WIDE} `.repeat(Math.ceil(units / 7))}`;
+  /**
+   * Exactly `units` code units, ending on a whole character and not on a
+   * space: cut from the filler, then made up to length with ASCII.
+   */
+  const exact = (tag: string, units: number): string => {
+    let text = filler(tag, units).slice(0, units);
+    if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+    return text.trimEnd().padEnd(units, "x");
+  };
+  /** No surrogate half stands alone. */
+  const wellFormed = (text: string): boolean =>
+    !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+  const at = (hoursBeforeNow: number): string =>
+    new Date(Date.parse(NOW) - hoursBeforeNow * 3_600_000).toISOString();
+
+  type Lang = "en" | "ja";
+  const HEADINGS: Record<Lang, string[]> = {
+    en: [
+      "## Where you are now",
+      "## Recent direction",
+      "## What is in flight",
+      "## Where you are heading",
+      "## Is this current",
+    ],
+    ja: ["## 今どこにいる", "## 最近の流れ", "## 何が動く", "## どこへ向かう", "## これは最新か"],
+  };
+  const NEXT_STEP_LINE: Record<Lang, string> = {
+    en: "- Next step (recorded,",
+    ja: "- 次の起点 (記録済み,",
+  };
+
+  /** The body as `.basou/orientation.md` holds it: with its trailing newline. */
+  const asFile = (body: string): string => `${body}\n`;
+
+  function expectSectionsInOrder(body: string, lang: Lang): void {
+    const positions = HEADINGS[lang].map((heading) =>
+      body.split("\n").findIndex((line) => line.startsWith(heading)),
+    );
+    for (const position of positions) expect(position).toBeGreaterThan(-1);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+  }
+
+  /**
+   * The largest store these tests build: every list longer than the position
+   * shows, every recorded text past its display cap, wide characters in all of
+   * them, and every conditional line the sections always carry switched on.
+   */
+  async function placeWorstCase(): Promise<{
+    paths: BasouPaths;
+    federatedRoots: { paths: BasouPaths; host: string }[];
+  }> {
+    const paths = await setupSeparatePaths();
+    const repoRoot = join(paths.root, "..");
+    await writeManifest(paths, createManifest({ workspaceName: "budget-ws", sourceRoots: ["."] }));
+    const longPath = (i: number, outside: boolean): string =>
+      `${outside ? "/opt/elsewhere" : "src"}/${`${WIDE}dir${i}/`.repeat(40)}file-${i}.ts`;
+
+    // Ten sessions, newest first. The newest records only files (so it is the
+    // latest session and its digest falls back to them); the rest record
+    // decisions and notes past every cap.
+    for (let i = 0; i < 10; i++) {
+      const id = SES(b32(100 + i));
+      const started = at(10 + i * 5);
+      let events = "";
+      if (i > 0) {
+        for (let d = 0; d < 4; d++) {
+          events += decisionLine(
+            id,
+            nextEvt(),
+            DEC(b32(200 + i * 10 + d)),
+            filler(`decision ${i}.${d}`, 1_000),
+            at(10 + i * 5 - 0.1 * d),
+            { source: LOCAL_CLI_EVENT_SOURCE },
+          );
+        }
+        for (let n = 0; n < 2; n++) {
+          events += noteLine(
+            id,
+            nextEvt(),
+            filler(`note ${i}.${n}`, 2_000),
+            at(10 + i * 5 - 0.5),
+            "next_step",
+          );
+        }
+      }
+      await placeSession(
+        paths,
+        {
+          id,
+          status: "completed",
+          source: "claude-code-import",
+          startedAt: started,
+          endedAt: i === 0 ? at(1) : at(9 + i * 5),
+          label: filler(`session ${i}`, 1_000),
+          workingDirectory: repoRoot,
+          relatedFiles: Array.from({ length: 14 }, (_, f) => longPath(i * 100 + f, f % 2 === 1)),
+        },
+        events,
+      );
+    }
+
+    // Thirty open tracks, the title and the rationale both far past their caps.
+    let trackEvents = "";
+    for (let k = 0; k < 30; k++) {
+      trackEvents += decisionLine(
+        SES(b32(300)),
+        nextEvt(),
+        DEC(b32(400 + k)),
+        filler(`track ${k}`, 1_000),
+        at(200 + k),
+        { kind: "track", rationale: filler(`because ${k}`, 1_000) },
+      );
+    }
+    await placeSession(
+      paths,
+      {
+        id: SES(b32(300)),
+        status: "completed",
+        startedAt: at(260),
+        endedAt: at(199),
+        label: filler("tracks", 1_000),
+      },
+      trackEvents,
+    );
+
+    // Thirty suspect sessions: still marked running, yet their log says ended.
+    for (let s = 0; s < 30; s++) {
+      const id = SES(b32(500 + s));
+      await placeSession(
+        paths,
+        { id, status: "running", startedAt: at(400 + s), label: filler(`suspect ${s}`, 1_000) },
+        startedLine(id, nextEvt(), at(400 + s)) + endedLine(id, nextEvt(), at(399 + s)),
+      );
+    }
+
+    // 120 planned and 30 in-progress tasks, and one file that will not parse.
+    for (let n = 0; n < 150; n++) {
+      await placeTaskFile(paths, {
+        id: TASK(b32(600 + n)),
+        title: filler(`task ${n}`, 1_000),
+        status: n < 30 ? "in_progress" : "planned",
+        sessionId: SES(b32(101)),
+        linkedSessions: [SES(b32(101)), SES(b32(102)), SES(b32(103))],
+      });
+    }
+    await writeFile(join(paths.tasks, `${TASK(b32(900))}.md`), "not a task file at all\n");
+
+    for (let a = 0; a < 30; a++) {
+      await placePendingApproval(paths, {
+        id: APPR(b32(700 + a)),
+        sessionId: SES(b32(101)),
+        risk: "critical",
+        kind: filler(`kind ${a}`, 300),
+        reason: filler(`reason ${a}`, 1_000),
+        expiresAt: "2026-01-01T00:00:00.000Z",
+      });
+    }
+
+    // Ten other hosts, each label far past its cap, each with one session.
+    const federatedRoots: { paths: BasouPaths; host: string }[] = [];
+    for (let h = 0; h < 10; h++) {
+      const hostPaths = await setupSeparatePaths();
+      await placeSession(hostPaths, {
+        id: SES(b32(800 + h)),
+        status: "completed",
+        startedAt: at(500 + h),
+        endedAt: at(499 + h),
+      });
+      federatedRoots.push({ paths: hostPaths, host: filler(`host-${h}`, 100) });
+    }
+    return { paths, federatedRoots };
+  }
+
+  it("the section shares add up to the body budget", () => {
+    const shares = Object.values(ORIENTATION_SECTION_BUDGET).reduce((sum, n) => sum + n, 0);
+    expect(shares).toBe(ORIENTATION_BODY_BUDGET);
+  });
+
+  for (const lang of ["en", "ja"] as const) {
+    it(`the worst-case store renders within the budget, every section whole (${lang})`, async () => {
+      const { paths, federatedRoots } = await placeWorstCase();
+      const result = await renderOrientation({
+        paths,
+        nowIso: NOW,
+        language: lang,
+        federatedRoots,
+        staleness: { newSessions: 4, updatedSessions: 2, unverifiableSessions: 3 },
+        board: { lastRecordAt: at(48), axisVersion: 4 },
+      });
+      const file = asFile(result.body);
+      expect(file.length).toBeLessThanOrEqual(ORIENTATION_BODY_BUDGET);
+      expect(Buffer.byteLength(file, "utf8")).toBeLessThanOrEqual(ORIENTATION_BODY_BUDGET * 3);
+
+      expectSectionsInOrder(result.body, lang);
+      const t = viewStrings(lang);
+      // The last section is there in full and in order: the heading, the
+      // verdict, then the note that it covers only this host.
+      expect(
+        result.body.endsWith(
+          [
+            t.orientation.headingCurrency,
+            "",
+            ...t.orientation.verdictUnverifiable(3),
+            "",
+            t.orientation.federatedFreshnessNote,
+          ].join("\n"),
+        ),
+      ).toBe(true);
+      const lines = result.body.split("\n");
+      expect(lines.filter((l) => l.startsWith(NEXT_STEP_LINE[lang]))).toHaveLength(1);
+      // The lines a section always carries survived the cuts around them.
+      expect(lines).toContain(t.orientation.trackCloseInstruction);
+      expect(lines).toContain(`- ${t.orientation.plannedTasksLine(120)}`);
+      expect(lines).toContain(t.orientation.inFlightTasksHeading(30, 120));
+      expect(lines).toContain(t.orientation.openTracksHeading(30));
+      expect(lines).toContain(t.orientation.pendingApprovalsHeading(30));
+      expect(lines).toContain(t.orientation.suspectSessionsHeading(30));
+      expect(result.body).toContain(t.orientation.bannerUnverifiable(3));
+
+      // Nothing planned is listed, and every list says how much it left out.
+      for (let n = 30; n < 150; n++) expect(result.body).not.toContain(`task ${n} word`);
+      expect(result.body).toContain("task 0 word");
+      expect(result.inFlightTaskCount).toBe(150);
+      expect(result.body).toContain("more (see decisions.md)");
+      expect(result.body).toContain("`basou task list --status in_progress`");
+      expect(result.body).toContain("`basou approval list`");
+      expect(lines.some((l) => /^- \.\.\. (\+\d+ more session|ほか \d+ session)/.test(l))).toBe(
+        true,
+      );
+    });
+  }
+
+  for (const lang of ["en", "ja"] as const) {
+    it(`a store shaped like a busy workspace renders whole, with nothing left out (${lang})`, async () => {
+      const paths = await setupSeparatePaths();
+      const labels = [
+        "Ad-hoc note: handed the work over to a new session; the next one starts from the roadmap...",
+        "Ad-hoc note: the design study landed on main and reached the remote, with its review...",
+        "Ad-hoc review: subagent (general-purpose) -> docs/design_study.md (one round)...",
+        "Ad-hoc review: second reviewer (one round) -> docs/design_study.md (one round)...",
+        "Ad-hoc note: open the pull request for the budget, then the follow-up built on it...",
+      ];
+      for (const [i, label] of labels.entries()) {
+        const id = SES(b32(10 + i));
+        const note =
+          i % 2 === 0
+            ? noteLine(id, nextEvt(), exact(`next ${i}`, i === 0 ? 900 : 600), at(i), "next_step")
+            : "";
+        await placeSession(
+          paths,
+          {
+            id,
+            status: "completed",
+            source: "claude-code-import",
+            startedAt: at(i + 0.5),
+            endedAt: at(i),
+            label,
+          },
+          note,
+        );
+      }
+      // The latest substantive session, with the files it touched.
+      const worked = SES(b32(30));
+      await placeSession(
+        paths,
+        {
+          id: worked,
+          status: "completed",
+          source: "claude-code-import",
+          startedAt: at(150),
+          endedAt: at(149),
+          label: "claude-code 2026-11-26: 61 commands, 6 files (imported)",
+          relatedFiles: Array.from(
+            { length: 6 },
+            (_, f) => `~/projects/acme-notes/board/records/${f}.json`,
+          ),
+        },
+        decisionLine(worked, nextEvt(), DEC(b32(40)), filler("decided", 120), at(149.5), {
+          source: LOCAL_CLI_EVENT_SOURCE,
+        }),
+      );
+      const titles = [377, 60, 51, 82];
+      let trackEvents = "";
+      titles.forEach((units, k) => {
+        trackEvents += decisionLine(
+          SES(b32(31)),
+          nextEvt(),
+          DEC(b32(50 + k)),
+          exact(`track ${k}`, units),
+          at(1_000 + k),
+          { kind: "track", rationale: filler(`because ${k}`, 400) },
+        );
+      });
+      await placeSession(
+        paths,
+        { id: SES(b32(31)), status: "completed", startedAt: at(1_100), endedAt: at(999) },
+        trackEvents,
+      );
+      for (let n = 0; n < 80; n++) {
+        await placeTaskFile(paths, {
+          id: TASK(b32(60 + n)),
+          title: exact(`planned ${n}`, 290),
+          status: "planned",
+          sessionId: worked,
+        });
+      }
+      const result = await renderOrientation({
+        paths,
+        nowIso: NOW,
+        language: lang,
+        staleness: { newSessions: 10, updatedSessions: 2 },
+        board: { lastRecordAt: at(150), axisVersion: 1 },
+      });
+      const file = asFile(result.body);
+      expect(file.length).toBeLessThanOrEqual(ORIENTATION_BODY_BUDGET);
+      expectSectionsInOrder(result.body, lang);
+      // Every list fitted whole: no line says it left anything out.
+      expect(result.body).not.toMatch(/\.\.\. \+\d+ more|\.\.\. ほか \d+|\(\.\.\. \+\d+ more\)/);
+      const t = viewStrings(lang);
+      for (let k = 0; k < titles.length; k++) {
+        expect(result.body).toContain(`[${DEC(b32(50 + k))}]`);
+      }
+      // The latest session is the one that touched files, all six of them listed.
+      const last = result.body
+        .split("\n")
+        .filter((l) => l.startsWith(`- ${t.common.lastSessionLabel}`));
+      expect(last).toHaveLength(1);
+      expect(last[0]).toContain("claude-code 2026-11-26: 61 commands, 6 files (imported)");
+      for (let f = 0; f < 6; f++) {
+        expect(result.body).toContain(`~/projects/acme-notes/board/records/${f}.json`);
+      }
+      for (const units of [900, 600, ...titles, 290]) {
+        expect(exact("x", units)).toHaveLength(units);
+        expect(wellFormed(exact("x", units))).toBe(true);
+      }
+      // All five recent sessions are there.
+      for (const label of labels) expect(result.body).toContain(label);
+      // The whole 900-character next step reached the forward section.
+      const forward = result.body.split("\n").find((l) => l.startsWith(NEXT_STEP_LINE[lang])) ?? "";
+      const recorded = exact("next 0", 900);
+      expect(recorded.length).toBeGreaterThan(NEXT_STEP_MAX - 150);
+      expect(forward).toContain(`: ${recorded} [session `);
+    });
+  }
+
+  it("counts planned tasks and lists only the ones in progress", async () => {
+    const paths = await setupSeparatePaths();
+    const sid = SES(b32(1));
+    await placeSession(paths, { id: sid, status: "completed", startedAt: at(2), endedAt: at(1) });
+    for (let n = 0; n < 3; n++) {
+      await placeTaskFile(paths, {
+        id: TASK(b32(20 + n)),
+        title: `planned work ${n}`,
+        status: "planned",
+        sessionId: sid,
+      });
+    }
+    await placeTaskFile(paths, {
+      id: TASK(b32(30)),
+      title: "work in progress",
+      status: "in_progress",
+      sessionId: sid,
+    });
+    const result = await renderOrientation({ paths, nowIso: NOW, language: "en" });
+    expect(result.inFlightTaskCount).toBe(4);
+    expect(result.body).toContain("### In-flight tasks (in_progress 1, planned 3)");
+    expect(result.body).toContain("- work in progress (in_progress) [");
+    expect(result.body).not.toContain("planned work");
+    expect(result.body).toContain(
+      "- 3 planned tasks — list them with `basou task list --status planned`.",
+    );
+  });
+
+  it("says no task is in progress when only planned ones are on record", async () => {
+    const paths = await setupSeparatePaths();
+    const sid = SES(b32(2));
+    await placeTaskFile(paths, {
+      id: TASK(b32(40)),
+      title: "planned only",
+      status: "planned",
+      sessionId: sid,
+    });
+    for (const lang of ["en", "ja"] as const) {
+      const { body } = await renderOrientation({ paths, nowIso: NOW, language: lang });
+      const t = viewStrings(lang);
+      expect(body).toContain(
+        `${t.orientation.inFlightTasksHeading(0, 1)}\n- ${t.orientation.noTasksInProgress}\n`,
+      );
+      expect(body).not.toContain(t.orientation.noTasksInFlight);
+      expect(body).toContain(`- ${t.orientation.plannedTasksLine(1)}`);
+      // A planned task still gives a direction: no fallback to the decision hint.
+      expect(body).not.toContain("no planned tasks or recorded next step");
+    }
+  });
+
+  it("stops a list at its cap and names the command that lists the rest", async () => {
+    const paths = await setupSeparatePaths();
+    const sid = SES(b32(3));
+    const total = ORIENTATION_LIST_MAX + 2;
+    for (let n = 0; n < total; n++) {
+      await placeTaskFile(paths, {
+        id: TASK(b32(50 + n)),
+        title: `doing ${n}`,
+        status: "in_progress",
+        sessionId: sid,
+      });
+    }
+    const { body } = await renderOrientation({ paths, nowIso: NOW, language: "en" });
+    const listed = body.split("\n").filter((l) => /^- doing \d+ \(in_progress\)/.test(l));
+    expect(listed).toHaveLength(ORIENTATION_LIST_MAX);
+    expect(body).toContain("- ... +2 more (`basou task list --status in_progress`)");
+  });
+
+  it("cuts every recorded text to its cap", async () => {
+    const paths = await setupSeparatePaths();
+    const sid = SES(b32(4));
+    const long = (c: string): string => c.repeat(ORIENTATION_TEXT_MAX + 50);
+    await placeSession(
+      paths,
+      {
+        id: sid,
+        status: "completed",
+        startedAt: at(2),
+        endedAt: at(1),
+        label: long("L"),
+        relatedFiles: ["src/a.ts"],
+      },
+      decisionLine(sid, nextEvt(), DEC(b32(60)), long("D"), at(1.5)) +
+        decisionLine(sid, nextEvt(), DEC(b32(61)), long("T"), at(1.6), {
+          kind: "track",
+          rationale: "why",
+        }),
+    );
+    await placeTaskFile(paths, {
+      id: TASK(b32(62)),
+      title: long("K"),
+      status: "in_progress",
+      sessionId: sid,
+    });
+    const host = await setupSeparatePaths();
+    await placeSession(host, { id: SES(b32(64)), status: "completed", startedAt: at(30) });
+    const { body } = await renderOrientation({
+      paths,
+      nowIso: NOW,
+      language: "en",
+      federatedRoots: [{ paths: host, host: "H".repeat(ORIENTATION_HOST_MAX + 20) }],
+    });
+    // An approval goes in a store of its own: beside a task in progress that
+    // long, the section's share holds the task and counts the approval.
+    const approvals = await setupSeparatePaths();
+    await placePendingApproval(approvals, {
+      id: APPR(b32(63)),
+      sessionId: sid,
+      kind: long("A"),
+      reason: long("R"),
+    });
+    const approval = await renderOrientation({ paths: approvals, nowIso: NOW, language: "en" });
+    for (const [c, text] of [
+      ["L", body],
+      ["D", body],
+      ["T", body],
+      ["K", body],
+      ["A", approval.body],
+      ["R", approval.body],
+    ] as const) {
+      expect(text).toContain(`${c.repeat(ORIENTATION_TEXT_MAX - 1)}…`);
+      expect(text).not.toContain(c.repeat(ORIENTATION_TEXT_MAX));
+    }
+    expect(body).toContain(`> hosts: local, ${"H".repeat(ORIENTATION_HOST_MAX - 1)}…`);
+    expect(body).not.toContain("H".repeat(ORIENTATION_HOST_MAX));
+  });
+
+  it("never ends a cut inside a surrogate pair", async () => {
+    const paths = await setupSeparatePaths();
+    const sid = SES(b32(5));
+    // The cut keeps TEXT_MAX - 1 code units; the wide character straddles that point.
+    const title = `${"a".repeat(ORIENTATION_TEXT_MAX - 2)}${WIDE}tail`;
+    await placeSession(
+      paths,
+      { id: sid, status: "completed", startedAt: at(2), endedAt: at(1) },
+      decisionLine(sid, nextEvt(), DEC(b32(70)), title, at(1.5)),
+    );
+    const { body } = await renderOrientation({ paths, nowIso: NOW, language: "en" });
+    expect(body).toContain(`${"a".repeat(ORIENTATION_TEXT_MAX - 2)}…`);
+    expect(body).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(body).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  it("shows every entry when all of them fit, though the shorter list with its +N would not", async () => {
+    const make = async (pathUnits: number) => {
+      const paths = await setupSeparatePaths();
+      await placeSession(paths, {
+        id: SES(b32(80)),
+        status: "completed",
+        startedAt: at(2),
+        endedAt: at(1),
+        label: "S",
+        relatedFiles: [`p/${"x".repeat(pathUnits)}`, "zz"],
+      });
+      return (await renderOrientation({ paths, nowIso: NOW, language: "en" })).body;
+    };
+    const share = (body: string): number =>
+      body.indexOf("\n\n## Recent direction") - body.indexOf("## Where you are now") + 1;
+    // Size the path so the whole line meets the share exactly; a prefix with
+    // "(... +1 more)" in place of ", zz" is ten code units longer.
+    const probe = await make(10);
+    const units = 10 + ORIENTATION_SECTION_BUDGET.where - share(probe);
+    const body = await make(units);
+    expect(share(body)).toBe(ORIENTATION_SECTION_BUDGET.where);
+    expect(body).toContain(`p/${"x".repeat(units)}, zz\n`);
+    expect(body).not.toContain("(... +1 more)");
+  });
+
+  it("fits the newest recent session before keeping room to count the older ones", async () => {
+    const make = async (pathUnits: number, withOlder: boolean) => {
+      const paths = await setupSeparatePaths();
+      await placeSession(paths, {
+        id: SES(b32(81)),
+        status: "completed",
+        startedAt: at(2),
+        endedAt: at(1),
+        label: "new",
+        relatedFiles: [`q/${"y".repeat(pathUnits)}`],
+      });
+      if (withOlder) {
+        await placeSession(paths, {
+          id: SES(b32(82)),
+          status: "completed",
+          startedAt: at(4),
+          endedAt: at(3),
+          label: "old",
+        });
+      }
+      return (await renderOrientation({ paths, nowIso: NOW, language: "en" })).body;
+    };
+    const share = (body: string): number =>
+      body.indexOf("\n\n## What is in flight") - body.indexOf("## Recent direction") + 1;
+    // The newest alone comes five short of the share, so a line counting the
+    // older session would not fit beside it.
+    const units = 10 + ORIENTATION_SECTION_BUDGET.recent - 5 - share(await make(10, false));
+    const body = await make(units, true);
+    expect(body).toContain(`  - Changed: q/${"y".repeat(units)}\n`);
+    expect(body).toContain(`\n- ${viewStrings("en").orientation.recentOverflow(1)}\n`);
+  });
+
+  it("caps the hosts line at the list cap and counts the rest", async () => {
+    const paths = await setupSeparatePaths();
+    const federatedRoots: { paths: BasouPaths; host: string }[] = [];
+    for (let h = 0; h < ORIENTATION_LIST_MAX + 2; h++) {
+      const hostPaths = await setupSeparatePaths();
+      await placeSession(hostPaths, {
+        id: SES(b32(90 + h)),
+        status: "completed",
+        startedAt: at(5),
+      });
+      federatedRoots.push({ paths: hostPaths, host: `h${String(h).padStart(2, "0")}` });
+    }
+    const { body } = await renderOrientation({
+      paths,
+      nowIso: NOW,
+      language: "en",
+      federatedRoots,
+    });
+    const shown = Array.from(
+      { length: ORIENTATION_LIST_MAX },
+      (_, h) => `h${String(h).padStart(2, "0")}`,
+    );
+    expect(body).toContain(`> hosts: local, ${shown.join(", ")} (+2 more)\n`);
+  });
+
+  it("counts every changed file a recent session left out, not only those past its first three", async () => {
+    const paths = await setupSeparatePaths();
+    await placeSession(paths, {
+      id: SES(b32(83)),
+      status: "completed",
+      startedAt: at(2),
+      endedAt: at(1),
+      label: "files only",
+      relatedFiles: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"],
+    });
+    const { body } = await renderOrientation({ paths, nowIso: NOW, language: "en" });
+    expect(body).toContain("  - Changed: a.ts, b.ts, c.ts (... +2 more)\n");
   });
 });

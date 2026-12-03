@@ -3,6 +3,52 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Changed
+
+- **`basou orient` holds the position to a budget of 8,000 UTF-16 code units**
+  (a JavaScript string's length, trailing newline included; the telemetry
+  `--verbose` appends is outside it), and so to 24,000 UTF-8 bytes. A session-start hook hands this same text to an agent session,
+  and Claude Code was observed to pass a hook's output whole only up to 10,000
+  code units: past that it saved the output to a file and passed the session
+  its first two kilobytes or so, which left out the forward section and the
+  freshness verdict. A workspace with some eighty planned tasks had reached
+  more than 54,000.
+  - **Planned tasks are counted, not listed.** They were listed twice -- under
+    "What is in flight" and again under "Where you are heading" -- and were
+    nine tenths of such a position. The tasks heading now counts both kinds,
+    `### In-flight tasks (in_progress 1, planned 80)`, and lists only the
+    tasks in progress; the forward section says how many are planned and that
+    `basou task list --status planned` lists them. With none in progress and
+    some planned, the line under the heading is `(no tasks in progress)`.
+    What the forward section falls back to when nothing gives a direction is
+    decided as before, by whether any task is planned.
+  - **Each section has a share of the budget** and fills it in a fixed order
+    -- paths, recent sessions, tasks in progress, pending approvals, suspect
+    sessions, open tracks, host names. Each list stops at its first entry
+    that does not fit and says how many it left out (`... +3 more`, with the
+    command that lists them where there is one); the next list takes what
+    room is left. The recent-direction digest of a session now also counts
+    the changed files past the three it shows. The lines a section always
+    carries stay whatever the share: the headings and their counts, the latest
+    session and decision with their notes, the newest recent session, the
+    recorded next step, and the freshness verdict.
+  - **Recorded texts are cut where they were not.** A session label, a
+    decision or track title, a task title and an approval's kind and reason
+    are shown up to 200 code units, a host label up to 40; a list, host
+    labels included, shows up to ten entries before it says how many more. A cut never ends inside a
+    surrogate pair.
+  - **The recorded next step is shown up to 1,000 code units** in the forward
+    section, where it was cut at 200. The recent-direction digest still cuts
+    notes and decision titles at 200.
+  - Unchanged: the in-flight count `basou orient --quiet` and `basou refresh`
+    print and `refresh --json` carries as `orientation.inFlightTaskCount`, and
+    the count `basou view` shows, still add planned and in-progress tasks
+    together; the sections keep their order; `handoff.md` still lists every
+    planned and in-progress task under "Work to do next", and `decisions.md`
+    every decision.
+
 ## 1.2.0 — 2026-11-30
 
 ### Added
