@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { promisify } from "node:util";
 import {
   basouPaths,
@@ -1625,6 +1625,36 @@ describe("decision cross-project linked_files guardrail (warn-only)", () => {
     const warnings = await captureLinking(repo, ["src/x.ts"]);
     expect(warnings).not.toContain(OUTSIDE);
     expect(warnings).not.toContain(CWD_ONLY);
+  });
+
+  it("lists a relative linked file found outside the source roots as passed, not as found", async () => {
+    const repo = await repoWithSourceRoots();
+    const sibling = `${repo}-sibling`;
+    await mkdir(sibling, { recursive: true });
+    try {
+      await writeFile(join(sibling, "x.md"), "x");
+      const passed = `../${basename(sibling)}/x.md`;
+      const warnings = await captureLinking(repo, [passed]);
+      expect(warnings).toContain(`${OUTSIDE}: ${passed} `);
+      expect(warnings).not.toContain(join(sibling, "x.md"));
+    } finally {
+      await rm(sibling, { recursive: true, force: true });
+    }
+  });
+
+  it("counts and lists each linked file once, however often it is passed", async () => {
+    const repo = await repoWithSourceRoots();
+    await mkdir(join(repo, "docs"), { recursive: true });
+    await writeFile(join(repo, "docs", "Y.md"), "x");
+    const warnings = await captureLinking(join(repo, "docs"), [
+      "Y.md",
+      "Y.md",
+      "/etc/hosts",
+      "/etc/hosts",
+    ]);
+    expect(warnings).toContain("basou: 1 linked file(s) are found from this directory");
+    expect(warnings).toContain("(missing): Y.md -- ");
+    expect(warnings).toContain(`basou: 1 linked file(s) resolve ${OUTSIDE}: /etc/hosts `);
   });
 
   it("does not warn for a symlink in the repository that points outside it", async () => {

@@ -14,12 +14,14 @@ All notable changes to **basou** are recorded here. The project follows
   then each declared source root), not from the directory the command ran
   in. A relative file found only from that directory, which `decisions.md`
   shows as `(missing)`, now gets a line on stderr saying so, while it can
-  still be passed again. The path is stored as passed, as before.
-- **A symlink in the repository that points elsewhere is no longer taken
-  for another project's file.** The import warning, the note in
-  `basou orient`, and the linked-file warning count a file that is a
+  still be passed again. The path is stored as passed, as before. Both
+  warnings count and list each path once, however often it is passed.
+- **A file under a source root that is itself a symlink pointing elsewhere
+  is no longer taken for another project's file.** The import warning, the
+  note in `basou orient`, and the linked-file warning count a file that is a
   symlink in-root when either where it sits or what it points at is under a
-  source root; before, only what it pointed at counted.
+  source root; before, only what it pointed at counted. A file below a
+  directory symlink is still judged by where the directory points.
 
 ## 1.4.0 — 2026-12-04
 

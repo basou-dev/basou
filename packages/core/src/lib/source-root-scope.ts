@@ -115,10 +115,11 @@ function isUnder(child: string, parent: string): boolean {
  * `source_roots`.
  *
  * A file is in-root when its realpath is a root or lies below one, or, for a
- * file that is a symlink, when where it sits (its directory's realpath with
- * its own name kept) is: a symlink inside the repository that points outside
- * is the repository's file, and a symlink outside that points inside is one
- * of its files too. A name that begins with two dots is a name, not a step:
+ * file that is itself a symlink, when where it sits (its directory's realpath
+ * with its own name kept) is: a symlink under a source root that points
+ * outside every root counts as in-root, and so does a symlink outside them
+ * that points under one. A directory symlink on the way is still followed, so
+ * a file below one is judged by where the directory points. A name that begins with two dots is a name, not a step:
  * `..notes` or `..cache/x.ts` directly under a root is inside it, while `..`
  * and `../x` are outside.
  *

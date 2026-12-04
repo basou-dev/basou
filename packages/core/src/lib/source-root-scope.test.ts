@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe("classifyFilesBySourceRoot", () => {
-  it("returns everything in-root for an absent source_roots list (solo project)", async () => {
+  it("takes the repository root as the only root for an absent source_roots list (solo project)", async () => {
     const result = await classifyFilesBySourceRoot({
       files: ["~/outside/blog.md", "in-master.md"],
       workingDirectory: masterRoot,
@@ -40,8 +40,8 @@ describe("classifyFilesBySourceRoot", () => {
       masterRoot,
       homedir,
     });
-    // Absent roots ⇒ effective root is the repo root; only files under it are
-    // in-root, but the bias keeps the unresolved-vs-root call conservative.
+    // Absent roots ⇒ the effective root is the repo root: a file under it is
+    // in-root, and one outside it is out-of-root.
     expect(result.outOfRoot).toEqual(["~/outside/blog.md"]);
     expect(result.inRoot).toContain("in-master.md");
   });

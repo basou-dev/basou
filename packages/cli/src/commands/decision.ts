@@ -255,6 +255,9 @@ async function warnLinkedFiles(input: {
   repositoryRoot: string;
 }): Promise<void> {
   if (input.linkedFiles.length === 0) return;
+  // Each path is counted and listed once, however many times (or decisions)
+  // name it.
+  const files = [...new Set(input.linkedFiles)];
   const PATH_SAMPLE = 5;
   // Printed to a terminal: see `displayPath`.
   const sampleOf = (files: readonly string[]): string => {
@@ -267,11 +270,9 @@ async function warnLinkedFiles(input: {
     const home = homedir();
     const bases = await linkedFileBases(input.paths);
     located = new Map();
-    for (const file of input.linkedFiles) {
-      if (!located.has(file)) located.set(file, await locateLinkedFile(file, bases, home));
-    }
+    for (const file of files) located.set(file, await locateLinkedFile(file, bases, home));
     const cwdOnly: string[] = [];
-    for (const file of input.linkedFiles) {
+    for (const file of files) {
       if (located.get(file) !== null) continue;
       const expanded = expandTilde(file, home);
       if (isAbsolute(expanded)) continue;
@@ -298,7 +299,7 @@ async function warnLinkedFiles(input: {
     // the manifest).
     const manifest = await readManifest(input.paths);
     if ((manifest.import?.source_roots?.length ?? 0) === 0) return;
-    const subjects = input.linkedFiles.map((file) => located.get(file) ?? file);
+    const subjects = files.map((file) => located.get(file) ?? file);
     const scope = await classifyFilesBySourceRoot({
       files: subjects,
       workingDirectory: input.cwd,
@@ -308,7 +309,8 @@ async function warnLinkedFiles(input: {
     });
     if (scope.outOfRoot.length === 0) return;
     const outside = new Set(scope.outOfRoot);
-    const outOfRoot = input.linkedFiles.filter((_, i) => outside.has(subjects[i] as string));
+    // Listed as passed, not as found.
+    const outOfRoot = files.filter((_, i) => outside.has(subjects[i] as string));
     console.error(
       `basou: ${outOfRoot.length} linked file(s) resolve outside this project's source_roots: ${sampleOf(outOfRoot)} — this decision may belong to another project.`,
     );
@@ -488,10 +490,11 @@ export async function doRunDecisionCapture(
   const raw = await readCaptureInput(options, ctx);
   const { decisions } = parseCaptureInput(raw);
 
-  // Cross-project guardrail (warn-only): surface linked files that resolve
-  // outside the declared source_roots, before the dry-run early-return so a
-  // preview shows it too. The helper reads the manifest internally and degrades
-  // silently on any failure, so it never blocks the write.
+  // Linked-file guardrails (warn-only): surface linked files that resolve
+  // outside the declared source_roots, and relative ones that decisions.md will
+  // show as (missing), before the dry-run early-return so a preview shows them
+  // too. The helper reads the manifest internally and degrades silently on any
+  // failure, so it never blocks the write.
   await warnLinkedFiles({
     linkedFiles: decisions.flatMap((d) => d.linked_files ?? []),
     cwd,
