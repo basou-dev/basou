@@ -62,6 +62,12 @@ All notable changes to **basou** are recorded here. The project follows
   two readings (`git status` and the untracked files). The other `GIT_*`
   variables a caller has set still do not reach git. The `session-start` hook
   now checks `.basou/tmp` before it runs git, as the write at its end did.
+- **`basou run` records a file the run copied when `diff.renames` is `copy`
+  or `copies`.** git reports such a file as a copy (`C`) of the one it came
+  from, and a copy was dropped, so the new file was in neither the run's
+  `file_changed` events nor its `related_files`. It is now recorded as
+  `added` at its new name, which is what `added` already means: the path is
+  new. The set of `change_type` values is unchanged.
 
 ## 1.4.0 — 2026-12-04
 

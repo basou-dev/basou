@@ -10,7 +10,9 @@ import { isGitNotFound, safeSimpleGit } from "./snapshot.js";
  * four classes to keep the event payload shape narrow. A typechange (the path
  * changed its object type -- a regular file, a symlink, a submodule -- such as a
  * file replaced by a symlink) is reported as `modified`: the path exists on
- * both sides and what it holds changed. Copy / unmerged entries are dropped.
+ * both sides and what it holds changed. A copy is reported as `added` at its
+ * new path: that path is new, which is what `added` says. Unmerged and unknown
+ * entries are dropped.
  */
 export type FileChangeStatus = "added" | "modified" | "deleted" | "renamed";
 
@@ -50,7 +52,8 @@ export type DiffResult = {
  * Special cases:
  * - `baseRef === headRef` short-circuits to an empty result
  * - a typechange is reported as `modified`
- * - copy / unmerged / unknown status codes are skipped
+ * - a copy is reported as `added` at its new path
+ * - unmerged / unknown status codes are skipped
  *
  * @param repoRoot absolute path to the git repository root
  * @param baseRef base ref (e.g. session-start HEAD sha)
@@ -323,6 +326,13 @@ function parseDiffNameStatus(raw: string): FileChange[] {
     if (code.startsWith("R")) {
       if (second === undefined || second.length === 0) continue;
       changes.push({ path: second, status: "renamed", old_path: first });
+    } else if (code.startsWith("C")) {
+      // A copy (git reports one only when `diff.renames` is `copy` or
+      // `copies`) adds its new path; the path it was copied from stays, and is
+      // reported on its own line if it changed too. Skipping it left a file
+      // the diff created out of every record.
+      if (second === undefined || second.length === 0) continue;
+      changes.push({ path: second, status: "added" });
     } else if (code === "A") {
       changes.push({ path: first, status: "added" });
     } else if (code === "M" || code === "T") {
@@ -336,8 +346,8 @@ function parseDiffNameStatus(raw: string): FileChange[] {
     } else if (code === "D") {
       changes.push({ path: first, status: "deleted" });
     }
-    // C / U / X (copy / unmerged / unknown) are skipped: the file_changed
-    // status enum does not cover them.
+    // U / X (unmerged / unknown) are skipped: the file_changed status enum
+    // does not cover them.
   }
   return changes;
 }
