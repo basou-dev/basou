@@ -5,6 +5,25 @@ All notable changes to **basou** are recorded here. The project follows
 
 ## Unreleased
 
+### Changed
+
+- **`handoff.md` no longer says no task is pending when a task file could not
+  be read.** "Work to do next" says `(tasks on record, some unreadable --
+  pending unknown)` when no readable task is open but a task file could not be
+  read, and adds `(and N task files could not be read -- what they hold is
+  unknown)` under a list of pending tasks, as `basou orient` does for tasks in
+  flight. Before, handoff folded this state into `(no pending tasks)`, as
+  orient did before 0.45.0; a task file that cannot be read may hold an open
+  task, and `handoff.md` is read by others who cannot tell. Where every task
+  file is read and none is open, handoff still says `(no pending tasks)` and
+  orient `(tasks on record, none in flight)`: 0.45.0 kept that difference on
+  purpose, and it stays.
+- **An import that finds its source log shrank no longer recommends
+  `--force`.** It says the session keeps what it recorded, and that `--force`
+  would rebuild it from the shorter log under a new id, losing what the log no
+  longer holds. The count of shrunk sources, `--json`, and what `--force` does
+  are unchanged.
+
 ### Fixed
 
 - **A decision's linked file is looked for where `decisions.md` looks for
