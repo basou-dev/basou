@@ -40,6 +40,23 @@ All notable changes to **basou** are recorded here. The project follows
     spot (`/board?live=1`) has no previous record and draws none of the
     moves or the marks.
 
+- **`basou board guide` makes every `http` observation in one block.** It
+  used to give each observation a block of its own, after a block that wrote
+  the script that reads what a GET got, so a board of many such observations
+  asked for as many runs, and each asked for its URL again even when another
+  observation had just got it. Now one block writes the script, then, for
+  each URL in the order it is first declared, makes its GET once and right
+  after it reads what it got for each observation that declares it, and
+  prints one JSON object of the entries by key, whose entries go under
+  `observed` as they are. The GETs are made one after another, never at
+  once, since requests made at once to one host can be answered 429; the
+  guide says how long the block may take (20 seconds for each URL) so that
+  the shell tool's time limit can be set longer. A shell that stops at a
+  failing command still makes every observation, and an observation whose
+  read printed nothing is left out of the object, the guide saying to write
+  it with a null and why. The script itself, its name, and each entry are
+  the same as before; each observation's section still says what it reads.
+
 ## 1.3.1 — 2026-12-03
 
 ### Changed
