@@ -91,6 +91,9 @@ export const BOARD_HTML = `<!doctype html>
   table.matrix th.stage { font-weight: 400; font-size: 12px; text-align: center; min-width: 64px; }
   table.matrix th.stage b { display: block; font-size: 13px; }
   table.matrix td.cell { text-align: center; font-size: 18px; line-height: 1; }
+  /* How many lanes are done at each stage, under the lanes. */
+  table.matrix tr.reached th, table.matrix td.reached { border-top: 1px solid var(--border); font-size: 12px; }
+  table.matrix td.reached { text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .stage-meanings { display: none; list-style: none; padding: 0; margin: 6px 0 0; font-size: 12px; color: var(--fg-2); }
   /* Drawn only below about 600px, by the rule below. */
   tr.source { display: none; }
@@ -102,6 +105,7 @@ export const BOARD_HTML = `<!doctype html>
     table.matrix th.stage { min-width: 0; padding: 4px 2px; }
     table.matrix th.stage .meaning { display: none; }
     table.matrix td.cell { font-size: 16px; padding: 4px 2px; }
+    table.matrix td.reached { padding: 4px 2px; white-space: normal; }
     table.matrix th:first-child { max-width: 10em; overflow-wrap: anywhere; }
     .stage-meanings { display: block; }
     /* A table wider than the page scrolls; its notes wrap at the width of
@@ -141,6 +145,7 @@ export const BOARD_HTML = `<!doctype html>
   .chip.live { background: var(--chip-live); }
   .chip.blocked { background: var(--chip-blocked); }
   .chip.unverified { background: var(--chip-unverified); }
+  .chip.method { background: var(--chip-blocked); font-weight: 400; }
   .muted { color: var(--fg-2); }
   .sub { font-size: 12px; color: var(--fg-2); overflow-wrap: anywhere; }
   ul.sub { margin: 0; padding-left: 18px; }
@@ -382,6 +387,25 @@ export const BOARD_HTML = `<!doctype html>
     return num(m.value) + (typeof m.value === 'number' ? ' ' + m.unit : '');
   }
   function signed(n) { return (n > 0 ? '+' : '') + num(n); }
+  // A ratio as a percentage, to a tenth of a percent: one too small to show
+  // so is said to be under a tenth.
+  function percent(r) {
+    if (r === null || r === undefined) return S.tiles.notMeasured;
+    var p = r * 100;
+    if (p !== 0 && Math.abs(p) < 0.1) return (p < 0 ? '>-0.1' : '<0.1') + '%';
+    return p.toLocaleString('en-US', { maximumFractionDigits: 1 }) + '%';
+  }
+  // The sections of a record's measurement whose method changed since the
+  // previous record, by name (none for the board measured now).
+  function methodsChanged(b) {
+    var out = Object.create(null);
+    ((b.footnotes && b.footnotes.methods_changed) || []).forEach(function (m) { out[m.section] = m; });
+    return out;
+  }
+  // The mark on a section's heading when its method changed.
+  function methodChip(b, name) {
+    return methodsChanged(b)[name] ? el('span', { class: 'chip method', text: S.record.methodChanged }) : null;
+  }
   // A state's name in the page's language, or the state as it is written when
   // the page does not know it (one a later basou gives): a name such as
   // toString is a state like any other, not a key of every object.
@@ -393,9 +417,11 @@ export const BOARD_HTML = `<!doctype html>
     s.textContent = message || '';
     s.className = isErr ? 'err' : '';
   }
-  function section(title, isReported, children) {
+  // mark: a node beside the title (a chip), or null.
+  function section(title, isReported, children, mark) {
     var h = el('h2', { text: title });
     if (isReported) h.appendChild(reported());
+    if (mark) h.appendChild(mark);
     return el('section', null, [h].concat(children));
   }
 
@@ -505,19 +531,29 @@ export const BOARD_HTML = `<!doctype html>
     var s = b.summary;
     var tiles = el('div', { class: 'tiles' });
     var labels = {
-      live_lanes: S.tiles.liveLanes, blocked: S.tiles.blocked, unverified: S.tiles.unverified,
-      open_tracks: S.tiles.openTracks, sessions: S.tiles.sessions, turns: S.tiles.turns
+      live_lanes: S.tiles.liveLanes, blocked: S.tiles.blocked, shelved: S.tiles.shelved,
+      part: S.tiles.part, unverified: S.tiles.unverified, open_tracks: S.tiles.openTracks,
+      decisions: S.tiles.decisions, sessions: S.tiles.sessions, turns: S.tiles.turns
     };
+    // The section of the measurement each tile measured by, when its method
+    // changed since the previous record.
+    var changed = methodsChanged(b);
+    var methodOf = { open_tracks: 'trail', decisions: 'trail', sessions: 'integrity' };
     s.tiles.forEach(function (t) {
-      var sub = null;
-      if (t.key === 'live_lanes') sub = fill(S.tiles.liveLanesOf, { n: t.detail });
+      var subs = [];
+      if (t.key === 'live_lanes') subs.push(fill(S.tiles.liveLanesOf, { n: t.detail }));
       if (t.key === 'sessions' && t.detail !== null && t.detail !== undefined) {
-        sub = fill(S.tiles.sessionsNotVerified, { n: num(t.detail) });
+        subs.push(fill(S.tiles.sessionsNotVerified, { n: num(t.detail) }));
       }
+      if (t.key === 'decisions' && t.detail !== null && t.detail !== undefined) {
+        subs.push(fill(S.tiles.decisionsLive, { n: num(t.detail) }));
+      }
+      if (typeof t.delta === 'number') subs.push(fill(S.tiles.sincePrevious, { delta: signed(t.delta) }));
+      if (methodOf[t.key] && changed[methodOf[t.key]]) subs.push(S.record.methodChanged);
       var k = el('div', { class: 'k', text: labels[t.key] || t.key });
       if (t.reported) k.appendChild(reported());
       tiles.appendChild(el('div', { class: 'tile', 'data-tile': t.key }, [
-        k, el('div', { class: 'v', text: num(t.value) }), sub === null ? null : el('div', { class: 's', text: sub })
+        k, el('div', { class: 'v', text: num(t.value) }), subs.length === 0 ? null : el('div', { class: 's', text: subs.join(DOT) })
       ]));
     });
     return section(S.sections.summary, false, [el('div', null, [prose(s.text), reported()]), tiles]);
@@ -676,24 +712,33 @@ export const BOARD_HTML = `<!doctype html>
   }
   // Where labels beside marks go: each kept inside the chart, centred on its mark
   // or just after it, and in the first of the rows where it does not run into
-  // another (the last row when none has room). A test lifts this function.
+  // another. Where no row has room for a label, its short form (the
+  // milestone's number in the list under the charts) goes in the first row
+  // with room for that; where none has room even for that, it is not drawn
+  // (row -1), never drawn over another: the title of its mark (on the running
+  // total, of its day) names it, and the list keeps it. A test lifts this
+  // function.
   function placeLabels(items, rows, centred) {
     var min = CHART.left;
     var max = CHART.w - CHART.right;
     var taken = [];
     for (var r = 0; r < rows; r++) taken.push([]);
-    return items.map(function (it) {
-      var w = labelWidth(it.text);
-      var x0 = centred ? it.x - w / 2 : it.x + 4;
-      if (x0 + w > max) x0 = centred ? max - w : it.x - 4 - w;
+    var put = function (x, text) {
+      var w = labelWidth(text);
+      var x0 = centred ? x - w / 2 : x + 4;
+      if (x0 + w > max) x0 = centred ? max - w : x - 4 - w;
       if (x0 < min) x0 = min;
-      var row = rows - 1;
       for (var k = 0; k < rows; k++) {
         var free = taken[k].every(function (s) { return x0 + w + 6 <= s[0] || x0 >= s[1] + 6; });
-        if (free) { row = k; break; }
+        if (free) {
+          taken[k].push([x0, x0 + w]);
+          return { x: x0, row: k, text: text };
+        }
       }
-      taken[row].push([x0, x0 + w]);
-      return { x: x0, row: row, text: it.text };
+      return null;
+    };
+    return items.map(function (it) {
+      return put(it.x, it.text) || (it.short === undefined ? null : put(it.x, it.short)) || { x: it.x, row: -1, text: it.text };
     });
   }
   function dayIndex(days, date) {
@@ -714,19 +759,20 @@ export const BOARD_HTML = `<!doctype html>
       svg('title', { text: days[0].date })
     ]));
     var marks = [];
-    milestones.forEach(function (m) {
+    // Each milestone by its number in the list under the charts, too.
+    milestones.forEach(function (m, n) {
       var i = dayIndex(days, m.date);
       if (i === -1) return;
       var x = dayX(i, days.length);
-      marks.push({ x: x, text: m.label });
+      marks.push({ x: x, text: m.label, short: String(n + 1) });
       nodes.push(svg('circle', { class: 'dot', cx: x, cy: mid, r: 5 }, [
-        svg('title', { text: m.date + '  ' + m.label + '  ' + m.ref })
+        svg('title', { text: (n + 1) + '. ' + m.date + '  ' + m.label + '  ' + m.ref })
       ]));
     });
     // Rows above and below the line, nearest first.
     var rowY = [mid - 12, mid + 22, mid - 26, mid + 36];
     placeLabels(marks, rowY.length, true).forEach(function (p) {
-      nodes.push(svg('text', { class: 'ms-label', x: p.x, y: rowY[p.row], text: p.text }));
+      if (p.row !== -1) nodes.push(svg('text', { class: 'ms-label', x: p.x, y: rowY[p.row], text: p.text }));
     });
     return el('figure', null, [
       el('figcaption', { text: S.effort.milestones }),
@@ -774,9 +820,21 @@ export const BOARD_HTML = `<!doctype html>
   }
 
   // The running total of active time, with the milestones as dashed lines.
+  // Their labels go in a band over the plot, which the line never enters, and
+  // each day's title names the milestones on it, for a label not drawn.
   function cumulativeChart(days, milestones) {
-    var h = 200;
-    var top = 10;
+    var marks = [];
+    var onDay = Object.create(null);
+    milestones.forEach(function (m, n) {
+      var i = dayIndex(days, m.date);
+      if (i === -1) return;
+      marks.push({ x: dayX(i, days.length), text: m.label, short: String(n + 1) });
+      onDay[i] = (onDay[i] || '') + '  /  ' + (n + 1) + '. ' + m.label + '  ' + m.ref;
+    });
+    var labelRows = 4;
+    var labelBand = marks.length === 0 ? 0 : labelRows * 13 + 6;
+    var h = 200 + labelBand;
+    var top = 10 + labelBand;
     var base = h - 26;
     var last = 0;
     days.forEach(function (d) { if (d.cumulative !== null) last = Math.max(last, hours(d.cumulative)); });
@@ -784,16 +842,11 @@ export const BOARD_HTML = `<!doctype html>
     var max = Math.ceil(Math.max(last, 1) / step) * step;
     var y = function (ms) { return base - hours(ms) / max * (base - top); };
     var nodes = yAxis(top, base, max, step, function (v) { return v + 'h'; });
-    var marks = [];
-    milestones.forEach(function (m) {
-      var i = dayIndex(days, m.date);
-      if (i === -1) return;
-      var x = dayX(i, days.length);
-      marks.push({ x: x, text: m.label });
-      nodes.push(svg('line', { class: 'ms', x1: x, x2: x, y1: top, y2: base }));
+    marks.forEach(function (mk) {
+      nodes.push(svg('line', { class: 'ms', x1: mk.x, x2: mk.x, y1: top, y2: base }));
     });
-    placeLabels(marks, 4, false).forEach(function (p) {
-      nodes.push(svg('text', { class: 'ms-label', x: p.x, y: top + 10 + p.row * 13, text: p.text }));
+    placeLabels(marks, labelRows, false).forEach(function (p) {
+      if (p.row !== -1) nodes.push(svg('text', { class: 'ms-label', x: p.x, y: 20 + p.row * 13, text: p.text }));
     });
     var path = '';
     for (var i = 0; i < days.length; i++) {
@@ -804,7 +857,7 @@ export const BOARD_HTML = `<!doctype html>
     var band = plotWidth() / days.length;
     days.forEach(function (d, i) {
       nodes.push(svg('rect', { class: 'hit', x: CHART.left + i * band, y: top, width: band, height: base - top }, [
-        svg('title', { text: fill(S.effort.cumulativeDetail, { date: d.date, total: hm(d.cumulative) }) })
+        svg('title', { text: fill(S.effort.cumulativeDetail, { date: d.date, total: hm(d.cumulative) }) + (onDay[i] || '') })
       ]));
     });
     nodes = nodes.concat(xAxis(days, base));
@@ -888,13 +941,13 @@ export const BOARD_HTML = `<!doctype html>
       ? el('p', { class: 'muted', text: S.effort.milestonesNotRead })
       : e.milestones.length === 0
       ? el('p', { class: 'muted', text: S.effort.noMilestones })
-      : el('ul', null, e.milestones.map(function (m) {
+      : el('ol', { class: 'milestones' }, e.milestones.map(function (m) {
           return el('li', null, [m.date + '  ', el('b', { text: m.label }), el('span', { class: 'muted', text: '  ' + m.ref })]);
         })));
     // With no Codex session at all, its column is not a measurement that failed.
     var noCodex = e.active_ms.codex === null && union !== null;
     if (e.weeks && e.weeks.length > 0) children.push(weeksTable(e.weeks, noCodex));
-    return section(S.sections.effort, false, children);
+    return section(S.sections.effort, false, children, live ? null : methodChip(b, 'effort'));
   }
 
   function matrix(b) {
@@ -929,6 +982,16 @@ export const BOARD_HTML = `<!doctype html>
         return el('td', { class: 'cell' + (c.moved_from ? ' moved' : ''), title: title, 'data-state': c.state }, [mark]);
       })));
     });
+    // How many lanes are done at each stage, with those partly done beside
+    // them: what the summary's tiles count of one stage, here of each.
+    if (x.reached && x.reached.length === x.stages.length) {
+      rows.push(el('tr', { class: 'reached' }, [el('th', { text: S.matrix.reached })].concat(x.reached.map(function (r) {
+        return el('td', { class: 'reached', 'data-stage': r.stage, title: fill(S.matrix.reachedTitle, { stage: r.stage, done: r.done, part: r.part }) }, [
+          String(r.done),
+          r.part > 0 ? el('span', { class: 'muted' }, [' +' + r.part, el('span', { class: 'st part' })]) : null
+        ]);
+      }))));
+    }
     children.push(el('div', { class: 'scroll' }, [el('table', { class: 'matrix' }, [head].concat(rows))]));
     // What each stage means, drawn where a narrow screen gives a stage its id
     // alone (and hidden where the heads say it).
@@ -962,11 +1025,19 @@ export const BOARD_HTML = `<!doctype html>
   function lanes(b) {
     return section(S.sections.lanes, false, b.lanes.map(function (lane) {
       var head = el('h3', { text: lane.name });
+      // Every lane has a mark: in operation, or else the furthest stage done
+      // or begun (none: not started), titled with what the stage means.
       if (lane.flags.live) head.appendChild(el('span', { class: 'chip live', text: S.lane.live }));
+      else {
+        head.appendChild(lane.now === null
+          ? el('span', { class: 'chip stage', text: stateName('none') })
+          : el('span', { class: 'chip stage', title: lane.now.meaning, text: lane.now.stage + ' ' + stateName(lane.now.state) }));
+      }
       if (lane.flags.blocked) head.appendChild(el('span', { class: 'chip blocked', text: S.lane.blocked }));
+      if (lane.flags.shelved) head.appendChild(el('span', { class: 'chip shelved', text: S.lane.shelved }));
       if (lane.flags.unverified) head.appendChild(el('span', { class: 'chip unverified', text: S.lane.unverified }));
       // The marks are counted from the cells, which the judge reported.
-      if (lane.flags.live || lane.flags.blocked || lane.flags.unverified) head.appendChild(reported());
+      head.appendChild(reported());
       var body = [head];
       if (lane.about) body.push(el('div', { class: 'muted', text: lane.about }));
       body.push(el('div', null, [
@@ -1041,7 +1112,7 @@ export const BOARD_HTML = `<!doctype html>
       var bar = el('div', { class: 'bar' }, [el('span', { style: 'width: ' + (share * 100) + '%' })]);
       var part = function (p) { return p.id + ' ' + num(p.value) + (p.unit ? ' ' + p.unit : ''); };
       return el('tr', null, [
-        el('td', { text: r.label }), el('td', { text: num(r.value) }), el('td', null, [bar]),
+        el('td', { text: r.label }), el('td', { class: 'n', title: r.value === null ? num(null) : String(r.value), text: percent(r.value) }), el('td', null, [bar]),
         el('td', { class: 'muted', text: part(r.numerator) + ' / ' + part(r.denominator) })
       ]);
     });
@@ -1084,6 +1155,16 @@ export const BOARD_HTML = `<!doctype html>
       items.push(el('li', null, [el('b', { text: S.footnotes.notMeasured }), el('ul', null, f.not_found.map(function (n) {
         return el('li', { text: n.at + ': ' + n.reason });
       }))]));
+    }
+    // The sections measured another way since the previous record.
+    var methods = f.methods_changed || [];
+    if (methods.length > 0) {
+      var version = function (v) { return v === null ? '-' : String(v); };
+      items.push(el('li', { 'data-methods': 'changed', text: fill(S.footnotes.methodsChanged, {
+        list: methods.map(function (m) {
+          return fill(S.footnotes.methodEntry, { section: m.section, before: version(m.before), after: version(m.after) });
+        }).join(', ')
+      }) }));
     }
     var build = f.measured_with.build === null ? '' : ' (' + f.measured_with.build + ')';
     items.push(el('li', { text: fill(S.footnotes.measuredWith, { basou: f.measured_with.basou, build: build }) }));
@@ -1166,14 +1247,22 @@ export const BOARD_HTML = `<!doctype html>
         return missing(at) || missing(at + '.' + field) ? S.tiles.notMeasured : '-';
       };
       var unmeasured = function (field, v, show) { return older ? '-' : value(field, v, show); };
+      // A count, with how much it moved since the previous record (on a
+      // record's page) in brackets after it, when it moved.
+      var count = function (field) {
+        var d = r.delta ? r.delta[field] : null;
+        return el('td', { class: 'n', 'data-field': field, text: num(r[field]) }, [
+          typeof d === 'number' && d !== 0 ? el('span', { class: 'muted', text: ' (' + signed(d) + ')' }) : null
+        ]);
+      };
       return el('tr', null, [
         el('td', { text: r.name === null ? r.path : r.name }),
         el('td', { text: value('branch', r.branch, String) }),
         el('td', { text: value('head', r.head, function (h) { return h.slice(0, 7); }) }),
         el('td', { text: value('last_commit', r.last_commit, when) }),
-        el('td', { class: 'n', text: num(r.commits) }),
-        el('td', { class: 'n', text: num(r.files) }),
-        el('td', { class: 'n', text: num(r.uncommitted) }),
+        count('commits'),
+        count('files'),
+        count('uncommitted'),
         el('td', { text: unmeasured('base', r.base, String) }),
         el('td', { class: 'n', text: value(older ? 'behind_main' : 'behind', r.behind, num) }),
         el('td', { class: 'n', text: unmeasured('ahead', r.ahead, num) }),
@@ -1188,21 +1277,25 @@ export const BOARD_HTML = `<!doctype html>
   // The repositories as the record measured them, by its version.
   function recordRepos(b) {
     var r = b.repos;
-    if (!r) return section(S.live.repos, false, [el('p', { class: 'muted', text: S.record.reposUnread })]);
+    if (!r) return section(S.live.repos, false, [el('p', { class: 'muted', text: S.record.reposUnread })], methodChip(b, 'repos'));
     var children = [reposTable(r.list, missingIn(b), !r.base_measured)];
     if (!r.base_measured) children.push(el('p', { class: 'muted', text: fill(S.record.notMeasuredByVersion, { version: r.record_version }) }));
-    return section(S.live.repos, false, children);
+    var moved = r.list.some(function (x) {
+      return x.delta && ['commits', 'files', 'uncommitted'].some(function (f) { return typeof x.delta[f] === 'number' && x.delta[f] !== 0; });
+    });
+    if (moved) children.push(el('p', { class: 'muted', text: S.record.reposDelta }));
+    return section(S.live.repos, false, children, methodChip(b, 'repos'));
   }
   // The components the record found, by the lanes its registry counts them
   // in, then those in no lane (folded), those not registered, and those gone.
   function recordComponents(b) {
     var c = b.components;
-    if (!c) return section(S.live.components, false, [el('p', { class: 'muted', text: S.record.componentsUnread })]);
+    if (!c) return section(S.live.components, false, [el('p', { class: 'muted', text: S.record.componentsUnread })], methodChip(b, 'components'));
     if (!c.measured) {
       return section(S.live.components, false, [
         el('p', { class: 'muted', text: S.record.componentsNotMeasured }),
         el('ul', null, c.reasons.map(function (reason) { return el('li', { text: reason }); }))
-      ]);
+      ], methodChip(b, 'components'));
     }
     var item = function (x) {
       var kinds = x.kinds === null ? S.record.notFound : x.kinds.join(', ');
@@ -1234,7 +1327,7 @@ export const BOARD_HTML = `<!doctype html>
     children.push(c.gone === null ? el('p', { class: 'muted', text: S.record.goneUnknown })
       : c.gone.length === 0 ? el('p', { class: 'muted', text: S.record.none })
       : el('ul', null, c.gone.map(function (key) { return el('li', null, [el('code', { text: key })]); })));
-    return section(S.live.components, false, children);
+    return section(S.live.components, false, children, methodChip(b, 'components'));
   }
   function liveTrail(l) {
     var t = l.trail;

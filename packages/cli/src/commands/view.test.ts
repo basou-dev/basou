@@ -1504,6 +1504,9 @@ describe("basou view: the board page", () => {
       "observedValue",
       "measureText",
       "signed",
+      "percent",
+      "methodsChanged",
+      "methodChip",
       "stateName",
       "section",
       "svg",
@@ -2493,6 +2496,8 @@ describe("basou view: the board page", () => {
       "table.matrix th.stage": "min-width: 0; padding: 4px 2px;",
       "table.matrix th.stage .meaning": "display: none;",
       "table.matrix td.cell": "font-size: 16px; padding: 4px 2px;",
+      // The row of lanes done takes no more room than a cell, and wraps.
+      "table.matrix td.reached": "padding: 4px 2px; white-space: normal;",
       // A long lane name wraps, in a column of a width it cannot pass.
       "table.matrix th:first-child": "max-width: 10em; overflow-wrap: anywhere;",
       ".stage-meanings": "display: block;",
@@ -2510,6 +2515,7 @@ describe("basou view: the board page", () => {
     for (const selector of [
       "table.matrix th.stage {",
       "table.matrix td.cell {",
+      "table.matrix td.reached {",
       ".stage-meanings {",
     ]) {
       const at = style.indexOf(selector);
@@ -2747,7 +2753,12 @@ describe("basou view: the board page", () => {
     const heads = (flags: Record<string, boolean>) =>
       call("lanes", { lanes: [lane(flags)] }).find((n) => n.tag === "h3");
     expect(heads({ blocked: true })[0]?.find((n) => n.className === "reported")).toHaveLength(1);
-    expect(heads({})[0]?.find((n) => n.className === "reported")).toHaveLength(0);
+    // A lane not started has its mark too, which the cells say.
+    const notStarted = heads({})[0];
+    expect(notStarted?.find((n) => n.className === "chip stage").map((n) => n.textContent)).toEqual(
+      [boardPageStrings("en").states.none],
+    );
+    expect(notStarted?.find((n) => n.className === "reported")).toHaveLength(1);
     const effort = call("effort", {
       effort: {
         start: "2026-04-28",
@@ -2926,6 +2937,13 @@ describe("basou view: the board page", () => {
     const [timeline, daily, total] = charts as [Node, Node, Node];
     // One dot on the line for the milestone within the days, and its label.
     expect(timeline.find((n) => n.attrs.class === "dot")).toHaveLength(1);
+    // Each by its number in the list under the charts, which is numbered.
+    expect(timeline.find((n) => n.attrs.class === "dot")[0]?.text()).toBe(
+      "1. 2026-05-01  Started  abc",
+    );
+    expect(
+      effort.find((n) => n.tag === "ol" && n.className === "milestones")[0]?.children,
+    ).toHaveLength(2);
     expect(timeline.text()).toContain("Started");
     expect(timeline.text()).not.toContain("Before");
     expect(effort.text()).toContain("Before");
@@ -2945,6 +2963,25 @@ describe("basou view: the board page", () => {
     const line = total.find((n) => n.tag === "path")[0] as Node;
     expect(line.attrs.d?.trim().split(" L").length).toBe(2);
     expect(total.find((n) => n.attrs.class === "ms")).toHaveLength(1);
+    // Its labels in a band of their own over the plot, which the running
+    // total and the milestones' lines do not enter.
+    const top = Number(total.find((n) => n.attrs.class === "ms")[0]?.attrs.y1);
+    const labels = total.find((n) => n.attrs.class === "ms-label");
+    expect(labels.map((n) => n.textContent)).toEqual(["Started"]);
+    for (const label of labels) expect(Number(label.attrs.y)).toBeLessThanOrEqual(top - 9);
+    const ys = (line.attrs.d ?? "")
+      .trim()
+      .split(/[ML]/)
+      .filter((p) => p.trim() !== "")
+      .map((p) => Number(p.trim().split(" ")[1]));
+    expect(ys.length).toBeGreaterThan(0);
+    for (const y of ys) expect(y).toBeGreaterThanOrEqual(top);
+    expect(total.attrs.viewBox).toBe("0 0 760 258");
+    // The title of a milestone's day names it, for a label not drawn.
+    const titles = total.find((n) => n.attrs.class === "hit").map((r) => r.text());
+    expect(titles.filter((t) => t.includes("Started"))).toEqual([
+      "2026-05-01: 6h 00m in all  /  1. Started  abc",
+    ]);
     const weekRows = effort.find((n) => n.tag === "tr").map((r) => r.children.map((c) => c.text()));
     expect(weekRows[1]).toEqual(["week of 2026-04-27", "6h 00m", "4h 00m", "3h 00m", "2", "4"]);
     // With no Codex session at all, its column says so rather than not measured.
@@ -2993,6 +3030,204 @@ describe("basou view: the board page", () => {
     ]);
   });
 
+  it("counts the cells and the decisions, says what moved since the previous record, and marks what was measured another way", () => {
+    const { call } = drawing([
+      "summary",
+      "matrix",
+      "composition",
+      "missingIn",
+      "reposTable",
+      "recordRepos",
+      "recordComponents",
+      "effort",
+      "footnotes",
+    ]);
+    const S = boardPageStrings("en");
+    const DOT = ` ${String.fromCodePoint(0xb7)} `;
+    const changed = [
+      { section: "trail", before: 1, after: 2 },
+      { section: "repos", before: null, after: 1 },
+      { section: "effort", before: 2, after: 3 },
+    ];
+    const footnotes = {
+      notes: [],
+      axis: { version: 1, review_needed: false, last_review: null, last_review_known: true },
+      model: "m",
+      not_found: [],
+      measured_with: { basou: "1.4.0", build: null },
+      methods_changed: changed,
+    };
+    const summary = call("summary", {
+      summary: {
+        text: "",
+        observed: [],
+        tiles: [
+          { key: "shelved", value: 1, reported: true },
+          { key: "part", value: 3, reported: true },
+          { key: "open_tracks", value: 6, delta: -2, reported: false },
+          { key: "decisions", value: 2626, detail: 2497, delta: 5, reported: false },
+          { key: "sessions", value: 12, detail: 2, reported: false },
+        ],
+      },
+      footnotes,
+    });
+    const tiles = summary
+      .find((n) => n.className === "tile")
+      .map((t) => t.children.map((c) => c.text()));
+    expect(tiles).toEqual([
+      [`Shelved cells${S.reported}`, "1"],
+      [`Cells partly done${S.reported}`, "3"],
+      [
+        "Open tracks",
+        "6",
+        `-2 since the previous record${DOT}measured another way since the previous record`,
+      ],
+      [
+        "Decisions",
+        "2,626",
+        `2,497 not voided${DOT}+5 since the previous record${DOT}measured another way since the previous record`,
+      ],
+      // The trail's method changed, not the integrity's.
+      ["Sessions in the trail", "12", "2 not verified"],
+    ]);
+    // Under the lanes, how many are done and partly done at each stage.
+    const matrix = call("matrix", {
+      matrix: {
+        anomalies: [],
+        stages: [
+          { id: "01", meaning: "one" },
+          { id: "02", meaning: "two" },
+        ],
+        lanes: [
+          {
+            id: "core",
+            name: "Core",
+            cells: [
+              { stage: "01", state: "done" },
+              { stage: "02", state: "part" },
+            ],
+          },
+        ],
+        reached: [
+          { stage: "01", done: 1, part: 0 },
+          { stage: "02", done: 0, part: 1 },
+        ],
+      },
+    });
+    const reached = matrix.find((n) => n.tag === "tr" && n.className === "reached");
+    expect(reached).toHaveLength(1);
+    expect(reached[0]?.children.map((c) => c.text())).toEqual([S.matrix.reached, "1", "0 +1"]);
+    expect(reached[0]?.children[2]?.attrs.title).toBe("02: lanes done 0, lanes partly done 1");
+    // A matrix of a page from before it was counted has no such row.
+    const older = call("matrix", {
+      matrix: { anomalies: [], stages: [{ id: "01", meaning: "one" }], lanes: [] },
+    });
+    expect(older.find((n) => n.className === "reached")).toHaveLength(0);
+    // A ratio as a percentage, the ratio itself in its title.
+    const ratio = (value: number | null) => ({
+      id: "r",
+      label: "R",
+      value,
+      numerator: { id: "a", value: 1, unit: "lines" },
+      denominator: { id: "b", value: 1, unit: "lines" },
+    });
+    const shares = call("composition", {
+      composition: [
+        ratio(1.3846),
+        ratio(0.25),
+        ratio(0.0004),
+        ratio(0.00099),
+        ratio(0),
+        ratio(null),
+      ],
+    })
+      .find((n) => n.tag === "td" && n.className === "n")
+      .map((c) => [c.textContent, c.attrs.title]);
+    expect(shares).toEqual([
+      ["138.5%", "1.3846"],
+      ["25%", "0.25"],
+      ["<0.1%", "0.0004"],
+      // The title is the ratio as it is, not rounded as a number is drawn.
+      ["<0.1%", "0.00099"],
+      ["0%", "0"],
+      ["not measured", "not measured"],
+    ]);
+    // Each count of a repo with how much it moved, when it moved.
+    const repo = {
+      path: ".",
+      name: "app",
+      head: "0123456789abcdef0123456789abcdef01234567",
+      branch: "main",
+      last_commit: null,
+      commits: 20,
+      files: 7,
+      uncommitted: 0,
+      base: "origin/main",
+      behind: 0,
+      ahead: 0,
+      fetched_at: null,
+    };
+    const repos = call("recordRepos", {
+      repos: {
+        record_version: 3,
+        base_measured: true,
+        list: [
+          { ...repo, delta: { commits: 4, files: 0, uncommitted: -1 } },
+          {
+            ...repo,
+            path: "../lib",
+            name: "lib",
+            delta: { commits: null, files: 0, uncommitted: 0 },
+          },
+          { ...repo, path: "../new", name: "new" },
+        ],
+      },
+      footnotes,
+    });
+    const counts = repos
+      .find((n) => n.tag === "tr")
+      .slice(1)
+      .map((r) =>
+        r.children.filter((c) => c.attrs["data-field"] !== undefined).map((c) => c.text()),
+      );
+    expect(counts).toEqual([
+      ["20 (+4)", "7", "0 (-1)"],
+      ["20", "7", "0"],
+      ["20", "7", "0"],
+    ]);
+    expect(repos.text()).toContain(S.record.reposDelta);
+    const chip = (node: Node) =>
+      node.find((n) => n.tag === "h2")[0]?.find((n) => n.className === "chip method") ?? [];
+    expect(chip(repos).map((n) => n.textContent)).toEqual([S.record.methodChanged]);
+    // None moved: nothing to say of the brackets.
+    const still = call("recordRepos", {
+      repos: { record_version: 3, base_measured: true, list: [repo] },
+      footnotes: { ...footnotes, methods_changed: [] },
+    });
+    expect(still.text()).not.toContain(S.record.reposDelta);
+    expect(chip(still)).toHaveLength(0);
+    // Repos not in a shape the page reads are marked too.
+    expect(chip(call("recordRepos", { repos: null, footnotes })).map((n) => n.textContent)).toEqual(
+      [S.record.methodChanged],
+    );
+    // The components' method did not change; the effort's did, on a record's page alone.
+    expect(chip(call("recordComponents", { components: null, footnotes }))).toHaveLength(0);
+    const effortOf = { effort: EMPTY_EFFORT, footnotes };
+    expect(chip(call("effort", effortOf, false))).toHaveLength(1);
+    expect(chip(call("effort", effortOf, true))).toHaveLength(0);
+    // The footnotes list the sections, each from the version it was to the one it is.
+    const foot = call("footnotes", { footnotes });
+    const said = foot.find((n) => n.attrs["data-methods"] === "changed");
+    expect(said.map((n) => n.text())).toEqual([
+      "Measured another way since the previous record: trail 1 \u2192 2, repos - \u2192 1, effort 2 \u2192 3. What moved in these sections may be the method's doing as well as the work's.",
+    ]);
+    expect(
+      call("footnotes", { footnotes: { ...footnotes, methods_changed: [] } }).find(
+        (n) => n.attrs["data-methods"] === "changed",
+      ),
+    ).toHaveLength(0);
+  });
+
   it("labels the months under a chart without crowding, and the milestones inside it without overlap", () => {
     const document = {
       createElementNS: (_ns: string, tag: string) => new Node(tag),
@@ -3010,7 +3245,7 @@ describe("basou view: the board page", () => {
     )(document) as {
       xAxis: (days: { date: string }[], base: number) => Node[];
       placeLabels: (
-        items: { x: number; text: string }[],
+        items: { x: number; text: string; short?: string }[],
         rows: number,
         centred: boolean,
       ) => { x: number; row: number; text: string }[];
@@ -3059,6 +3294,44 @@ describe("basou view: the board page", () => {
       false,
     );
     expect(placed.map((p) => p.row)).toEqual([0, 1, 0]);
+    // Where no row has room for a label, its short form goes where it fits;
+    // where none has room even for that, it is not drawn (row -1).
+    const crowded = fns.placeLabels(
+      [
+        { x: 200, text: long, short: "1" },
+        { x: 180, text: long, short: "2" },
+        { x: 200, text: long, short: "3" },
+        { x: 200, text: long },
+      ],
+      1,
+      false,
+    );
+    expect(crowded).toEqual([
+      { x: 204, row: 0, text: long },
+      { x: 184, row: 0, text: "2" },
+      { x: 200, row: -1, text: long },
+      { x: 200, row: -1, text: long },
+    ]);
+    // Many marks close together: of those drawn, none in a row runs into another.
+    const many = fns.placeLabels(
+      Array.from({ length: 14 }, (_, i) => ({
+        x: 300 + i * 20,
+        text: `milestone ${i + 1} with a label`,
+        short: String(i + 1),
+      })),
+      4,
+      false,
+    );
+    const drawnLabels = many.filter((p) => p.row !== -1);
+    expect(drawnLabels.length).toBeGreaterThan(4);
+    expect(drawnLabels.length).toBeLessThan(many.length);
+    for (const a of drawnLabels) {
+      for (const b of drawnLabels) {
+        if (a === b || a.row !== b.row) continue;
+        const [aEnd, bEnd] = [a.x + fns.labelWidth(a.text), b.x + fns.labelWidth(b.text)];
+        expect(aEnd <= b.x || bEnd <= a.x, `${a.text} / ${b.text}`).toBe(true);
+      }
+    }
   });
 
   // A board measured on the spot, as the live route lays it out.

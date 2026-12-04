@@ -3,6 +3,43 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Changed
+
+- **A record's board page counts more of what it holds.** The tiles at the
+  top add the cells shelved, the cells partly done, and the decisions of the
+  trail with those not voided under them. The open tracks and the decisions
+  say how much they moved since the previous record. Under the matrix a row
+  says how many lanes are done, and partly done, at each stage. Every lane
+  gets a mark: in operation, or else the furthest stage it reached with its
+  state (`03 partly`, titled with what the stage means), or not started; a
+  lane with a shelved cell is marked so. A ratio under the composition is
+  drawn as a percentage (`138.5%`), the ratio itself in its title.
+- **The milestones' labels no longer run into each other or into the running
+  total.** Each milestone is numbered as in the list under the charts, which
+  is now an ordered list. A label that finds no row with room is drawn by
+  that number instead, and one that finds no room even for that is not drawn
+  (the title of its mark names it, on the running total the title of its
+  day, and the list keeps it); before, it was drawn in the last row over
+  another. On the running total the labels go in a band of
+  their own above the plot, where the line and the dashed milestone lines do
+  not reach.
+- **A record's board page marks what was measured another way since the
+  previous record.** A section of the measurement whose method (`methods`)
+  differs from the previous record's gets a mark on its heading (the repos,
+  the components, the effort) or under its tile (the open tracks and the
+  decisions for `trail`, the sessions for `integrity`), and the footnotes list
+  each such section with the version it was and the one it is: what moved in
+  it may be the method's doing as well as the work's. The repos table says, in brackets after a repo's commits, files and
+  uncommitted, how much each moved since the previous record, by the repo's
+  path.
+  - These are drawn from the record and the previous one as the page reads
+    them; nothing is added to a record, to `board.yaml`, or to what `basou
+    board measure` and `basou board record` print. The board measured on the
+    spot (`/board?live=1`) has no previous record and draws none of the
+    moves or the marks.
+
 ## 1.3.1 — 2026-12-03
 
 ### Changed

@@ -102,6 +102,9 @@ const pageRecordSchema = z.looseObject({
   measure: z.looseObject({
     measured_with: z.looseObject({ basou: text, build: text.nullable() }),
     complete: z.boolean(),
+    // Compared with the previous record's, to mark the sections whose method
+    // changed; none in a shape the page reads is drawn as none changed.
+    methods: maybe(z.record(text, z.number())),
     // Read by the record's version (see repoSchema), and drawn as not in its
     // shape, rather than the record not drawn, when it is not.
     repos: z.unknown().optional(),
@@ -116,6 +119,8 @@ const pageRecordSchema = z.looseObject({
     ratios: z.record(text, z.looseObject({ value: z.number().nullable() })),
     trail: z.looseObject({
       tracks_open: z.array(z.looseObject({ id: text, title: text })).nullable(),
+      decisions_all: maybe(count),
+      decisions_live: maybe(count),
     }),
     integrity: z.looseObject({
       by_status: z.record(text, z.number()).nullable(),
@@ -197,13 +202,32 @@ export type BoardPageUnavailable =
 /**
  * A value the page shows, and whether the judge reported it rather than basou
  * measured it. `unverified` counts the cells to confirm: those `unverified`,
- * and those `part` with an `unconfirmed`.
+ * and those `part` with an `unconfirmed`. `part` and `shelved` count the
+ * cells in that state; `decisions` is every decision of the trail.
  */
 export type BoardPageTile = {
-  key: "live_lanes" | "blocked" | "unverified" | "open_tracks" | "sessions" | "turns";
+  key:
+    | "live_lanes"
+    | "blocked"
+    | "shelved"
+    | "part"
+    | "unverified"
+    | "open_tracks"
+    | "decisions"
+    | "sessions"
+    | "turns";
   value: number | null;
-  /** The lanes for live_lanes, the sessions not verified for sessions. */
+  /**
+   * The lanes for live_lanes, the sessions not verified for sessions, the
+   * decisions not voided for decisions.
+   */
   detail?: number | null;
+  /**
+   * For open_tracks and decisions: this value less the previous record's,
+   * null when one of them is not a number or there is no previous record
+   * that can be read.
+   */
+  delta?: number | null;
   reported: boolean;
 };
 
@@ -310,6 +334,18 @@ export type BoardPageRepo = {
   behind: number | null;
   ahead: number | null;
   fetched_at: string | null;
+  /**
+   * On a record's page, when the previous record holds a repo at the same
+   * path: each value less the previous one, null where either is not a number.
+   */
+  delta?: { commits: number | null; files: number | null; uncommitted: number | null };
+};
+
+/** A section of the measurement whose method changed since the previous record. */
+export type BoardPageMethodChange = {
+  section: string;
+  before: number | null;
+  after: number | null;
 };
 
 /** A component as a record's page draws it. */
@@ -352,8 +388,11 @@ export type BoardPageLane = {
    * each is in `summary.observed`.
    */
   observed: string[];
-  /** `unverified`: the lane has a cell to confirm (`unverified`, or `part` with an `unconfirmed`). */
-  flags: { live: boolean; blocked: boolean; unverified: boolean };
+  /**
+   * `unverified`: the lane has a cell to confirm (`unverified`, or `part` with
+   * an `unconfirmed`). `shelved`: it has a cell `shelved`.
+   */
+  flags: { live: boolean; blocked: boolean; unverified: boolean; shelved: boolean };
 };
 
 /** One day of the effort, as the page draws it. */
@@ -432,6 +471,8 @@ export type BoardPageBody = {
   matrix: {
     stages: { id: string; meaning: string }[];
     lanes: { id: string; name: string; cells: BoardPageCell[] }[];
+    /** For each stage, in the order of `stages`: how many lanes are `done` and `part` at it. */
+    reached: { stage: string; done: number; part: number }[];
     anomalies: { lane: string; stage: string; state: string; before: string }[];
   };
   lanes: BoardPageLane[];
@@ -491,6 +532,12 @@ export type BoardPageBody = {
     model: string;
     not_found: { at: string; reason: string }[];
     measured_with: { basou: string; build: string | null };
+    /**
+     * The sections whose method changed since the previous record, in this
+     * record's order and then the previous one's: none when there is no
+     * previous record that can be read.
+     */
+    methods_changed: BoardPageMethodChange[];
   };
 };
 
@@ -596,6 +643,9 @@ export async function boardPage(recordsDir: string, id?: string): Promise<BoardP
                 isRecord(previous.record.declaration) ? previous.record.declaration.observe : [],
               ),
               measures: measureValues(previous.record.measure.measures),
+              methods: previous.record.measure.methods,
+              repos: reposOf(previous.record.record_version, previous.record.measure.repos),
+              trail: trailCountsOf(previous.record.measure.trail),
             }
           : { status: "unreadable" },
     ),
@@ -678,6 +728,12 @@ type Previous =
       observe: ReadonlyMap<string, DeclaredObservation>;
       /** The value of each of its measures, by id. */
       measures: ReadonlyMap<string, unknown>;
+      /** The version of how each section measured. */
+      methods: Readonly<Record<string, number>>;
+      /** Its repos, null when it holds none in a shape the page reads. */
+      repos: BoardPageBody["repos"];
+      /** The open tracks and the decisions of its trail, each null when not a number. */
+      trail: { open_tracks: number | null; decisions: number | null };
     };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -718,6 +774,36 @@ function measureValues(measures: unknown): Map<string, unknown> {
     if (isRecord(entry)) out.set(id, entry.value);
   }
   return out;
+}
+
+// The open tracks and the decisions a record's trail holds, each null where
+// it holds none that is a number (a trail not measured, or not in its shape).
+function trailCountsOf(trail: unknown): { open_tracks: number | null; decisions: number | null } {
+  if (!isRecord(trail)) return { open_tracks: null, decisions: null };
+  return {
+    open_tracks: Array.isArray(trail.tracks_open) ? trail.tracks_open.length : null,
+    decisions: typeof trail.decisions_all === "number" ? trail.decisions_all : null,
+  };
+}
+
+// This number less the one before, null when either is not a number.
+function deltaOf(now: number | null | undefined, before: number | null | undefined): number | null {
+  return typeof now === "number" && typeof before === "number" ? now - before : null;
+}
+
+// The sections whose method moved: this record's first, in its order, then
+// those only the previous one has. A section either does not hold is null on
+// that side.
+function methodChanges(
+  before: Readonly<Record<string, number>>,
+  after: Readonly<Record<string, number>>,
+): BoardPageMethodChange[] {
+  const version = (methods: Readonly<Record<string, number>>, section: string) =>
+    Object.hasOwn(methods, section) ? (methods[section] as number) : null;
+  return [...new Set([...Object.keys(after), ...Object.keys(before)])].flatMap((section) => {
+    const [was, now] = [version(before, section), version(after, section)];
+    return was === now ? [] : [{ section, before: was, after: now }];
+  });
 }
 
 // The states a cell has when it is done or begun, and when it needs attention.
@@ -777,6 +863,14 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
     value: m.measures[id]?.value ?? null,
     unit: m.measures[id]?.unit ?? null,
   });
+  const openTracks = m.trail.tracks_open?.length ?? null;
+  const decisions = m.trail.decisions_all ?? null;
+  const before = previous.status === "found" ? previous.trail : null;
+  const repos = reposOf(r.record_version, m.repos);
+  const reposBefore =
+    previous.status === "found" && previous.repos !== null
+      ? new Map(previous.repos.list.map((repo) => [repo.path, repo]))
+      : null;
 
   return {
     heading: {
@@ -796,8 +890,22 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
           reported: true,
         },
         { key: "blocked", value: stateCount("blocked"), reported: true },
+        { key: "shelved", value: stateCount("shelved"), reported: true },
+        { key: "part", value: stateCount("part"), reported: true },
         { key: "unverified", value: r.cells.filter(toConfirm).length, reported: true },
-        { key: "open_tracks", value: m.trail.tracks_open?.length ?? null, reported: false },
+        {
+          key: "open_tracks",
+          value: openTracks,
+          delta: deltaOf(openTracks, before?.open_tracks),
+          reported: false,
+        },
+        {
+          key: "decisions",
+          value: decisions,
+          detail: m.trail.decisions_live ?? null,
+          delta: deltaOf(decisions, before?.decisions),
+          reported: false,
+        },
         {
           key: "sessions",
           value: sessions,
@@ -859,6 +967,11 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
           };
         }),
       })),
+      reached: stages.map(({ id: stage }) => ({
+        stage,
+        done: d.lanes.filter((lane) => cellOf(lane.id, stage)?.state === "done").length,
+        part: d.lanes.filter((lane) => cellOf(lane.id, stage)?.state === "part").length,
+      })),
       anomalies: r.order_anomalies.map(({ lane, stage, state, before }) => ({
         lane,
         stage,
@@ -911,6 +1024,7 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
           live: cellOf(lane.id, "06")?.state === "done",
           blocked: cells.some((cell) => cell?.state === "blocked"),
           unverified: cells.some((cell) => cell !== undefined && toConfirm(cell)),
+          shelved: cells.some((cell) => cell?.state === "shelved"),
         },
       };
     }),
@@ -938,7 +1052,25 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
       numerator: measureOf(ratio.numerator),
       denominator: measureOf(ratio.denominator),
     })),
-    repos: reposOf(r.record_version, m.repos),
+    repos:
+      repos === null || reposBefore === null
+        ? repos
+        : {
+            ...repos,
+            list: repos.list.map((repo) => {
+              const was = reposBefore.get(repo.path);
+              return was === undefined
+                ? repo
+                : {
+                    ...repo,
+                    delta: {
+                      commits: deltaOf(repo.commits, was.commits),
+                      files: deltaOf(repo.files, was.files),
+                      uncommitted: deltaOf(repo.uncommitted, was.uncommitted),
+                    },
+                  };
+            }),
+          },
     components: componentsOf(m.components, d.components, d.lanes, m.not_found),
     turns: r.prose.operator_turns.map(({ text: t, source }) => ({ text: t, source })),
     footnotes: {
@@ -966,6 +1098,10 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
       model: r.judged_by.model,
       not_found: m.not_found.map(({ at, reason }) => ({ at, reason })),
       measured_with: { basou: m.measured_with.basou, build: m.measured_with.build },
+      methods_changed:
+        previous.status === "found" && m.methods !== undefined
+          ? methodChanges(previous.methods, m.methods)
+          : [],
     },
   };
 }
