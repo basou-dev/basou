@@ -477,7 +477,7 @@ function observeSteps(
     return;
   }
   line(
-    'Read only: these commands write nothing and change nothing. Make each one, and write it under its key in `observed` as `{ "value": <value>, "observed_at": <when>, "source": <what you asked> }`; the command of an `http` observation prints this whole entry. `observed_at` is when you made it, or tried to, with its offset, such as `date -u +%Y-%m-%dT%H:%M:%SZ` prints. Record takes a date alone too, but a date keeps no time, and the board page shows it as written, which can read a day apart from when the board was recorded: write the time, for an observation not made as well. When it cannot be made (a command failed, nothing to read, no answer), write `"value": null` and an `"error"` saying why, and still the `observed_at` of when you tried: record refuses one left empty. The board then shows it as not confirmed, with the previous record\'s value. Never carry an old value forward as today\'s. Keep the keys: they join each value to the previous record\'s.',
+    `Read only: these commands write nothing and change nothing. Make each one, and write it under its key in \`observed\` as \`{ "value": <value>, "observed_at": <when>, "source": <what you asked> }\`${observe.some((o) => o.kind === "http") ? "; the block of the `http` observations prints these whole entries, by key" : ""}. \`observed_at\` is when you made it, or tried to, with its offset, such as \`date -u +%Y-%m-%dT%H:%M:%SZ\` prints. Record takes a date alone too, but a date keeps no time, and the board page shows it as written, which can read a day apart from when the board was recorded: write the time, for an observation not made as well. When it cannot be made (a command failed, nothing to read, no answer), write \`"value": null\` and an \`"error"\` saying why, and still the \`observed_at\` of when you tried: record refuses one left empty. The board then shows it as not confirmed, with the previous record's value. Never carry an old value forward as today's. Keep the keys: they join each value to the previous record's.`,
     "",
     "Write a value as the command printed it, in the shape its kind gives it below: record refuses another, such as a number given as a string, a string with a space or a line break at either end, or an `http` status that is not a response's (100 to 599). A `manual` value is the operator's answer, as any JSON value.",
     "",
@@ -487,12 +487,10 @@ function observeSteps(
   const kinds = BOARD_OBSERVE_KINDS.filter((kind) => observe.some((o) => o.kind === kind));
   for (const kind of kinds) line(`- \`${kind}\`: ${kindText(kind)}`);
   line("");
-  if (kinds.includes("http")) {
-    line(
-      "Before the first `http` observation, write the script that reads what its GET got. It is basou's own, the same for every `http` observation, and its name changes with what it holds:",
-    );
-    block(`${go} && printf '%s\\n' '${HTTP_SCRIPT}' > "$W/${HTTP_SCRIPT_FILE}"; echo "exit=$?"`);
-  }
+  const http = observe.filter(
+    (o): o is Extract<BoardObserve, { kind: "http" }> => o.kind === "http",
+  );
+  if (http.length > 0) httpBlock(http, go, line, block);
   // The notes a group gives several observations, said once, and pointed to
   // from each observation the group names.
   const groupsOf = new Map<string, string[]>();
@@ -569,7 +567,7 @@ function observeSteps(
         line(`Source: ${codeSpan(sourceOf(o))}.`, "");
         break;
       case "http":
-        httpSteps(o, go, line, block);
+        httpSteps(o, http, line);
         break;
       case "manual":
         line(`Only the operator can make this one: ${shown(o.how)}`, "");
@@ -602,7 +600,7 @@ function kindText(kind: BoardObserve["kind"]): string {
     case "page_version":
       return "the first `v<major>.<minor>.<patch>` (with what follows a `-`) a page shows, not right after a letter, digit, underscore or dot, once its generator meta tags are taken out, however they are quoted or cased (they name the site builder's version, not the product's). Value: the version it prints, as a string (such as \"v1.2.3\"). A failed fetch, or no version on the page (exit 1), is a null with that as the error.";
     case "http":
-      return `a GET, following up to ${BOARD_HTTP_MAX_REDIRECTS} redirects, with no \`-f\`: a 4xx or 5xx is a value, not an observation not made (the status is what was observed). The block keeps curl's status line and its exit code in W beside the body, and the script reads them: it prints the whole entry on one line, to put under the key as it is. The value holds \`status\`, \`redirects\` and \`final_url\` (the URL it ended at, with no user, query or fragment: they can carry a token that changes each time, and record refuses a \`final_url\` that has one; a token in the path itself, such as \`;jsessionid=\`, is kept, so make an observation that ends at such a URL \`manual\` instead), and what the observation reads off the body: \`words\`, whether the body holds each word, true or false in the order declared, found as written, character for character, with HTML entities not decoded; \`count\`, how many times the count_pattern matches (0 when it does not); \`capture\`, what the first group of the first match of the capture_pattern holds (null when nothing matches, or when the group takes no part). The patterns are matched against the whole body at once, not line by line as a measure's \`pattern\` is, so \`^\` and \`$\` are the body's start and end. A \`json_count_pointer\` or a \`json_capture_pointer\` (board_version 4 on) reads the body as JSON, once: each is a JSON pointer (RFC 6901), written as a \`json_length\` measure's \`pointer\` is, and points at one place in it, with no filter and no sum. \`json_count\` is how many entries the array, or members the object, it points at has (0 for an empty one); \`json_capture\` is the string (as it is), the number, or the true or false it points at. Each is null, and the other reads are kept, when the body is not JSON, or the pointer points at nothing, at JSON's null, or at what the read does not take: for \`json_count\` anything but an array or an object, for \`json_capture\` an array, an object, a number beyond -9007199254740991 to 9007199254740991 (a large id is better taken as a string by a \`capture_pattern\`), or a string with a control character or one a terminal hides. When the status is not 2xx the body is not read, and each read is a null, not a list of nulls: an error page's text is not the page's. When curl exits other than 0 (the name does not resolve, TLS fails, 20 seconds pass, more than ${BOARD_HTTP_MAX_REDIRECTS} redirects: exit 47), its status is not one of an HTTP response (100 to 599, such as a server answering 600), the URL it ended at is not an http or https one, or the body cannot be read, the value is null and the error says why. The line escapes what a terminal would act on or hide (a line separator, a direction mark), as JSON does a line break: the value read is the same.`;
+      return `a GET, following up to ${BOARD_HTTP_MAX_REDIRECTS} redirects, with no \`-f\`: a 4xx or 5xx is a value, not an observation not made (the status is what was observed). The block keeps, for each URL, curl's status line and its exit code in W beside the body, and the script reads them: for each observation it prints the whole entry on one line, which the block puts under the observation's key. The value holds \`status\`, \`redirects\` and \`final_url\` (the URL it ended at, with no user, query or fragment: they can carry a token that changes each time, and record refuses a \`final_url\` that has one; a token in the path itself, such as \`;jsessionid=\`, is kept, so make an observation that ends at such a URL \`manual\` instead), and what the observation reads off the body: \`words\`, whether the body holds each word, true or false in the order declared, found as written, character for character, with HTML entities not decoded; \`count\`, how many times the count_pattern matches (0 when it does not); \`capture\`, what the first group of the first match of the capture_pattern holds (null when nothing matches, or when the group takes no part). The patterns are matched against the whole body at once, not line by line as a measure's \`pattern\` is, so \`^\` and \`$\` are the body's start and end. A \`json_count_pointer\` or a \`json_capture_pointer\` (board_version 4 on) reads the body as JSON, once: each is a JSON pointer (RFC 6901), written as a \`json_length\` measure's \`pointer\` is, and points at one place in it, with no filter and no sum. \`json_count\` is how many entries the array, or members the object, it points at has (0 for an empty one); \`json_capture\` is the string (as it is), the number, or the true or false it points at. Each is null, and the other reads are kept, when the body is not JSON, or the pointer points at nothing, at JSON's null, or at what the read does not take: for \`json_count\` anything but an array or an object, for \`json_capture\` an array, an object, a number beyond -9007199254740991 to 9007199254740991 (a large id is better taken as a string by a \`capture_pattern\`), or a string with a control character or one a terminal hides. When the status is not 2xx the body is not read, and each read is a null, not a list of nulls: an error page's text is not the page's. When curl exits other than 0 (the name does not resolve, TLS fails, 20 seconds pass, more than ${BOARD_HTTP_MAX_REDIRECTS} redirects: exit 47), its status is not one of an HTTP response (100 to 599, such as a server answering 600), the URL it ended at is not an http or https one, or the body cannot be read, the value is null and the error says why. An entry escapes what a terminal would act on or hide (a line separator, a direction mark), as JSON does a line break: the value read is the same.`;
     case "manual":
       return "only the operator can make it. Ask the operator, and do not make it yourself. Ask once, in one message, for all the manual observations of this record: for each key, what they can do as it is written (the line to run and where to run it, or the page to open) and what to send back; when one line answers several keys, give it once and say which keys it answers. With no answer this time, write a null, say so as the error, and give the time you asked as `observed_at`. Source: `the operator`. When the operator tells you to make it yourself, make it as they said and write that in the source instead, such as `ran <the command> as the operator asked`.";
   }
@@ -688,11 +686,11 @@ function sourceOf(o: BoardObserve): string {
   }
 }
 
-// What reads what an http observation's GET got, from the files its block
-// leaves in W (curl's exit code, its status line and the body), and prints
-// the observation's entry for the record's input on one line: the value, or a
-// null and why. The arguments come after `--`, so none is read as an option of
-// node's: where the files are, the URL (the source), the count_pattern, the
+// What reads what an http observation's GET got, from the files the block of
+// the http observations leaves in W for its URL (curl's exit code, its status
+// line and the body), and prints the observation's entry for the record's
+// input on one line: the value, or a null and why. The arguments come after
+// `--`, so none is read as an option of node's: where the files are, the URL (the source), the count_pattern, the
 // capture_pattern, the json_count_pointer and the json_capture_pointer (each
 // '' when not declared; a pointer as a JSON string, so that the whole body's
 // pointer "" is not taken for none), and the words. Curl's status
@@ -798,17 +796,11 @@ const CHECK_RUNS_PER_PAGE = 100;
 // page holds, a second line says so: the newest may be on a page not read.
 const CHECK_RUN_STATE = `(.check_runs | max_by(.id) | if .status == "completed" then .conclusion else .status end), (if .total_count > ${CHECK_RUNS_PER_PAGE} then "more than ${CHECK_RUNS_PER_PAGE} runs: \\(.total_count)" else empty end)`;
 
-// How an http observation is made: a GET, its status line and exit code kept
-// in W beside the body, and the script, written once, reading them.
-function httpSteps(
-  o: Extract<BoardObserve, { kind: "http" }>,
-  go: string,
-  line: (...lines: string[]) => void,
-  block: (...lines: string[]) => void,
-): void {
+// What an http observation reads off a 2xx body, said in its section.
+function httpReads(o: Extract<BoardObserve, { kind: "http" }>): string[] {
   const pointed = (pointer: string) =>
     pointer === "" ? "the whole body" : `the pointer ${codeSpan(pointer)}`;
-  const reads = [
+  return [
     ...(o.words === undefined ? [] : [`\`words\` ${o.words.map(codeSpan).join(", ")}`]),
     ...(o.count_pattern === undefined ? [] : [`\`count\` of ${codeSpan(o.count_pattern)}`]),
     ...(o.capture_pattern === undefined ? [] : [`\`capture\` of ${codeSpan(o.capture_pattern)}`]),
@@ -819,25 +811,79 @@ function httpSteps(
       ? []
       : [`\`json_capture\` at ${pointed(o.json_capture_pointer)}`]),
   ];
+}
+
+// The observation whose key names the files in W of a URL: the first one
+// declared with it, so that a URL several observations declare is got once.
+function httpFirstOf(
+  o: Extract<BoardObserve, { kind: "http" }>,
+  http: readonly Extract<BoardObserve, { kind: "http" }>[],
+): Extract<BoardObserve, { kind: "http" }> {
+  return http.find((x) => x.url === o.url) ?? o;
+}
+
+// How every http observation is made, in one block: the script written to
+// W, then, for each URL in the order it is first declared, its GET (its
+// status line and exit code kept in W beside the body) and right after it the
+// script reading what it got for each observation that declares the URL, so
+// that each is stamped when its GET was made; last, the entries the script
+// printed, as one JSON object by key. The GETs are made one after another,
+// never at once. An observation whose read printed nothing is left out of the
+// object. No line fails, so a shell that stops at a failure (set -e) still
+// makes every observation: curl's exit code is kept, not returned.
+function httpBlock(
+  http: readonly Extract<BoardObserve, { kind: "http" }>[],
+  go: string,
+  line: (...lines: string[]) => void,
+  block: (...lines: string[]) => void,
+): void {
+  const urls = [...new Set(http.map((o) => o.url))];
   line(
-    `A GET of ${codeSpan(o.url)}${reads.length > 0 ? `, reading off a 2xx body ${reads.join(", ")}` : ""}:`,
+    `The \`http\` observations are made by one block, below. It writes the script that reads what a GET got (basou's own, the same for every \`http\` observation, its name changing with what it holds), then, for each URL in the order it is first declared, makes its GET, once for all the observations that declare it, and right after it reads what it got for each of them. It prints one JSON object, the entry of each observation under its key, then \`exit=\`: add its entries to \`observed\`, each as it is.`,
+    "",
+    `- The GETs are never made at once: requests made at once to one host can be answered 429 (too many requests), which would then be the value. Each GET may take up to 20 seconds, so the block may take a little over ${urls.length * 20} seconds (${count(urls.length, "URL")}): run it with a time limit longer than that where your shell tool stops a command sooner.`,
+    "- An observation the object does not hold printed nothing: write it with a null value and an error saying so.",
   );
-  const at = `"$W/http-${o.key}`;
-  // A pointer as a JSON string: the whole body's "" is then not '' (none).
-  const pointer = (p: string | undefined) => (p === undefined ? "" : jsonText(p));
-  const args = [
-    o.url,
-    o.count_pattern ?? "",
-    o.capture_pattern ?? "",
-    pointer(o.json_count_pointer),
-    pointer(o.json_capture_pointer),
-    ...(o.words ?? []),
-  ];
+  const run = (o: Extract<BoardObserve, { kind: "http" }>) => {
+    const at = `"$W/http-${httpFirstOf(o, http).key}`;
+    // A pointer as a JSON string: the whole body's "" is then not '' (none).
+    const pointer = (p: string | undefined) => (p === undefined ? "" : jsonText(p));
+    const args = [
+      o.url,
+      o.count_pattern ?? "",
+      o.capture_pattern ?? "",
+      pointer(o.json_count_pointer),
+      pointer(o.json_capture_pointer),
+      ...(o.words ?? []),
+    ];
+    return `e=$(node "$W/${HTTP_SCRIPT_FILE}" -- ${at}" ${args.map(shellWord).join(" ")}) || true; [ -z "$e" ] || o="$o\${o:+, }"${shellWord(`${jsonText(o.key)}: `)}"$e"`;
+  };
+  const steps: string[] = [];
+  for (const url of urls) {
+    const at = `"$W/http-${(http.find((o) => o.url === url) as { key: string }).key}`;
+    steps.push(
+      `rm -f ${at}.body"; curl -g -sS -L --max-redirs ${BOARD_HTTP_MAX_REDIRECTS} --max-time 20 -o ${at}.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' ${shellWord(url)} > ${at}.meta" && c=0 || c=$?; echo "$c" > ${at}.exit"`,
+    );
+    for (const o of http) if (o.url === url) steps.push(run(o));
+  }
   block(
-    `${go} && { rm -f ${at}.body"; curl -g -sS -L --max-redirs ${BOARD_HTTP_MAX_REDIRECTS} --max-time 20 -o ${at}.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' ${shellWord(o.url)} > ${at}.meta"; echo "$?" > ${at}.exit"; node "$W/${HTTP_SCRIPT_FILE}" -- ${at}" ${args.map(shellWord).join(" ")}; }; echo "exit=$?"`,
+    `${go} && printf '%s\\n' '${HTTP_SCRIPT}' > "$W/${HTTP_SCRIPT_FILE}" && o='' && {`,
+    ...steps,
+    `printf '{%s}\\n' "$o"; }; echo "exit=$?"`,
   );
+}
+
+// An http observation's section: what it reads, and that the block above
+// makes it.
+function httpSteps(
+  o: Extract<BoardObserve, { kind: "http" }>,
+  http: readonly Extract<BoardObserve, { kind: "http" }>[],
+  line: (...lines: string[]) => void,
+): void {
+  const reads = httpReads(o);
+  const first = httpFirstOf(o, http);
   line(
-    `Put the line it prints under ${codeSpan(o.key)} as it is. Source: ${codeSpan(sourceOf(o))}.`,
+    `A GET of ${codeSpan(o.url)}${reads.length > 0 ? `, reading off a 2xx body ${reads.join(", ")}` : ""}: made by the block of the \`http\` observations above${first === o ? "" : `, with the GET of ${codeSpan(first.key)}`}. Its entry is the one under ${codeSpan(o.key)} in what the block printed. Source: ${codeSpan(sourceOf(o))}.`,
     "",
   );
 }

@@ -974,42 +974,81 @@ describe("boardGuide: an http observation", () => {
     capture_pattern: "Version ([0-9.]+)",
   };
 
-  it("writes the script once, then gives each observation one block: the GET, its status line and exit code kept in W, and the script with what it reads after --, quoted", () => {
+  it("makes every observation in one block: the script written, each URL got once in the order declared, each observation read, one object printed by key", () => {
+    const DOCS = "https://example.com/docs/";
     const guide = boardGuide(
       guideInput({
-        board: declared(httpDeclaration([full, { key: "bare", kind: "http", url: SHOP }])),
+        board: declared(
+          httpDeclaration([
+            full,
+            { key: "docs", kind: "http", url: DOCS, words: ["Guide"] },
+            { key: "bare", kind: "http", url: SHOP },
+          ]),
+        ),
       }),
     );
     const blocks = blocksIn(guide);
     const writes = blocks.filter((b) => b.includes("printf '%s\\n' '"));
     expect(writes).toHaveLength(1);
-    const write = writes[0] as string;
-    const script = write.slice(write.indexOf("printf '%s\\n' '") + 15, write.indexOf("' > \"$W/"));
+    const http = writes[0] as string;
+    // Every GET and every read is in that block, and in no other.
+    expect(blocks.filter((b) => b.includes("curl -g -sS"))).toEqual([http]);
+    const lines = http.split("\n");
+    const first = lines[0] as string;
+    const script = first.slice(first.indexOf("printf '%s\\n' '") + 15, first.indexOf("' > \"$W/"));
     // One single-quoted word: nothing in it ends the quotation or escapes.
     expect(script).not.toMatch(/['\\]/);
-    const file = /> "\$W\/(http-read-[0-9a-f]{12}\.cjs)"; echo "exit=\$\?"$/.exec(write)?.[1];
+    const file = /> "\$W\/(http-read-[0-9a-f]{12}\.cjs)" && o='' && \{$/.exec(first)?.[1];
     expect(file).toBeDefined();
-    expect(blocks.indexOf(write)).toBeLessThan(blocks.findIndex((b) => b.includes("curl -g -sS")));
-    const get = blocks.find((b) => b.includes('"$W/http-shop.body"')) as string;
-    expect(get).toMatch(/^cd .* && \{ rm -f "\$W\/http-shop\.body"; curl /);
-    expect(get).toContain(
-      `curl -g -sS -L --max-redirs 10 --max-time 20 -o "$W/http-shop.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' '${SHOP}' > "$W/http-shop.meta"; echo "$?" > "$W/http-shop.exit"; node "$W/${file}" -- "$W/http-shop" '${SHOP}' '<loc>' 'Version ([0-9.]+)' '' '' 'in stock' '${IN_STOCK}' 'AT&T'; }; echo "exit=$?"`,
-    );
+    expect(first).toMatch(/^cd .* && W=/);
+    const read = (key: string, at: string, args: string) =>
+      `e=$(node "$W/${file}" -- "$W/http-${at}" ${args}) || true; [ -z "$e" ] || o="$o\${o:+, }"'"${key}": '"$e"`;
+    // Each URL's GET, its exit code kept rather than returned, then the reads
+    // of every observation that declares it.
+    expect(lines.slice(1)).toEqual([
+      `rm -f "$W/http-shop.body"; curl -g -sS -L --max-redirs 10 --max-time 20 -o "$W/http-shop.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' '${SHOP}' > "$W/http-shop.meta" && c=0 || c=$?; echo "$c" > "$W/http-shop.exit"`,
+      read(
+        "shop",
+        "shop",
+        `'${SHOP}' '<loc>' 'Version ([0-9.]+)' '' '' 'in stock' '${IN_STOCK}' 'AT&T'`,
+      ),
+      // The URL shop declares too: read off what shop's GET got, right after it.
+      read("bare", "shop", `'${SHOP}' '' '' '' ''`),
+      `rm -f "$W/http-docs.body"; curl -g -sS -L --max-redirs 10 --max-time 20 -o "$W/http-docs.body" -w '%{http_code} %{num_redirects} %{url_effective}\\n' '${DOCS}' > "$W/http-docs.meta" && c=0 || c=$?; echo "$c" > "$W/http-docs.exit"`,
+      read("docs", "docs", `'${DOCS}' '' '' '' '' 'Guide'`),
+      `printf '{%s}\\n' "$o"; }; echo "exit=$?"`,
+    ]);
     // No -f: a 4xx or 5xx is a status, not a failure.
-    expect(get.slice(get.indexOf("curl "), get.indexOf(' > "$W/http-shop.meta"'))).not.toMatch(
-      / -f|-fsS/,
-    );
-    const bare = blocks.find((b) => b.includes('"$W/http-bare.body"')) as string;
-    expect(bare).toContain(` -- "$W/http-bare" '${SHOP}' '' '' '' ''; }; echo "exit=$?"`);
-    expect(guide).toContain("#### `shop` (http)");
+    for (const get of lines.filter((l) => l.includes("curl "))) {
+      expect(get.slice(get.indexOf("curl "), get.indexOf(' > "$W/'))).not.toMatch(/ -f|-fsS/);
+    }
     expect(guide).toContain(
-      `A GET of \`${SHOP}\`, reading off a 2xx body \`words\` \`in stock\`, \`${IN_STOCK}\`, \`AT&T\`, \`count\` of \`<loc>\`, \`capture\` of \`Version ([0-9.]+)\`:`,
+      "It prints one JSON object, the entry of each observation under its key, then `exit=`: add its entries to `observed`, each as it is.",
     );
-    expect(guide).toContain(`A GET of \`${SHOP}\`:`);
-    expect(guide).toContain(`Put the line it prints under \`shop\` as it is. Source: \`${SHOP}\`.`);
-    // What the kind gives is said once, for both.
+    expect(guide).toContain(
+      "Each GET may take up to 20 seconds, so the block may take a little over 40 seconds (2 URLs): run it with a time limit longer than that where your shell tool stops a command sooner.",
+    );
+    expect(guide).toContain(
+      "- An observation the object does not hold printed nothing: write it with a null value and an error saying so.",
+    );
+    expect(guide).toContain("#### `shop` (http)");
+    // Each observation's section says what it reads, and that the block makes it.
+    expect(guide).toContain(
+      `A GET of \`${SHOP}\`, reading off a 2xx body \`words\` \`in stock\`, \`${IN_STOCK}\`, \`AT&T\`, \`count\` of \`<loc>\`, \`capture\` of \`Version ([0-9.]+)\`: made by the block of the \`http\` observations above. Its entry is the one under \`shop\` in what the block printed. Source: \`${SHOP}\`.`,
+    );
+    expect(guide).toContain(
+      `A GET of \`${SHOP}\`: made by the block of the \`http\` observations above, with the GET of \`shop\`. Its entry is the one under \`bare\` in what the block printed. Source: \`${SHOP}\`.`,
+    );
+    // The block comes before the sections, after what each kind gives.
+    const at = guide.indexOf(`\n${first}\n`);
+    expect(at).toBeGreaterThan(guide.indexOf("- `http`: "));
+    expect(at).toBeLessThan(guide.indexOf("#### `shop` (http)"));
+    // What the kind gives is said once, for all.
     expect(guide.split("- `http`: ")).toHaveLength(2);
     expect(guide).toContain("- `http`: a GET, following up to 10 redirects, with no `-f`");
+    expect(guide).toContain(
+      "for each observation it prints the whole entry on one line, which the block puts under the observation's key",
+    );
     expect(guide).toContain("not line by line as a measure's `pattern` is");
     expect(guide).toContain(
       "The value holds `status`, `redirects` and `final_url` (the URL it ended at, with no user, query or fragment: they can carry a token that changes each time, and record refuses a `final_url` that has one; a token in the path itself, such as `;jsessionid=`, is kept, so make an observation that ends at such a URL `manual` instead)",
@@ -1064,6 +1103,7 @@ describe("boardGuide: an http observation", () => {
     expect(guide.split("- `manual`: ")).toHaveLength(2);
     expect(guide).not.toContain("- `http`: ");
     expect(guide).not.toContain("printf '%s\\n'");
+    expect(guide).not.toContain("the block of the `http` observations");
   });
 });
 
@@ -1110,23 +1150,38 @@ describe("boardGuide: an http observation, run", () => {
       );
     });
 
-  // The guide for these observations, its script written to W; then each
-  // observation's block, run with its URL pointed at `path` of the server,
-  // gives the entry it prints.
-  const observe = async (observations: Record<string, unknown>[]) => {
-    const guide = boardGuide(
-      guideInput({ anchor: dir, board: declared(httpDeclaration(observations)) }),
-    );
-    const blocks = blocksIn(guide);
-    const write = blocks.find((b) => b.includes("printf '%s\\n' '")) as string;
+  // The block of the http observations of a guide.
+  const httpBlockOf = (guide: string) =>
+    blocksIn(guide).find((b) => b.includes("printf '%s\\n' '")) as string;
+  // What the block printed: the object by key, then exit=0.
+  const printed = (out: string) => {
+    const [object, exit, rest] = out.split("\n");
+    expect(exit).toBe("exit=0");
+    expect(rest).toBe("");
+    return JSON.parse(object as string) as Record<string, unknown>;
+  };
+  // Write the script of a guide's block to W, as the block does first.
+  const writeScript = async (guide: string) => {
+    const first = httpBlockOf(guide).split("\n")[0] as string;
+    const write = `${first.slice(0, first.indexOf(" && o=''"))}; echo "exit=$?"`;
     expect(await run(write)).toEqual({ out: "exit=0\n", err: "" });
+    return /"\$W\/(http-read-[0-9a-f]{12}\.cjs)"/.exec(first)?.[1] as string;
+  };
+
+  // For one of these observations, the block of a guide declaring it alone,
+  // run with its URL pointed at `path` of the server, gives the entry under
+  // its key.
+  const observe = async (observations: Record<string, unknown>[]) => {
     const declaration = httpDeclaration(observations);
     return async (key: string, path: string) => {
-      const block = blocks.find((b) => b.includes(`"$W/http-${key}.body"`)) as string;
-      const { out } = await run(block.replaceAll(`'${SHOP}'`, `'${origin}${path}'`));
-      const [entry, exit] = out.split("\n");
-      expect(exit).toBe("exit=0");
-      const parsed = JSON.parse(entry as string) as {
+      const alone = observations.filter((o) => o.key === key);
+      const guide = boardGuide(
+        guideInput({ anchor: dir, board: declared(httpDeclaration(alone)) }),
+      );
+      const { out } = await run(httpBlockOf(guide).replaceAll(`'${SHOP}'`, `'${origin}${path}'`));
+      const object = printed(out);
+      expect(Object.keys(object)).toEqual([key]);
+      const parsed = object[key] as {
         value: unknown;
         observed_at: string;
         source: string;
@@ -1239,9 +1294,9 @@ describe("boardGuide: an http observation, run", () => {
         board: declared(httpDeclaration([{ key: "shop", kind: "http", url: SHOP }])),
       }),
     );
-    const block = blocksIn(guide).find((b) => b.includes('"$W/http-shop.body"')) as string;
+    const block = httpBlockOf(guide);
     const { out } = await run(block.replaceAll(`'${SHOP}'`, `'http://127.0.0.1:${port}/x'`));
-    expect(JSON.parse(out.split("\n")[0] as string)).toMatchObject({
+    expect(printed(out).shop).toMatchObject({
       value: null,
       error: "curl exit 7: no connection",
     });
@@ -1264,10 +1319,7 @@ describe("boardGuide: an http observation, run", () => {
         board: declared(httpDeclaration([{ key: "shop", kind: "http", url: SHOP }])),
       }),
     );
-    const blocks = blocksIn(guide);
-    const write = blocks.find((b) => b.includes("printf '%s\\n' '")) as string;
-    expect(await run(write)).toEqual({ out: "exit=0\n", err: "" });
-    const block = blocks.find((b) => b.includes('"$W/http-shop.body"')) as string;
+    const block = httpBlockOf(guide);
     for (const [code, why] of [
       ["3", "curl exit 3: the URL is malformed"],
       [
@@ -1290,7 +1342,7 @@ describe("boardGuide: an http observation, run", () => {
           (_error, stdout) => resolve(stdout),
         );
       });
-      expect(JSON.parse(out.split("\n")[0] as string)).toMatchObject({ value: null, error: why });
+      expect(printed(out).shop).toMatchObject({ value: null, error: why });
     }
   });
 
@@ -1344,8 +1396,7 @@ describe("boardGuide: an http observation, run", () => {
         ),
       }),
     );
-    const block = blocksIn(guide).find((b) => b.includes('"$W/http-shop.body"')) as string;
-    const { out } = await run(block.replaceAll(`'${SHOP}'`, `'${origin}/body/odd'`));
+    const { out } = await run(httpBlockOf(guide).replaceAll(`'${SHOP}'`, `'${origin}/body/odd'`));
     expect(out.split("\n")).toHaveLength(3);
     for (const code of [0x2028, 0x202e, 0x85]) {
       expect(out.includes(String.fromCodePoint(code)), code.toString(16)).toBe(false);
@@ -1361,9 +1412,7 @@ describe("boardGuide: an http observation, run", () => {
         board: declared(httpDeclaration([{ key: "shop", kind: "http", url: SHOP }])),
       }),
     );
-    const write = blocksIn(guide).find((b) => b.includes("printf '%s\\n' '")) as string;
-    expect((await run(write)).out).toBe("exit=0\n");
-    const file = /"\$W\/(http-read-[0-9a-f]{12}\.cjs)"/.exec(write)?.[1] as string;
+    const file = await writeScript(guide);
     const work = boardGuideWorkDir(dir).replace(TMPDIR_WORD, dir);
     const out = execFileSync(
       "node",
@@ -1396,9 +1445,7 @@ describe("boardGuide: an http observation, run", () => {
         board: declared(httpDeclaration([{ key: "shop", kind: "http", url: SHOP }])),
       }),
     );
-    const write = blocksIn(guide).find((b) => b.includes("printf '%s\\n' '")) as string;
-    expect((await run(write)).out).toBe("exit=0\n");
-    const file = /"\$W\/(http-read-[0-9a-f]{12}\.cjs)"/.exec(write)?.[1] as string;
+    const file = await writeScript(guide);
     const work = boardGuideWorkDir(dir).replace(TMPDIR_WORD, dir);
     // The script on what curl would leave: exit 0 and this status line.
     const read = async (meta: string) => {
@@ -1439,6 +1486,123 @@ describe("boardGuide: an http observation, run", () => {
       });
       expect(JSON.stringify(entry)).not.toContain("secret");
     }
+  });
+
+  it("gets a URL that several observations declare once, one GET after another, and reads it for each right after it", async () => {
+    // Each GET answered after a moment, counting those made at once.
+    let hits = 0;
+    let open = 0;
+    let most = 0;
+    const slow = createServer((req, res) => {
+      hits++;
+      open++;
+      most = Math.max(most, open);
+      setTimeout(() => {
+        open--;
+        res.writeHead(200).end(`page ${req.url} Version 2.3`);
+      }, 150);
+    });
+    await new Promise<void>((resolve) => slow.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(slow.address() as AddressInfo).port}`;
+    const OTHER = "https://example.com/other";
+    const guide = boardGuide(
+      guideInput({
+        anchor: dir,
+        board: declared(
+          httpDeclaration([
+            { key: "shop", kind: "http", url: SHOP, words: ["/a"] },
+            { key: "other", kind: "http", url: OTHER, words: ["/b"] },
+            { key: "version", kind: "http", url: SHOP, capture_pattern: "Version ([0-9.]+)" },
+          ]),
+        ),
+      }),
+    );
+    const block = httpBlockOf(guide)
+      .replaceAll(`'${SHOP}'`, `'${base}/a'`)
+      .replaceAll(`'${OTHER}'`, `'${base}/b'`);
+    const { out, err } = await run(block);
+    await new Promise((resolve) => slow.close(resolve));
+    expect(err).toBe("");
+    const object = printed(out);
+    // By URL in the order first declared, each URL's observations in theirs.
+    expect(Object.keys(object)).toEqual(["shop", "version", "other"]);
+    expect(object).toMatchObject({
+      shop: { value: { status: 200, words: [true] }, source: `${base}/a` },
+      other: { value: { status: 200, words: [true] }, source: `${base}/b` },
+      version: { value: { status: 200, capture: "2.3" }, source: `${base}/a` },
+    });
+    // Two URLs, each got once, never two at once.
+    expect(hits).toBe(2);
+    expect(most).toBe(1);
+    // What it prints is what record takes.
+    const declaration = httpDeclaration([
+      { key: "shop", kind: "http", url: SHOP, words: ["/a"] },
+      { key: "other", kind: "http", url: OTHER, words: ["/b"] },
+      { key: "version", kind: "http", url: SHOP, capture_pattern: "Version ([0-9.]+)" },
+    ]);
+    for (const o of declaration.observe) {
+      expect(observedValueProblems(o, (object[o.key] as { value: unknown }).value)).toEqual([]);
+    }
+  });
+
+  it("makes every observation in a shell that stops at a failure, a GET that fails among them", async () => {
+    // A port nothing listens on: curl exits 7.
+    const closed = createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const port = (closed.address() as AddressInfo).port;
+    await new Promise((resolve) => closed.close(resolve));
+    const OTHER = "https://example.com/other";
+    const guide = boardGuide(
+      guideInput({
+        anchor: dir,
+        board: declared(
+          httpDeclaration([
+            { key: "shop", kind: "http", url: SHOP },
+            { key: "other", kind: "http", url: OTHER, words: ["x"] },
+          ]),
+        ),
+      }),
+    );
+    bodies.set("x", "x");
+    const block = httpBlockOf(guide)
+      .replaceAll(`'${SHOP}'`, `'http://127.0.0.1:${port}/x'`)
+      .replaceAll(`'${OTHER}'`, `'${origin}/body/x'`);
+    const { out } = await run(`set -e\n${block}`);
+    expect(printed(out)).toMatchObject({
+      shop: { value: null, error: "curl exit 7: no connection" },
+      other: { value: { status: 200, words: [true] } },
+    });
+  });
+
+  it("leaves out of the object an observation whose read printed nothing", async () => {
+    const guide = boardGuide(
+      guideInput({
+        anchor: dir,
+        board: declared(httpDeclaration([{ key: "shop", kind: "http", url: SHOP }])),
+      }),
+    );
+    // A node that prints nothing, as a read that stopped before printing would.
+    const bin = join(dir, "bin-silent");
+    await mkdir(bin);
+    await writeFile(join(bin, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const out = await new Promise<string>((resolve) => {
+      execFile(
+        "sh",
+        ["-c", httpBlockOf(guide).replaceAll(`'${SHOP}'`, `'${origin}/empty'`)],
+        {
+          env: {
+            ...process.env,
+            TMPDIR: dir,
+            NO_PROXY: "*",
+            no_proxy: "*",
+            PATH: `${bin}:${process.env.PATH ?? ""}`,
+          },
+          encoding: "utf8",
+        },
+        (_error, stdout) => resolve(stdout),
+      );
+    });
+    expect(out).toBe("{}\nexit=0\n");
   });
 
   it("gives no value when the count_pattern matches an empty string the declaration could not see", async () => {
@@ -1968,16 +2132,20 @@ describe("boardGuide: board_version 4, an http observation that reads a JSON bod
     });
 
   // The guide for one observation with these pointers, its script written to
-  // W; then the node command of its block, run as the shell gives it its
-  // arguments, on a status and a body left in W as curl would leave them.
+  // W as its block writes it first; then the node command of its block, run as
+  // the shell gives it its arguments, on a status and a body left in W as curl
+  // would leave them.
   const reader = async (pointers: Record<string, string>, words: string[] | null = ["v1"]) => {
     const d = jsonDeclaration(pointers, words);
     const guide = boardGuide(guideInput({ anchor: dir, board: declared(d) }));
-    const blocks = blocksIn(guide);
-    const write = blocks.find((b) => b.includes("printf '%s\\n' '")) as string;
-    execFileSync("sh", ["-c", write], { env: { ...process.env, TMPDIR: dir }, encoding: "utf8" });
-    const block = blocks.find((b) => b.includes('"$W/http-rel.body"')) as string;
-    const command = block.slice(block.indexOf('node "$W/'), block.lastIndexOf("; };"));
+    const block = blocksIn(guide).find((b) => b.includes("printf '%s\\n' '")) as string;
+    const first = block.split("\n")[0] as string;
+    execFileSync("sh", ["-c", first.slice(0, first.indexOf(" && o=''"))], {
+      env: { ...process.env, TMPDIR: dir },
+      encoding: "utf8",
+    });
+    const read = block.split("\n").find((l) => l.startsWith('e=$(node "$W/')) as string;
+    const command = read.slice("e=$(".length, read.indexOf(') || true; [ -z "$e" ]'));
     const work = boardGuideWorkDir(dir).replace(TMPDIR_WORD, dir);
     const o = d.observe[0] as BoardObserve;
     return async (body: string, status = 200) => {
@@ -1999,7 +2167,7 @@ describe("boardGuide: board_version 4, an http observation that reads a JSON bod
       guideInput({ board: declared(jsonDeclaration({ json_count_pointer: "" })) }),
     );
     const block = blocksIn(guide).find((b) => b.includes('"$W/http-rel.body"')) as string;
-    expect(block).toContain(` -- "$W/http-rel" '${API}' '' '' '""' '' 'v1'; }; echo "exit=$?"`);
+    expect(block).toContain(` -- "$W/http-rel" '${API}' '' '' '""' '' 'v1') || true; [ -z "$e" ]`);
     const both = boardGuide(
       guideInput({
         board: declared(
@@ -2008,7 +2176,7 @@ describe("boardGuide: board_version 4, an http observation that reads a JSON bod
       }),
     );
     const blockBoth = blocksIn(both).find((b) => b.includes('"$W/http-rel.body"')) as string;
-    expect(blockBoth).toContain(` '${API}' '' '' '"/assets"' '"/a\\"b~1c"' 'v1';`);
+    expect(blockBoth).toContain(` '${API}' '' '' '"/assets"' '"/a\\"b~1c"' 'v1') || true;`);
     expect(both).toContain(
       `A GET of \`${API}\`, reading off a 2xx body \`words\` \`v1\`, \`json_count\` at the pointer \`/assets\`, \`json_capture\` at the pointer \`/a"b~1c\`:`,
     );

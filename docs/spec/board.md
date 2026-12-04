@@ -806,7 +806,12 @@ holds, and the board page draws it as its parts.
   line, with what a terminal would act on or hide escaped: the value, or the
   null and the error. It gives the null, rather than count, at an empty
   match the declaration could not refuse: a `count_pattern` that matches the
-  empty string only next to some text, as `\b` or a lookaround can.
+  empty string only next to some text, as `\b` or a lookaround can. From
+  basou 1.4.0 the guide makes every `http` observation in one block: it gets
+  each URL once, one GET after another in the order the URLs are first
+  declared, and right after each GET reads what it got for every
+  observation that declares that URL; it prints the entries as one JSON
+  object by key.
 
 The keys of the value are basou's words, so the check of the record's input
 for the names of other workspaces ([3.1](#31-how-it-is-checked)) looks at
