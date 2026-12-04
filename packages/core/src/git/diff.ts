@@ -328,9 +328,10 @@ function parseDiffNameStatus(raw: string): FileChange[] {
       changes.push({ path: second, status: "renamed", old_path: first });
     } else if (code.startsWith("C")) {
       // A copy (git reports one only when `diff.renames` is `copy` or
-      // `copies`) adds its new path; the path it was copied from stays, and is
-      // reported on its own line if it changed too. Skipping it left a file
-      // the diff created out of every record.
+      // `copies`) adds its new path. The path it was copied from is reported
+      // on a line of its own: one that changed in place there, one that was
+      // moved as the `old_path` of the rename. Skipping it left a file the
+      // diff created out of every record.
       if (second === undefined || second.length === 0) continue;
       changes.push({ path: second, status: "added" });
     } else if (code === "A") {

@@ -426,8 +426,10 @@ event, which its `source` names:
   was committed during the run or HEAD only moved across it (a checkout, a
   pull, a reset). Nothing uncommitted is included:
     - `added`: the path is new (`A`). A copy (`C`, which git reports only when
-      `diff.renames` is `copy` or `copies`) is `added` at its new name; the
-      path it was copied from is reported on its own if it changed too.
+      `diff.renames` is `copy` or `copies`) is `added` at its new name. The
+      path it was copied from is reported on its own: as `modified` if it
+      changed in place, as the `old_path` of a `renamed` entry if it was
+      moved.
     - `modified`: the path exists on both sides and what it holds changed — its
       content, its mode, or the kind of object at it (`M`, and a typechange
       `T`).

@@ -122,6 +122,19 @@ describe("getDiff", () => {
     ]);
   });
 
+  it("follows the repository's diff.renames: with it off, a rename is a deletion and an addition", async () => {
+    const { head: base, git } = await initRepoWithFiles(tmpRepo, { "old.txt": "same body\n" });
+    await git.addConfig("diff.renames", "false");
+    await git.mv("old.txt", "new.txt");
+    await git.commit("rename");
+    const head = (await git.revparse(["HEAD"])).trimEnd();
+    const diff = await getDiff(tmpRepo, base, head);
+    expect([...diff.changed_files].sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+      { path: "new.txt", status: "added" },
+      { path: "old.txt", status: "deleted" },
+    ]);
+  });
+
   describe("a copy git reports when diff.renames asks for copies", () => {
     /**
      * A commit that copies `src.txt` to `copy.txt` and changes one line of
@@ -142,7 +155,8 @@ describe("getDiff", () => {
       "records the copy as added at its new path (diff.renames=%s)",
       async (config) => {
         const { base, head } = await copiedSinceBase(config);
-        // What git itself says, so the test cannot pass on a diff with no copy.
+        // What git itself says of this fixture, so the fixture cannot pass
+        // unless git reports a copy.
         const raw = await fixtureSimpleGit(tmpRepo).raw([
           "diff",
           "--name-status",
