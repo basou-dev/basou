@@ -1,5 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   lstat,
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -536,6 +539,10 @@ describe("getChangesSince with an index copy", () => {
     const worktree = `${tmpRepo}-linked`;
     try {
       await git.raw(["worktree", "add", "-q", "-b", "side", worktree]);
+      // Staged in the worktree's own index only: the repository's main index
+      // does not hold it, so a diff that read that one would not name it.
+      await writeFile(join(worktree, "staged.txt"), "staged\n");
+      await fixtureSimpleGit(worktree).add("staged.txt");
       await staleStatIn(worktree);
       const index = resolve(
         worktree,
@@ -547,7 +554,10 @@ describe("getChangesSince with an index copy", () => {
         detectRenames: false,
         indexScratchDir: scratch(),
       });
-      expect(changes).toEqual([{ path: "edit.txt", status: "modified" }]);
+      expect(changes).toEqual([
+        { path: "edit.txt", status: "modified" },
+        { path: "staged.txt", status: "added" },
+      ]);
       expect((await readIndex(index)).equals(before)).toBe(true);
       expect((await readIndex(mainIndex)).equals(mainBefore)).toBe(true);
     } finally {
@@ -606,6 +616,56 @@ describe("getChangesSince with an index copy", () => {
       getChangesSince(tmpRepo, head, { indexScratchDir: join(blocker, "git-index") }),
     ).rejects.toThrowError(/^Failed to compute git diff$/);
     expect((await readIndex(index)).equals(before)).toBe(true);
+  });
+
+  it("sees a file rewritten at the same length while git takes its entry as racily clean", async () => {
+    // Git trusts an entry whose stat data matches the file, unless the entry
+    // is as new as the index file itself; then it reads the content. Here the
+    // file is rewritten at the same length and given back the time the entry
+    // records, and the index carries that time too, as when all of it happens
+    // in one second. Only the content tells the change, and git reads it only
+    // if the copy keeps the index's time.
+    const { head, git } = await initRepoWithFiles(tmpRepo, { "racy.txt": "aaaa\n" });
+    // A file's ctime cannot be set back; leave git the times that can.
+    await git.addConfig("core.trustctime", "false");
+    const file = join(tmpRepo, "racy.txt");
+    const then = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+    await utimes(file, then, then);
+    await git.raw(["update-index", "--refresh"]);
+    await writeFile(file, "bbbb\n");
+    await utimes(file, then, then);
+    await utimes(join(tmpRepo, ".git", "index"), then, then);
+    expect(
+      await getChangesSince(tmpRepo, head, { detectRenames: false, indexScratchDir: scratch() }),
+    ).toEqual([{ path: "racy.txt", status: "modified" }]);
+  });
+
+  it("removes the copies a process that is gone left behind, and their locks", async () => {
+    const { head } = await initRepoWithFiles(tmpRepo, files);
+    // A pid that ran and is gone, as a hook stopped mid-diff leaves one.
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    const left = `git-index-${gone}-${randomUUID()}`;
+    await mkdir(scratch(), { recursive: true });
+    await writeFile(join(scratch(), left), "index");
+    await writeFile(join(scratch(), `${left}.lock`), "index");
+    await getChangesSince(tmpRepo, head, { detectRenames: false, indexScratchDir: scratch() });
+    expect(await readdir(scratch())).toEqual([]);
+  });
+
+  it("leaves a copy whose process still runs, and anything else in the directory", async () => {
+    const { head } = await initRepoWithFiles(tmpRepo, files);
+    const kept = [
+      // This process's own: another diff of it may be reading it now.
+      `git-index-${process.pid}-${randomUUID()}`,
+      // Not a copy's name.
+      `git-index-${process.pid}`,
+      "observations",
+      "notes.txt",
+    ].sort();
+    await mkdir(scratch(), { recursive: true });
+    for (const name of kept) await writeFile(join(scratch(), name), "kept");
+    await getChangesSince(tmpRepo, head, { detectRenames: false, indexScratchDir: scratch() });
+    expect((await readdir(scratch())).sort()).toEqual(kept);
   });
 
   it("removes the copy when git fails, and says what failed", async () => {

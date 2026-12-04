@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, lstat, mkdir, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { SimpleGit } from "simple-git";
 import { findErrorCode } from "../storage/status.js";
@@ -162,6 +162,15 @@ export async function getChangesSince(
  * gets none copied: git reads the copy's path as an empty index, as it would
  * the missing original, and anything it writes lands there. Failures map onto
  * this module's fixed error vocabulary.
+ *
+ * The copy keeps the index's modification time. Git trusts an entry whose
+ * stat data matches the file unless the entry is as new as the index file
+ * itself ("racily clean"), and then reads the file's content instead; a copy
+ * stamped with the time it was made would make no entry racy, so a file
+ * rewritten at the same length in the same second the index was written would
+ * go unseen. The time is read before the copy is made, so an index replaced
+ * in between makes the copy look older than it is, never newer: git then
+ * reads more entries' content, and skips none.
  */
 async function withIndexCopy(
   git: SimpleGit,
@@ -178,11 +187,14 @@ async function withIndexCopy(
   }
   // Absolute: git reads a relative GIT_INDEX_FILE from where it runs.
   const dir = resolve(scratchDir);
-  const copy = join(dir, `git-index-${process.pid}-${randomUUID()}`);
+  const copy = join(dir, `${INDEX_COPY_PREFIX}${process.pid}-${randomUUID()}`);
+  await removeStaleIndexCopies(dir);
   try {
     try {
       await mkdir(dir, { recursive: true });
+      const { atime, mtime } = await stat(indexPath);
       await copyFile(indexPath, copy);
+      await utimes(copy, atime, mtime);
     } catch (error: unknown) {
       if (!findErrorCode(error, "ENOENT") || !(await isMissing(indexPath))) {
         throw new Error("Failed to compute git diff", { cause: error });
@@ -196,6 +208,45 @@ async function withIndexCopy(
   } finally {
     await rm(copy, { force: true }).catch(() => undefined);
     await rm(`${copy}.lock`, { force: true }).catch(() => undefined);
+  }
+}
+
+/** What an index copy's name starts with; the pid of the process that made it follows. */
+const INDEX_COPY_PREFIX = "git-index-";
+/** An index copy's name, or that of the lock git takes beside it; group 1 is the pid. */
+const INDEX_COPY_NAME = /^git-index-(\d+)-[0-9a-f-]{36}(?:\.lock)?$/;
+
+/**
+ * Remove the index copies in `dir` that a process which is gone left behind:
+ * one stopped while its diff ran (a hook that timed out, a killed process)
+ * never reached the step that removes its copy. A copy is left alone while
+ * the process named in it runs (this one included), or when whether it runs
+ * cannot be told (it belongs to someone else). Best effort: a
+ * copy that cannot be removed, or a directory that cannot be read, never
+ * fails the diff.
+ */
+async function removeStaleIndexCopies(dir: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const pid = Number(INDEX_COPY_NAME.exec(name)?.[1]);
+    if (!Number.isSafeInteger(pid) || isRunning(pid)) continue;
+    await rm(join(dir, name), { force: true }).catch(() => undefined);
+  }
+}
+
+/** Whether a process with this pid runs, as far as this process can tell. */
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    // EPERM: it runs, as another user's process.
+    return !findErrorCode(error, "ESRCH");
   }
 }
 

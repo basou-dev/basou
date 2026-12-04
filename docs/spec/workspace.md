@@ -96,11 +96,13 @@ write into one create it.
   `refresh`, `decision capture` or `review record` takes no lock and is not
   stopped, and neither is a `session import` of a new session.
 - `.basou/tmp` and `.basou/tmp/observations` hold the hooks' observations of
-  what a session changes, and, for the length of one `git diff`, the copy of a
+  what a session changes, and, while one `git diff` runs, the copy of a
   repository's git index the diff reads in place of the index itself
-  (`.basou/tmp/git-index-*`). The `session-start` and `stop` hooks write none
-  there, silently, as for any observation they cannot write, and an import
-  reads none, as for a session that was not observed. `basou import
+  (`.basou/tmp/git-index-*`). The diff removes its copy when it ends; a copy
+  whose process was stopped first (a hook that timed out) is removed by a
+  later diff once that process is gone. The `session-start` and `stop` hooks
+  write none there, silently, as for any observation they cannot write, and
+  an import reads none, as for a session that was not observed. `basou import
   claude-code` (the only import that reads observations) and `refresh` say so
   in one line on stderr, naming the directory and the workspace; `refresh
   --portfolio` says it for each workspace concerned, and `refresh --watch`

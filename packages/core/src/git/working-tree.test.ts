@@ -333,6 +333,19 @@ describe("the index the git simple-git runs reads", () => {
       { path: "edit.txt", status: "modified" },
     ]);
   });
+
+  // Every variable simple-git guards beyond GIT_*, one at a time: one that got
+  // through would make simple-git refuse every git command basou runs.
+  it.each(["EDITOR", "VISUAL", "PAGER", "PREFIX", "SSH_ASKPASS"])(
+    "runs git when the caller has set %s",
+    async (key) => {
+      await repoWithStaleStat();
+      vi.stubEnv(key, "false");
+      expect(await getWorkingTreeChanges(tmpRepo)).toEqual([
+        { path: "edit.txt", status: "modified" },
+      ]);
+    },
+  );
 });
 
 describe("readEmptyTreeSha", () => {
