@@ -123,8 +123,9 @@ chronological order. Change is detected by the source's byte size, recorded as
 existed carry no baseline and are left untouched until the next `--force`). A
 source that **shrank** (truncated / rotated) is not re-imported: the session
 keeps what it recorded, and the import says so. `--force` would rebuild it from
-the shorter log under a fresh id, so events the log no longer holds are not
-recovered and a `linked_events` reference to them breaks. A rewrite that leaves
+the shorter log: events the log no longer holds are not recovered, and the
+session and every event in it get new ids, so every reference to them breaks,
+not only references to the events that are gone. A rewrite that leaves
 the byte size unchanged is not detected. `--force` still deletes and re-creates
 the session under a fresh id.
 

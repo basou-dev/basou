@@ -521,6 +521,21 @@ describe("handoff-renderer", () => {
     expect(next).not.toContain("pending unknown");
   });
 
+  it("case 13e2b: one unreadable task file beside a pending list is counted in the singular", async () => {
+    const paths = await setupPaths();
+    await placeTaskFile(paths, {
+      id: TASK("T05"),
+      title: "still open",
+      status: "planned",
+      createdAt: "2026-05-08T14:00:00+09:00",
+      sessionId: SES("X0D"),
+    });
+    await writeFile(join(paths.tasks, `${TASK("T06")}.md`), "not a task file at all\n");
+    const result = await renderHandoff({ paths, nowIso: FIXED_NOW_ISO });
+    const next = sliceSection(result.body, "## Work to do next", "## ");
+    expect(next).toContain("- (and 1 task file could not be read -- what it holds is unknown)");
+  });
+
   it("case 13e3: a pending list with every task file readable adds no such line", async () => {
     const paths = await setupPaths();
     await placeTaskFile(paths, {
@@ -551,6 +566,18 @@ describe("handoff-renderer", () => {
     const unreadable = await renderHandoff({ paths, nowIso: FIXED_NOW_ISO, language: "ja" });
     expect(unreadable.body).toContain("(記録済みの task に読めないものがあり、未完了かは不明です)");
     expect(unreadable.body).not.toContain("(未完了の task はありません)");
+    await placeTaskFile(paths, {
+      id: TASK("T07"),
+      title: "still open",
+      status: "planned",
+      createdAt: "2026-05-08T14:00:00+09:00",
+      sessionId: SES("X0D"),
+    });
+    const listed = await renderHandoff({ paths, nowIso: FIXED_NOW_ISO, language: "ja" });
+    const next = sliceSection(listed.body, "## 次に実行すべき作業", "## ");
+    expect(next).toContain("- still open (planned)");
+    expect(next).toContain("- (ほかに読めない task ファイルが 1 件あり、内容は不明です)");
+    expect(next).not.toContain("未完了かは不明です");
   });
 
   it("case 14: a single planned task surfaces as Last task and in Work to do next", async () => {

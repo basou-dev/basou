@@ -1337,8 +1337,11 @@ function inFlightSection(summary: OrientationSummary, t: ViewStrings): Rows {
       // collapses them into a claim about the work. Each line names only what
       // the record supports: nothing readable enough to say, nothing in
       // progress while some is planned, nothing open, or nothing filed.
-      // Handoff's "Work to do next" draws the same distinctions for pending
-      // tasks, an unreadable task file included.
+      // Handoff's "Work to do next" draws the unreadable, closed and unfiled
+      // distinctions too, but answers "nothing open" with "(no pending tasks)"
+      // -- a claim about the work; the two documents word that state
+      // differently on purpose, and handoff's is reasoned at length in the
+      // 0.42.1 notes.
       lines.push(
         `- ${
           summary.unreadableTaskCount > 0

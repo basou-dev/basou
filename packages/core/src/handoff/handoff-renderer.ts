@@ -578,7 +578,8 @@ function formatHandoffBody(args: {
     // whether one is pending is unknown; every task is closed; or this
     // workspace never used tasks. Reported with one line, the first and the
     // last read as "nothing is in flight" -- the mechanism's silence stated as
-    // the work's. `basou orient` words these states the same way.
+    // the work's. `basou orient` draws the same three distinctions, but words
+    // the closed state differently on purpose (see its in-flight section).
     lines.push(
       args.unreadableTaskCount > 0
         ? t.handoff.tasksUnreadable
