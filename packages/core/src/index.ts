@@ -214,7 +214,7 @@ export type {
 } from "./decision-gaps/index.js";
 export { DECISION_GAPS_EPOCH, findDecisionGaps } from "./decision-gaps/index.js";
 export type { DecisionsRendererInput, DecisionsRendererResult } from "./decisions/index.js";
-export { renderDecisions } from "./decisions/index.js";
+export { linkedFileBases, locateLinkedFile, renderDecisions } from "./decisions/index.js";
 export type {
   BulkChainResult,
   ChainBreakReason,
@@ -269,7 +269,11 @@ export {
   sanitizeWorkingDirectory,
 } from "./lib/path-sanitizer.js";
 export type { SourceRootScope } from "./lib/source-root-scope.js";
-export { AGENT_INFRA_DIRS, classifyFilesBySourceRoot } from "./lib/source-root-scope.js";
+export {
+  AGENT_INFRA_DIRS,
+  classifyFilesBySourceRoot,
+  expandTilde,
+} from "./lib/source-root-scope.js";
 export type {
   BoardInitStrings,
   BoardPageStrings,

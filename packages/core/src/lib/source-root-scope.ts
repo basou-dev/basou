@@ -20,9 +20,11 @@ import { locateRelative } from "./relative-location.js";
  *
  * Resolution is realpath-aware so a file recorded through a workspace-view
  * symlink (e.g. `~/projects/foo-workspace/foo -> ../foo`) is NOT mis-flagged as
- * out-of-root. The bias is deliberately toward NOT crying wolf: a path is only
- * reported out-of-root when it confidently resolves outside every source root.
- * Anything that cannot be resolved with confidence stays classified in-root.
+ * out-of-root. A file that is itself a symlink is in-root when either where it
+ * sits or what it points at is under a source root. The bias is deliberately
+ * toward NOT crying wolf: a path is only reported out-of-root when it
+ * confidently resolves outside every source root. Anything that cannot be
+ * resolved with confidence stays classified in-root.
  */
 
 /**
@@ -112,20 +114,30 @@ function isUnder(child: string, parent: string): boolean {
  * Partition `files` into in-root / out-of-root against the project's
  * `source_roots`.
  *
- * A file is in-root when its realpath is a root or lies below one. A name
- * that begins with two dots is a name, not a step: `..notes` or
- * `..cache/x.ts` directly under a root is inside it, while `..` and `../x`
- * are outside.
+ * A file is in-root when its realpath is a root or lies below one, or, for a
+ * file that is a symlink, when where it sits (its directory's realpath with
+ * its own name kept) is: a symlink inside the repository that points outside
+ * is the repository's file, and a symlink outside that points inside is one
+ * of its files too. A name that begins with two dots is a name, not a step:
+ * `..notes` or `..cache/x.ts` directly under a root is inside it, while `..`
+ * and `../x` are outside.
  *
- * - `sourceRoots` are the manifest's `import.source_roots` (relative to
- *   `masterRoot`). An absent/empty list means "the whole repo root" — matching
- *   the effective-source-roots rule elsewhere — so a solo project never reports
- *   anything out-of-root.
+ * - `sourceRoots` are absolute, `~`-prefixed, or relative to `masterRoot`:
+ *   the manifest's `import.source_roots` are relative, while `basou import`
+ *   passes its resolved `--project` paths, which are absolute. An absent/empty
+ *   list means "the whole repo root" — matching the effective-source-roots
+ *   rule elsewhere — so a solo project reports only files outside the
+ *   repository.
  * - `masterRoot` is the absolute repository root the source roots resolve
  *   against (the parent of `.basou`).
  *
+ * Every declared root is kept. One that does not exist on this machine still
+ * resolves (its longest existing ancestor realpath'd, the rest kept as
+ * written), so a file outside it counts as outside: a root declared alone
+ * that is missing flags every file not under it, as declared.
+ *
  * Returns `{ inRoot, outOfRoot }` preserving the original entry strings. Empty
- * input or zero resolvable roots yields everything in-root (no false alarms).
+ * input yields empty partitions.
  */
 export async function classifyFilesBySourceRoot(input: {
   files: readonly string[];
@@ -151,7 +163,7 @@ export async function classifyFilesBySourceRoot(input: {
 
   // Effective roots: a declared list is used verbatim; absent/empty means the
   // whole repo root (mirrors `effectiveSourceRoots`). Resolve + realpath each;
-  // drop any that fail to resolve so a single bad entry does not void the rest.
+  // `realpathBestEffort` never throws, so every declared root is kept.
   const declared =
     input.sourceRoots && input.sourceRoots.length > 0 ? [...input.sourceRoots] : ["."];
   const rootsAbs: string[] = [];
@@ -168,16 +180,19 @@ export async function classifyFilesBySourceRoot(input: {
     const abs = isAbsolute(expanded) ? normalize(expanded) : normalize(resolve(homedir, expanded));
     rootsAbs.push(await realpathBestEffort(abs));
   }
-  // No resolvable roots → cannot judge; keep everything in-root.
-  if (rootsAbs.length === 0) {
-    return { inRoot: [...input.files], outOfRoot };
-  }
-
+  const underARoot = (p: string): boolean => rootsAbs.some((root) => isUnder(p, root));
   for (const file of input.files) {
     try {
       const abs = toAbsolute(file, workingDirAbs, homedir);
+      // Where the file points (a symlink followed to its target)...
       const real = await realpathBestEffort(abs);
-      const within = rootsAbs.some((root) => isUnder(real, root));
+      let within = underARoot(real);
+      if (!within) {
+        // ...or where it sits: its directory resolved, its own name kept, so a
+        // symlink inside a root that points outside stays in-root.
+        const located = join(await realpathBestEffort(dirname(abs)), basename(abs));
+        within = located !== real && underARoot(located);
+      }
       (within ? inRoot : outOfRoot).push(file);
     } catch {
       // Any unexpected resolution failure: bias to in-root (do not cry wolf).

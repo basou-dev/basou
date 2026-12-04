@@ -1,10 +1,7 @@
-import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, resolve } from "node:path";
 import { type ReplayWarning, replayEvents } from "../events/event-replay.js";
 import { displayPath } from "../lib/display-path.js";
 import { oneLine } from "../lib/one-line.js";
-import { expandTilde } from "../lib/source-root-scope.js";
 import {
   resolveViewLanguageFromPaths,
   type ViewLanguage,
@@ -12,8 +9,8 @@ import {
   viewStrings,
 } from "../lib/view-strings.js";
 import type { BasouPaths } from "../storage/basou-dir.js";
-import { readManifest } from "../storage/manifest.js";
 import { loadSessionEntries, type SessionSkipReason } from "../storage/sessions.js";
+import { linkedFileBases, locateLinkedFile } from "./linked-file-location.js";
 
 export type DecisionsRendererInput = {
   paths: BasouPaths;
@@ -154,25 +151,13 @@ export async function renderDecisions(
   // is checked with `stat`, which follows a symlink, so a dangling symlink is
   // reported as `(missing)`. The check runs once per unique path so repeated
   // references share their lookup.
-  const repoRoot = dirname(input.paths.root);
   const home = input.homeDir ?? homedir();
-  const bases = await linkedFileBases(input.paths, repoRoot);
+  const bases = await linkedFileBases(input.paths);
   const fileExistenceCache = new Map<string, boolean>();
   async function fileExists(relPath: string): Promise<boolean> {
     const cached = fileExistenceCache.get(relPath);
     if (cached !== undefined) return cached;
-    const expanded = expandTilde(relPath, home);
-    const candidates = isAbsolute(expanded) ? [expanded] : bases.map((b) => resolve(b, expanded));
-    let exists = false;
-    for (const abs of candidates) {
-      try {
-        await stat(abs);
-        exists = true;
-        break;
-      } catch {
-        // Not from this base; try the next.
-      }
-    }
+    const exists = (await locateLinkedFile(relPath, bases, home)) !== null;
     fileExistenceCache.set(relPath, exists);
     return exists;
   }
@@ -275,25 +260,4 @@ function shortDecisionSessionId(sessionId: string): string {
   const SES = "ses_";
   if (sessionId.startsWith(SES)) return sessionId.slice(SES.length, SES.length + 10);
   return sessionId.slice(0, 10);
-}
-
-/**
- * Where a relative linked file is looked for: the repository root, then each
- * declared source root, resolved against the repository root as capture
- * resolves them (the manifest admits only relative ones). A manifest that
- * cannot be read leaves the repository root alone.
- */
-async function linkedFileBases(paths: BasouPaths, repoRoot: string): Promise<string[]> {
-  const bases = [repoRoot];
-  let roots: readonly string[] = [];
-  try {
-    roots = (await readManifest(paths)).import?.source_roots ?? [];
-  } catch {
-    return bases;
-  }
-  for (const root of roots) {
-    const base = resolve(repoRoot, root);
-    if (!bases.includes(base)) bases.push(base);
-  }
-  return bases;
 }

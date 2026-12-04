@@ -98,6 +98,87 @@ describe("classifyFilesBySourceRoot", () => {
     expect(result.inRoot).toEqual(["~/sibling/also-gone.ts"]);
   });
 
+  it("keeps a symlink inside a root that points outside it in-root (where it sits counts)", async () => {
+    await symlink(join(tmp as string, "outside", "blog.md"), join(masterRoot, "link.md"));
+    const result = await classifyFilesBySourceRoot({
+      files: ["link.md"],
+      workingDirectory: masterRoot,
+      sourceRoots: ["."],
+      masterRoot,
+      homedir,
+    });
+    expect(result.inRoot).toEqual(["link.md"]);
+    expect(result.outOfRoot).toEqual([]);
+  });
+
+  it("keeps a symlink outside every root that points inside one in-root (what it points at counts)", async () => {
+    await symlink(join(masterRoot, "in-master.md"), join(tmp as string, "outside", "link.md"));
+    const result = await classifyFilesBySourceRoot({
+      files: ["~/outside/link.md"],
+      workingDirectory: masterRoot,
+      sourceRoots: ["."],
+      masterRoot,
+      homedir,
+    });
+    expect(result.inRoot).toEqual(["~/outside/link.md"]);
+    expect(result.outOfRoot).toEqual([]);
+  });
+
+  it("flags a symlink when both where it sits and what it points at are outside every root", async () => {
+    await writeFile(join(tmp as string, "outside", "other.md"), "x");
+    await symlink(
+      join(tmp as string, "outside", "other.md"),
+      join(tmp as string, "outside", "link.md"),
+    );
+    const result = await classifyFilesBySourceRoot({
+      files: ["~/outside/link.md"],
+      workingDirectory: masterRoot,
+      sourceRoots: ["."],
+      masterRoot,
+      homedir,
+    });
+    expect(result.outOfRoot).toEqual(["~/outside/link.md"]);
+    expect(result.inRoot).toEqual([]);
+  });
+
+  it("flags a file under a symlinked directory inside a root by where the directory points", async () => {
+    // Only the file's own name is kept: a directory on its way is followed.
+    await symlink(join(tmp as string, "outside"), join(masterRoot, "linkdir"));
+    const result = await classifyFilesBySourceRoot({
+      files: ["linkdir/blog.md"],
+      workingDirectory: masterRoot,
+      sourceRoots: ["."],
+      masterRoot,
+      homedir,
+    });
+    expect(result.outOfRoot).toEqual(["linkdir/blog.md"]);
+  });
+
+  it("takes an absolute source root as it is", async () => {
+    // `basou import` passes its resolved `--project` paths, which are absolute.
+    const result = await classifyFilesBySourceRoot({
+      files: ["~/sibling/in-sibling.ts", "~/outside/blog.md"],
+      workingDirectory: masterRoot,
+      sourceRoots: [join(tmp as string, "sibling")],
+      masterRoot,
+      homedir,
+    });
+    expect(result.inRoot).toEqual(["~/sibling/in-sibling.ts"]);
+    expect(result.outOfRoot).toEqual(["~/outside/blog.md"]);
+  });
+
+  it("keeps a declared root that does not exist: a file outside it is out-of-root", async () => {
+    const result = await classifyFilesBySourceRoot({
+      files: ["in-master.md", "~/gone-repo/x.ts"],
+      workingDirectory: masterRoot,
+      sourceRoots: ["../gone-repo"],
+      masterRoot,
+      homedir,
+    });
+    expect(result.outOfRoot).toEqual(["in-master.md"]);
+    expect(result.inRoot).toEqual(["~/gone-repo/x.ts"]);
+  });
+
   it("returns empty partitions for empty input", async () => {
     const result = await classifyFilesBySourceRoot({
       files: [],
