@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { promisify } from "node:util";
 import {
   basouPaths,
@@ -1555,7 +1555,7 @@ describe("doRunDecisionCapture (input validation, agent-facing errors)", () => {
 });
 
 describe("decision cross-project linked_files guardrail (warn-only)", () => {
-  async function repoWithSourceRoots(): Promise<string> {
+  async function repoWithSourceRoots(sourceRoots: string[] = ["."]): Promise<string> {
     const repo = await realpath(getTmpRepo());
     const paths = await ensureBasouDirectory(repo);
     await writeManifest(
@@ -1564,11 +1564,106 @@ describe("decision cross-project linked_files guardrail (warn-only)", () => {
         workspaceName: "fixture-ws",
         now: FIXED_DATE,
         workspaceId: FIXED_WS_ID,
-        sourceRoots: ["."],
+        sourceRoots,
       }),
     );
     return repo;
   }
+
+  const CWD_ONLY = "found from this directory but not from the repository root or a source root";
+  const OUTSIDE = "outside this project's source_roots";
+
+  async function captureLinking(cwd: string, linkedFiles: string[]): Promise<string> {
+    captureStdout();
+    const err = captureStderr();
+    const input = JSON.stringify([{ title: "t", linked_files: linkedFiles, kind: "decision" }]);
+    await doRunDecisionCapture(
+      {},
+      { cwd, nowProvider: () => FIXED_NOW, readInput: async () => input },
+    );
+    return joinCalls(err);
+  }
+
+  it("notes a relative linked file found only from the invocation directory, which decisions.md shows as (missing)", async () => {
+    const repo = await repoWithSourceRoots();
+    await mkdir(join(repo, "docs"), { recursive: true });
+    await writeFile(join(repo, "docs", "Y.md"), "x");
+    const warnings = await captureLinking(join(repo, "docs"), ["Y.md"]);
+    expect(warnings).toContain(CWD_ONLY);
+    expect(warnings).toContain("decisions.md will show them as (missing): Y.md");
+    expect(warnings).not.toContain(OUTSIDE);
+  });
+
+  it("does not note a linked file passed from the repository root, wherever the capture runs", async () => {
+    const repo = await repoWithSourceRoots();
+    await mkdir(join(repo, "docs"), { recursive: true });
+    await writeFile(join(repo, "docs", "Y.md"), "x");
+    const warnings = await captureLinking(join(repo, "docs"), ["docs/Y.md", "nowhere.md"]);
+    expect(warnings).not.toContain(CWD_ONLY);
+    expect(warnings).not.toContain(OUTSIDE);
+  });
+
+  it("notes a linked file found only from the invocation directory in a solo project too", async () => {
+    const repo = await setupInitedRepo();
+    await mkdir(join(repo, "docs"), { recursive: true });
+    await writeFile(join(repo, "docs", "Y.md"), "x");
+    captureStdout();
+    const err = captureStderr();
+    await doRunDecisionRecord(
+      { title: "t", linkedFile: ["Y.md"] },
+      { cwd: join(repo, "docs"), ...FIXED_CTX },
+    );
+    expect(joinCalls(err)).toContain(CWD_ONLY);
+  });
+
+  it("judges a relative linked file where decisions.md finds it, not from the invocation directory", async () => {
+    // Found only from the declared source root `member`: in-root, though the
+    // same path from the repository root (the cwd) is outside every root.
+    const repo = await repoWithSourceRoots(["member"]);
+    await mkdir(join(repo, "member", "src"), { recursive: true });
+    await writeFile(join(repo, "member", "src", "x.ts"), "x");
+    const warnings = await captureLinking(repo, ["src/x.ts"]);
+    expect(warnings).not.toContain(OUTSIDE);
+    expect(warnings).not.toContain(CWD_ONLY);
+  });
+
+  it("lists a relative linked file found outside the source roots as passed, not as found", async () => {
+    const repo = await repoWithSourceRoots();
+    const sibling = `${repo}-sibling`;
+    await mkdir(sibling, { recursive: true });
+    try {
+      await writeFile(join(sibling, "x.md"), "x");
+      const passed = `../${basename(sibling)}/x.md`;
+      const warnings = await captureLinking(repo, [passed]);
+      expect(warnings).toContain(`${OUTSIDE}: ${passed} `);
+      expect(warnings).not.toContain(join(sibling, "x.md"));
+    } finally {
+      await rm(sibling, { recursive: true, force: true });
+    }
+  });
+
+  it("counts and lists each linked file once, however often it is passed", async () => {
+    const repo = await repoWithSourceRoots();
+    await mkdir(join(repo, "docs"), { recursive: true });
+    await writeFile(join(repo, "docs", "Y.md"), "x");
+    const warnings = await captureLinking(join(repo, "docs"), [
+      "Y.md",
+      "Y.md",
+      "/etc/hosts",
+      "/etc/hosts",
+    ]);
+    expect(warnings).toContain("basou: 1 linked file(s) are found from this directory");
+    expect(warnings).toContain("(missing): Y.md -- ");
+    expect(warnings).toContain(`basou: 1 linked file(s) resolve ${OUTSIDE}: /etc/hosts `);
+  });
+
+  it("does not warn for a symlink in the repository that points outside it", async () => {
+    const repo = await repoWithSourceRoots();
+    await mkdir(join(repo, "docs"), { recursive: true });
+    await symlink("/etc/hosts", join(repo, "docs", "link.md"));
+    const warnings = await captureLinking(repo, ["docs/link.md"]);
+    expect(warnings).not.toContain(OUTSIDE);
+  });
 
   it("warns when a captured decision links a file outside source_roots", async () => {
     const repo = await repoWithSourceRoots();

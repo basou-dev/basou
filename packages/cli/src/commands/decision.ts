@@ -1,5 +1,6 @@
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import {
   AGENT_INFRA_DIRS,
   acquireLock,
@@ -12,10 +13,13 @@ import {
   displayPath,
   EVENT_SCHEMA_VERSION,
   type Event,
+  expandTilde,
   findErrorCode,
   isValidPrefixedId,
   LOCAL_CLI_EVENT_SOURCE,
+  linkedFileBases,
   loadSessionEntries,
+  locateLinkedFile,
   type PrefixedId,
   prefixedUlid,
   readManifest,
@@ -223,24 +227,71 @@ export async function runDecisionRecord(
 }
 
 /**
- * Advisory cross-project guardrail for the write path: warn (never block) when
- * a decision's `linked_files` resolve OUTSIDE the project's declared
- * `source_roots`. A decision captured from a session that wandered into another
- * repo can otherwise be recorded against the wrong project's master with no
- * signal. Gated to a declared `source_roots` list (a multi-repo workspace);
- * solo projects have no boundary to cross. Relative links resolve against the
- * invocation `cwd` (where the agent passed them); source roots resolve against
- * the master `repositoryRoot`. Warn-only, consistent with `basou orient` /
- * `basou import` — capture is agent-facing and must not be blocked. `note` is
- * not covered: it carries no `linked_files` to check.
+ * Advisory guardrails for the write path, about a decision's `linked_files`.
+ * Warn-only, consistent with `basou orient` / `basou import`: capture is
+ * agent-facing and must not be blocked, and any failure degrades to silent.
+ * `note` is not covered: it carries no `linked_files` to check.
+ *
+ * A linked file is looked for as `decisions.md` looks for it
+ * (`locateLinkedFile`): a relative one from the repository root, then from
+ * each declared source root. Two warnings follow from that.
+ *
+ * - A relative file found from none of those but from the invocation `cwd`
+ *   (passed from a subdirectory, say) will show as `(missing)` in
+ *   `decisions.md`; say so now, while it can still be passed again. The path
+ *   is stored as passed either way.
+ * - A file that resolves OUTSIDE the project's declared `source_roots`: a
+ *   decision captured from a session that wandered into another repo can
+ *   otherwise be recorded against the wrong project's master with no signal.
+ *   Gated to a declared `source_roots` list (a multi-repo workspace); solo
+ *   projects have no boundary to cross. A file found as `decisions.md` finds
+ *   it is judged where it was found; one found nowhere is judged relative to
+ *   `cwd`.
  */
-async function warnLinkedFilesOutsideRoots(input: {
+async function warnLinkedFiles(input: {
   linkedFiles: readonly string[];
   cwd: string;
   paths: BasouPaths;
   repositoryRoot: string;
 }): Promise<void> {
   if (input.linkedFiles.length === 0) return;
+  // Each path is counted and listed once, however many times (or decisions)
+  // name it.
+  const files = [...new Set(input.linkedFiles)];
+  const PATH_SAMPLE = 5;
+  // Printed to a terminal: see `displayPath`.
+  const sampleOf = (files: readonly string[]): string => {
+    const sample = files.slice(0, PATH_SAMPLE).map(displayPath).join(", ");
+    const more = files.length > PATH_SAMPLE ? ` (... +${files.length - PATH_SAMPLE} more)` : "";
+    return `${sample}${more}`;
+  };
+  let located: Map<string, string | null>;
+  try {
+    const home = homedir();
+    const bases = await linkedFileBases(input.paths);
+    located = new Map();
+    for (const file of files) located.set(file, await locateLinkedFile(file, bases, home));
+    const cwdOnly: string[] = [];
+    for (const file of files) {
+      if (located.get(file) !== null) continue;
+      const expanded = expandTilde(file, home);
+      if (isAbsolute(expanded)) continue;
+      try {
+        await stat(resolve(input.cwd, expanded));
+        cwdOnly.push(file);
+      } catch {
+        // Not here either: missing wherever it is looked for.
+      }
+    }
+    if (cwdOnly.length > 0) {
+      console.error(
+        `basou: ${cwdOnly.length} linked file(s) are found from this directory but not from the repository root or a source root, so decisions.md will show them as (missing): ${sampleOf(cwdOnly)} -- pass them relative to the repository root.`,
+      );
+    }
+  } catch {
+    // Advisory only; a lookup failure must never block the write.
+    return;
+  }
   try {
     // Read the manifest INSIDE the try so a missing / corrupt manifest degrades
     // to silent rather than blocking the write — the warning must never throw
@@ -248,23 +299,20 @@ async function warnLinkedFilesOutsideRoots(input: {
     // the manifest).
     const manifest = await readManifest(input.paths);
     if ((manifest.import?.source_roots?.length ?? 0) === 0) return;
+    const subjects = files.map((file) => located.get(file) ?? file);
     const scope = await classifyFilesBySourceRoot({
-      files: input.linkedFiles,
+      files: subjects,
       workingDirectory: input.cwd,
       sourceRoots: manifest.import?.source_roots,
       masterRoot: input.repositoryRoot,
       extraInRoot: AGENT_INFRA_DIRS,
     });
     if (scope.outOfRoot.length === 0) return;
-    const PATH_SAMPLE = 5;
-    // Printed to a terminal: see `displayPath`.
-    const sample = scope.outOfRoot.slice(0, PATH_SAMPLE).map(displayPath).join(", ");
-    const more =
-      scope.outOfRoot.length > PATH_SAMPLE
-        ? ` (... +${scope.outOfRoot.length - PATH_SAMPLE} more)`
-        : "";
+    const outside = new Set(scope.outOfRoot);
+    // Listed as passed, not as found.
+    const outOfRoot = files.filter((_, i) => outside.has(subjects[i] as string));
     console.error(
-      `basou: ${scope.outOfRoot.length} linked file(s) resolve outside this project's source_roots: ${sample}${more} — this decision may belong to another project.`,
+      `basou: ${outOfRoot.length} linked file(s) resolve outside this project's source_roots: ${sampleOf(outOfRoot)} — this decision may belong to another project.`,
     );
   } catch {
     // Advisory only; a classification failure must never block the write.
@@ -286,7 +334,7 @@ export async function doRunDecisionRecord(
 
   const rich = pickRichFields(options);
 
-  await warnLinkedFilesOutsideRoots({
+  await warnLinkedFiles({
     linkedFiles: rich.linked_files ?? [],
     cwd,
     paths,
@@ -442,11 +490,12 @@ export async function doRunDecisionCapture(
   const raw = await readCaptureInput(options, ctx);
   const { decisions } = parseCaptureInput(raw);
 
-  // Cross-project guardrail (warn-only): surface linked files that resolve
-  // outside the declared source_roots, before the dry-run early-return so a
-  // preview shows it too. The helper reads the manifest internally and degrades
-  // silently on any failure, so it never blocks the write.
-  await warnLinkedFilesOutsideRoots({
+  // Linked-file guardrails (warn-only): surface linked files that resolve
+  // outside the declared source_roots, and relative ones that decisions.md will
+  // show as (missing), before the dry-run early-return so a preview shows them
+  // too. The helper reads the manifest internally and degrades silently on any
+  // failure, so it never blocks the write.
+  await warnLinkedFiles({
     linkedFiles: decisions.flatMap((d) => d.linked_files ?? []),
     cwd,
     paths,

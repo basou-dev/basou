@@ -3,6 +3,26 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Fixed
+
+- **A decision's linked file is looked for where `decisions.md` looks for
+  it.** `basou decision record --linked-file` and `basou decision capture`
+  judge whether a relative linked file lies outside the project's
+  `source_roots` from where `decisions.md` finds it (the repository root,
+  then each declared source root), not from the directory the command ran
+  in. A relative file found only from that directory, which `decisions.md`
+  shows as `(missing)`, now gets a line on stderr saying so, while it can
+  still be passed again. The path is stored as passed, as before. Both
+  warnings count and list each path once, however often it is passed.
+- **A file under a source root that is itself a symlink pointing elsewhere
+  is no longer taken for another project's file.** The import warning, the
+  note in `basou orient`, and the linked-file warning count a file that is a
+  symlink in-root when either where it sits or what it points at is under a
+  source root; before, only what it pointed at counted. A file below a
+  directory symlink is still judged by where the directory points.
+
 ## 1.4.0 — 2026-12-04
 
 ### Changed
