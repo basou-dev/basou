@@ -144,8 +144,10 @@ session:
 - `related_files` is populated from the git capability at session end. The
   initial value is an empty array.
 - For an IMPORTED session, `related_files` has two sources, unioned: the file
-  paths named by the transcript's own editing tool calls, and the files git
-  reports as changed since the session started. The second source exists
+  paths named by the transcript's own editing tool calls (since 1.5.0, only
+  calls whose result arrived without an error, as for the `file_changed`
+  events below), and the files git reports as changed since the session
+  started. The second source exists
   because a session that edits through the shell (a heredoc, a `sed -i`, a
   script) names no path anywhere in its transcript, and would otherwise be
   recorded as having touched nothing. The observation is accumulated by
@@ -159,7 +161,8 @@ session:
   from the fresh derivation on every import, which is the same shape the
   observation has. A reader that needs to know a tool call NAMED a file, rather
   than that git observed a difference, reads the `file_changed` events, which
-  still come only from tool calls. They record the call, not its outcome (see
+  still come only from tool calls. They say that a call named the file, not
+  that it changed it (see
   [`file_changed.change_type`](#file_changedchange_type)).
 - What this section says of git -- which reflog entries it writes, what
   `git replay` and an orphan checkout do, what `git status` names -- was
@@ -449,7 +452,13 @@ event, which its `source` names:
       removed or renamed through the shell appears only in the session's
       observed `related_files` (§5.2).
     - The event says that a call named the path, not that the call succeeded.
-      Today a call whose result reported an error produces one too.
+      Since 1.5.0 basou derives one only from a call whose result arrived and
+      did not report an error: a call that failed, or whose result has not
+      arrived (it waits for approval, or the session stopped), produces none
+      until a result without an error arrives. A session imported before
+      1.5.0 and not re-derived since may hold events from such calls, and
+      nothing on disk tells it apart; a re-import that re-derives it drops
+      them ([terminal and import](terminal-and-import.md#142-native-log-import-adapters)).
 - A Codex rollout produces no `file_changed` events.
 - `basou session import` stores the events a producer supplies, with the
   values it gave.

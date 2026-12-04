@@ -45,7 +45,12 @@ export {
 export type { ClaudeTranscriptOwnRecordsOptions } from "./transcript-fork.js";
 export { claudeTranscriptOwnRecords, claudeTranscriptRecordUuid } from "./transcript-fork.js";
 export type {
+  ClaudeTranscriptDerivation,
   ClaudeTranscriptRecord,
   ClaudeTranscriptToPayloadOptions,
 } from "./transcript-importer.js";
-export { CLAUDE_IMPORT_SOURCE, claudeTranscriptToImportPayload } from "./transcript-importer.js";
+export {
+  CLAUDE_IMPORT_SOURCE,
+  claudeTranscriptToImportDerivation,
+  claudeTranscriptToImportPayload,
+} from "./transcript-importer.js";

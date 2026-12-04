@@ -532,3 +532,198 @@ describe("reimportPreservingId: dropDerivedBefore", () => {
     expect(await readFile(eventsPath, "utf8")).toBe(bytes);
   });
 });
+
+describe("reimportPreservingId: withheldDerived", () => {
+  function fileEvent(
+    suffix: string,
+    occurredAt: string,
+    path: string,
+    changeType: "added" | "modified" = "modified",
+  ): PayloadEvent {
+    return {
+      schema_version: "0.1.0",
+      id: `evt_01HXABCDEF1234567890ABCF${suffix}`,
+      session_id: INPUT_SES_ID,
+      occurred_at: occurredAt,
+      source: "codex-import",
+      type: "file_changed",
+      path,
+      change_type: changeType,
+    } as PayloadEvent;
+  }
+
+  const START = makeEvent("S1", "session_started", "2026-05-04T09:00:00+09:00");
+  const END = makeEvent("S2", "session_ended", "2026-05-04T09:09:00+09:00");
+  const OK = fileEvent("F1", "2026-05-04T09:01:00+09:00", "/srv/example-project/a.txt");
+  const FAILED = fileEvent("F2", "2026-05-04T09:02:00+09:00", "/srv/example-project/b.txt");
+
+  async function importEvents(paths: BasouPaths, events: PayloadEvent[]): Promise<string> {
+    const result = await importSessionFromJson(paths, makeManifest(), makePayload(events), {});
+    return result.sessionId;
+  }
+
+  async function readFileEvents(
+    paths: BasouPaths,
+    sessionId: string,
+  ): Promise<{ id: string; path: string; occurred_at: string }[]> {
+    const raw = await readFile(join(paths.sessions, sessionId, "events.jsonl"), "utf8");
+    return raw
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map(
+        (line) =>
+          JSON.parse(line) as { id: string; type: string; path: string; occurred_at: string },
+      )
+      .filter((e) => e.type === "file_changed");
+  }
+
+  it("refuses to drop an event the fresh derivation does not reproduce without the option, as before", async () => {
+    const paths = await setupPaths();
+    const sessionId = await importEvents(paths, [START, OK, FAILED, END]);
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([START, OK, END]),
+    );
+    expect(outcome).toEqual({ status: "skipped", reason: "prior_derived_dropped" });
+    expect((await readFileEvents(paths, sessionId)).map((e) => e.path)).toEqual([
+      "/srv/example-project/a.txt",
+      "/srv/example-project/b.txt",
+    ]);
+  });
+
+  it("drops a prior event the fresh derivation withheld, counts it, and keeps the ids of the rest and the chain", async () => {
+    const paths = await setupPaths();
+    const sessionId = await importEvents(paths, [START, OK, FAILED, END]);
+    const okId = (await readFileEvents(paths, sessionId))[0]?.id;
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([START, OK, END]),
+      { withheldDerived: [FAILED] },
+    );
+    expect(outcome.status).toBe("reimported");
+    if (outcome.status !== "reimported") throw new Error("unreachable");
+    expect(outcome.droppedWithheldCount).toBe(1);
+    expect(outcome.droppedCount).toBe(0);
+    expect(outcome.eventCount).toBe(3);
+    const after = await readFileEvents(paths, sessionId);
+    expect(after.map((e) => e.path)).toEqual(["/srv/example-project/a.txt"]);
+    expect(after[0]?.id).toBe(okId);
+    expect(await verifyEventsChain(paths, sessionId)).toEqual({
+      status: "verified",
+      eventCount: 3,
+    });
+  });
+
+  it.each([
+    ["path", fileEvent("F3", "2026-05-04T09:02:00+09:00", "/srv/example-project/c.txt")],
+    ["time", fileEvent("F4", "2026-05-04T09:03:00+09:00", "/srv/example-project/b.txt")],
+    [
+      "change type",
+      fileEvent("F5", "2026-05-04T09:02:00+09:00", "/srv/example-project/b.txt", "added"),
+    ],
+  ])("still refuses when what was withheld differs in its %s", async (_, withheld) => {
+    const paths = await setupPaths();
+    const sessionId = await importEvents(paths, [START, OK, FAILED, END]);
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([START, OK, END]),
+      { withheldDerived: [withheld] },
+    );
+    expect(outcome).toEqual({ status: "skipped", reason: "prior_derived_dropped" });
+  });
+
+  it("matches by count where a success and a failure share a key: one withheld drops one", async () => {
+    const paths = await setupPaths();
+    // Two calls named the same file in the same message: one succeeded, one
+    // failed, and an earlier basou recorded both.
+    const twin = fileEvent("F6", "2026-05-04T09:02:00+09:00", "/srv/example-project/b.txt");
+    const sessionId = await importEvents(paths, [START, FAILED, twin, END]);
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([START, FAILED, END]),
+      { withheldDerived: [twin] },
+    );
+    expect(outcome.status).toBe("reimported");
+    if (outcome.status !== "reimported") throw new Error("unreachable");
+    expect(outcome.droppedWithheldCount).toBe(1);
+    expect((await readFileEvents(paths, sessionId)).map((e) => e.path)).toEqual([
+      "/srv/example-project/b.txt",
+    ]);
+  });
+
+  it("drops no more than were withheld: a second unreproduced event under the same key still refuses", async () => {
+    const paths = await setupPaths();
+    const twin = fileEvent("F7", "2026-05-04T09:02:00+09:00", "/srv/example-project/b.txt");
+    const sessionId = await importEvents(paths, [START, FAILED, twin, END]);
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([START, END]),
+      { withheldDerived: [FAILED] },
+    );
+    expect(outcome).toEqual({ status: "skipped", reason: "prior_derived_dropped" });
+  });
+
+  it("drops nothing and counts nothing when the prior session never held what was withheld", async () => {
+    const paths = await setupPaths();
+    const sessionId = await importEvents(paths, [START, OK, END]);
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([START, OK, END]),
+      { withheldDerived: [FAILED] },
+    );
+    expect(outcome.status).toBe("reimported");
+    if (outcome.status !== "reimported") throw new Error("unreachable");
+    expect(outcome.droppedWithheldCount).toBe(0);
+    expect(outcome.eventCount).toBe(3);
+  });
+
+  it("counts an event before the copies' bound as a copy, not as withheld", async () => {
+    const paths = await setupPaths();
+    const sessionId = await importEvents(paths, [START, OK, FAILED, END]);
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([
+        makeEvent("S3", "session_started", "2026-05-04T09:01:30+09:00"),
+        makeEvent("S4", "session_ended", "2026-05-04T09:09:00+09:00"),
+      ]),
+      { dropDerivedBefore: "2026-05-04T09:01:30+09:00", withheldDerived: [FAILED] },
+    );
+    expect(outcome.status).toBe("reimported");
+    if (outcome.status !== "reimported") throw new Error("unreachable");
+    expect(outcome.droppedCount).toBe(1);
+    expect(outcome.droppedWithheldCount).toBe(1);
+    expect(await readFileEvents(paths, sessionId)).toEqual([]);
+  });
+
+  it("dry-run reports the drop and writes nothing", async () => {
+    const paths = await setupPaths();
+    const sessionId = await importEvents(paths, [START, OK, FAILED, END]);
+    const eventsPath = join(paths.sessions, sessionId, "events.jsonl");
+    const bytes = await readFile(eventsPath, "utf8");
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([START, OK, END]),
+      { dryRun: true, withheldDerived: [FAILED] },
+    );
+    expect(outcome.status).toBe("reimported");
+    if (outcome.status !== "reimported") throw new Error("unreachable");
+    expect(outcome.droppedWithheldCount).toBe(1);
+    expect(await readFile(eventsPath, "utf8")).toBe(bytes);
+  });
+});

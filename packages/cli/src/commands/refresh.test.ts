@@ -145,8 +145,16 @@ async function writeClaudeTranscript(repo: string, editedFile?: string): Promise
       timestamp: "2026-05-10T00:00:02.000Z",
       cwd: repo,
       message: {
-        content: [{ type: "tool_use", name: "Edit", input: { file_path: editedFile } }],
+        content: [
+          { type: "tool_use", id: "toolu_e", name: "Edit", input: { file_path: editedFile } },
+        ],
       },
+    });
+    records.push({
+      type: "user",
+      timestamp: "2026-05-10T00:00:02.500Z",
+      cwd: repo,
+      message: { content: [{ type: "tool_result", tool_use_id: "toolu_e", content: "ok" }] },
     });
   }
   await writeFile(
@@ -643,6 +651,7 @@ describe("printRefreshSummary", () => {
           replacedCount: 0,
           reimportedCount: 0,
           droppedCopiesCount: 0,
+          droppedFileChangesCount: 0,
           skippedNoAction: 2,
           skippedAlreadyImported: 4,
           skippedLegacyUntracked: 0,
@@ -671,6 +680,7 @@ describe("printRefreshSummary", () => {
           replacedCount: 0,
           reimportedCount: 3,
           droppedCopiesCount: 2,
+          droppedFileChangesCount: 0,
           skippedNoAction: 0,
           skippedAlreadyImported: 0,
           skippedLegacyUntracked: 0,
@@ -685,10 +695,38 @@ describe("printRefreshSummary", () => {
     expect(out).toContain("3 re-imported (2 without records copied from an older transcript)");
   });
 
+  it("says how many file changes the re-import dropped because their edits failed or got no result", () => {
+    const out = capture(
+      baseResult({
+        claudeCode: {
+          adapter: "claude-code",
+          status: "ran",
+          importedCount: 0,
+          replacedCount: 0,
+          reimportedCount: 3,
+          droppedCopiesCount: 1,
+          droppedFileChangesCount: 2,
+          skippedNoAction: 0,
+          skippedAlreadyImported: 0,
+          skippedLegacyUntracked: 0,
+          skippedDecreased: 0,
+          skippedDuplicate: 0,
+          skippedUnverifiable: 0,
+          eventTotal: 0,
+          dryRun: false,
+        },
+      }),
+    );
+    expect(out).toContain(
+      "3 re-imported (1 without records copied from an older transcript; 2 fewer file changes from edits that failed or got no result)",
+    );
+  });
+
   it("says what a re-import took out of the decisions and output tokens, so a count that fell can be told why", () => {
     const ran = (
       reimportChange: { decisions: number; outputTokens: number },
       droppedCopiesCount = 7,
+      droppedFileChangesCount = 0,
     ) =>
       capture(
         baseResult({
@@ -700,6 +738,7 @@ describe("printRefreshSummary", () => {
               replacedCount: 0,
               reimportedCount: 9,
               droppedCopiesCount,
+              droppedFileChangesCount,
               skippedNoAction: 0,
               skippedAlreadyImported: 0,
               skippedLegacyUntracked: 0,

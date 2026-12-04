@@ -70,6 +70,29 @@ All notable changes to **basou** are recorded here. The project follows
   already: git reports it as an addition (`A`). It is now recorded as
   `added` at its new name, which is what `added` already means: the path is
   new. The set of `change_type` values is unchanged.
+- **`basou import claude-code` (and `basou refresh`) no longer records a file
+  change for an edit that failed.** An `Edit`, `Write` or `NotebookEdit` call
+  produced a `file_changed` event, and its path joined the session's
+  `related_files`, whatever its result: a call that failed (an `old_string`
+  not found, a write before a read, a refusal) was recorded as if it had
+  touched the file. Now one comes only from a call whose result arrived
+  without an error. A call whose result has not arrived (it waits for
+  approval, or the session stopped) produces none until a result without an
+  error arrives, so a transcript that grows only adds them. The event still
+  says that a call named the path, not that it changed the file
+  (`docs/spec/schemas.md`). A session an earlier basou imported may hold such
+  events. When it is re-derived in place (its transcript grew, or it held
+  copies), they go, one for each call the re-derivation leaves out with the
+  same time, path and change type, and its id and the ids of its other events
+  are kept. `basou import claude-code` and `basou refresh` say how many file
+  changes went, and `--json` carries the count: `dropped_file_changes_count`
+  on the import, `droppedFileChangesCount` on its result in
+  `basou refresh --json`. A session whose transcript does not change is not
+  re-derived and keeps them; nothing on disk says which basou derived it.
+  `@basou/core` adds `claudeTranscriptToImportDerivation`, which returns the
+  file changes it left out beside the payload, and a `withheldDerived` option
+  on `reimportPreservingId`, whose result counts what it dropped under it in
+  `droppedWithheldCount`.
 
 ## 1.4.0 — 2026-12-04
 

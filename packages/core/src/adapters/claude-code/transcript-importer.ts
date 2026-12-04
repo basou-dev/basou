@@ -31,7 +31,7 @@ export const CLAUDE_IMPORT_SOURCE = "claude-code-import";
  */
 export type ClaudeTranscriptRecord = Record<string, unknown>;
 
-/** Options for {@link claudeTranscriptToImportPayload}. */
+/** Options for {@link claudeTranscriptToImportDerivation}. */
 export type ClaudeTranscriptToPayloadOptions = {
   /** Workspace id of the target Basou workspace (from its manifest). */
   workspaceId: Manifest["workspace"]["id"];
@@ -84,7 +84,9 @@ export type ClaudeTranscriptToPayloadOptions = {
  *   with a NULL executor and a NULL outcome: the transcript carries the shell
  *   line and nothing about what ran it or how it ended (#191). Only `<cmd>`
  *   was observed; the `-c` is basou's framing of "this is a shell program".
- * - `file_changed` from each `Edit` / `Write` / `NotebookEdit` tool use.
+ * - `file_changed` from each `Edit` / `Write` / `NotebookEdit` tool use whose
+ *   result arrived and did not report an error (see
+ *   {@link ClaudeTranscriptDerivation.withheldFileChanges}).
  * - `decision_recorded` from each `AskUserQuestion` tool use, but ONLY when the
  *   recorded answer is a confirmed SELECTION — it exactly matches an option the
  *   question offered (`input.questions[].options[].label`). One decision per
@@ -110,11 +112,41 @@ export function claudeTranscriptToImportPayload(
   records: ReadonlyArray<ClaudeTranscriptRecord>,
   options: ClaudeTranscriptToPayloadOptions,
 ): SessionImportPayload | null {
+  return claudeTranscriptToImportDerivation(records, options).payload;
+}
+
+/** What {@link claudeTranscriptToImportDerivation} derived, and what it did not. */
+export type ClaudeTranscriptDerivation = {
+  /** As {@link claudeTranscriptToImportPayload} returns it. */
+  payload: SessionImportPayload | null;
+  /**
+   * The `file_changed` events left out because the call that named the path
+   * did not write it as far as the transcript shows: its result reported an
+   * error, or no result for it is in the records (it waits for approval, or
+   * was interrupted). A basou before 1.5.0 derived them, so a re-import may
+   * drop what such an import made from them (see `withheldDerived` on
+   * `reimportPreservingId`). Placeholder ids, like the payload's events. A
+   * call whose result arrives later is derived then.
+   */
+  withheldFileChanges: Event[];
+};
+
+/**
+ * {@link claudeTranscriptToImportPayload}, together with the `file_changed`
+ * events it left out (see {@link ClaudeTranscriptDerivation}).
+ */
+export function claudeTranscriptToImportDerivation(
+  records: ReadonlyArray<ClaudeTranscriptRecord>,
+  options: ClaudeTranscriptToPayloadOptions,
+): ClaudeTranscriptDerivation {
   const placeholderSessionId = prefixedUlid("ses");
   // AskUserQuestion answers live on the *result* record, which arrives after
   // the originating tool_use; pre-index them so decisions can be derived at the
   // tool_use site in the single forward pass below.
   const askAnswers = indexAskAnswers(records);
+  // So do the results of the editing calls: whether each reported an error.
+  const toolResultErrors = indexToolResultErrors(records);
+  const withheldFileChanges: Event[] = [];
   const derived: Event[] = [];
   const relatedFiles = new Set<string>();
   // Real transcripts are NOT strictly ordered by timestamp on disk
@@ -248,22 +280,32 @@ export function claudeTranscriptToImportPayload(
           // (the tool result's `toolUseResult.type` is "create" or "update"),
           // but on disk "added" already means "a Write call named the file",
           // overwrite or not, and a value may not change meaning (schemas
-          // §7.3). The call is recorded whatever its result, including an
-          // error.
+          // §7.3).
           const changeType = name === "Write" ? "added" : "modified";
-          relatedFiles.add(path);
-          derived.push(fileChangedEvent(ts, placeholderSessionId, path, changeType));
+          const event = fileChangedEvent(ts, placeholderSessionId, path, changeType);
+          // Only a call whose result arrived without an error wrote the file.
+          // One that failed (an `old_string` not found, a write before a read,
+          // a refusal) wrote nothing, and one with no result yet may still
+          // fail: deriving it now would leave an event the next import, once
+          // the error arrives, could not reproduce.
+          const useId = readString(item.id);
+          if (useId !== undefined && toolResultErrors.get(useId) === false) {
+            relatedFiles.add(path);
+            derived.push(event);
+          } else {
+            withheldFileChanges.push(event);
+          }
         }
       }
     }
   }
 
-  if (minTs === undefined || maxTs === undefined) return null;
+  if (minTs === undefined || maxTs === undefined) return { payload: null, withheldFileChanges };
   // The skip gate is decided on the TRANSCRIPT alone, before observations are
   // merged: an observation must enrich a session that exists, never conjure
   // one. A transcript that derived nothing is a session basou did not witness,
   // and git changes made while it sat idle are somebody else's work.
-  if (derived.length === 0) return null;
+  if (derived.length === 0) return { payload: null, withheldFileChanges };
 
   // Git-observed changes join the session's related files (and nothing else —
   // see `observedFiles` on the options type for why they are not events).
@@ -353,7 +395,7 @@ export function claudeTranscriptToImportPayload(
     },
     events,
   };
-  return payload;
+  return { payload, withheldFileChanges };
 }
 
 // --- event builders -------------------------------------------------------
@@ -484,6 +526,31 @@ function isHumanUserMessage(record: ClaudeTranscriptRecord): boolean {
  * `message.content[]`. Returns an empty array for any record that does not
  * match the expected nesting, so callers can iterate unconditionally.
  */
+/**
+ * Whether each tool call's result reported an error, keyed by the call's id
+ * (the `tool_use_id` of the `tool_result` block that answers it, carried on a
+ * `user` record). A call with no entry has no result in these records. A call
+ * answered more than once counts as succeeded if any answer did not report an
+ * error.
+ */
+function indexToolResultErrors(
+  records: ReadonlyArray<ClaudeTranscriptRecord>,
+): Map<string, boolean> {
+  const byId = new Map<string, boolean>();
+  for (const record of records) {
+    const message = isObject(record.message) ? record.message : undefined;
+    const content = message !== undefined && Array.isArray(message.content) ? message.content : [];
+    for (const item of content) {
+      if (!isObject(item) || readString(item.type) !== "tool_result") continue;
+      const id = readString(item.tool_use_id);
+      if (id === undefined) continue;
+      const isError = item.is_error === true;
+      byId.set(id, (byId.get(id) ?? true) && isError);
+    }
+  }
+  return byId;
+}
+
 function toolUses(record: ClaudeTranscriptRecord): Array<Record<string, unknown>> {
   const message = isObject(record.message) ? record.message : undefined;
   const content = message !== undefined && Array.isArray(message.content) ? message.content : [];

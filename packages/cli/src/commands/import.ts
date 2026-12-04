@@ -17,9 +17,10 @@ import {
   classifyFilesBySourceRoot,
   claudeTranscriptOwnRecords,
   claudeTranscriptRecordUuid,
-  claudeTranscriptToImportPayload,
+  claudeTranscriptToImportDerivation,
   codexRolloutToImportPayload,
   displayPath,
+  type Event,
   enumerateSessionEntries,
   findErrorCode,
   type ImportSessionResult,
@@ -120,6 +121,15 @@ export function reimportFallText(change: ReimportChange): string | null {
 }
 
 /**
+ * The file changes a re-import no longer records because the editing call they
+ * came from failed or got no result, for a result line; `null` when none.
+ */
+export function droppedFileChangesText(count: number): string | null {
+  if (count <= 0) return null;
+  return `${count.toLocaleString("en-US")} fewer file change${count === 1 ? "" : "s"} from edits that failed or got no result`;
+}
+
+/**
  * A single source session ready to be derived and imported. The dedup key
  * (`externalId`) is known up front from discovery; `toPayload` reads and
  * transforms the source log lazily, so a session that is skipped (already
@@ -157,6 +167,12 @@ type DerivedSource = {
    * them (see `dropDerivedBefore` on `reimportPreservingId`).
    */
   leftOutCopies: boolean;
+  /**
+   * Events the derivation left out on purpose although an earlier basou
+   * derived them, so a re-import may drop those (see `withheldDerived` on
+   * `reimportPreservingId`).
+   */
+  withheldDerived: Event[];
 };
 
 /**
@@ -338,7 +354,7 @@ export async function doRunImportClaudeCode(
         const { records, sizeBytes } = await readJsonlRecords(file);
         const cwd = firstTranscriptCwd(records);
         if (cwd === undefined || !projectSet.has(cwd))
-          return { payload: null, leftOutCopies: false };
+          return { payload: null, leftOutCopies: false, withheldDerived: [] };
         // What the hooks observed through git while this session ran. Absent
         // for any session that started before the hook was installed, or
         // outside a registered workspace — the import then carries only what
@@ -351,14 +367,16 @@ export async function doRunImportClaudeCode(
           copiedUuids: await conversations.uuidsOf(older),
           ...(notBefore !== undefined ? { notBefore } : {}),
         });
+        const derivation = claudeTranscriptToImportDerivation(own, {
+          workspaceId: manifest.workspace.id,
+          externalId,
+          sourceSizeBytes: sizeBytes,
+          ...(observedFiles.length > 0 ? { observedFiles } : {}),
+        });
         return {
-          payload: claudeTranscriptToImportPayload(own, {
-            workspaceId: manifest.workspace.id,
-            externalId,
-            sourceSizeBytes: sizeBytes,
-            ...(observedFiles.length > 0 ? { observedFiles } : {}),
-          }),
+          payload: derivation.payload,
           leftOutCopies: own.length < records.length,
+          withheldDerived: derivation.withheldFileChanges,
         };
       },
     };
@@ -404,6 +422,7 @@ export async function doRunImportCodex(
           sourceSizeBytes: sizeBytes,
         }),
         leftOutCopies: false,
+        withheldDerived: [],
       };
     },
   }));
@@ -518,6 +537,7 @@ async function importDerivedSessions(
     skippedDuplicate: 0,
     skippedUnverifiable: 0,
     droppedCopies: 0,
+    droppedFileChanges: 0,
     change: { decisions: 0, outputTokens: 0 },
   };
   let sanitizedPaths = 0;
@@ -594,6 +614,9 @@ async function importDerivedSessions(
         // What an earlier import derived from the copies predates the session's
         // fresh start; anything later that is not reproduced still refuses.
         ...(derived.leftOutCopies ? { dropDerivedBefore: payload.session.started_at } : {}),
+        // What an earlier basou derived from an editing call whose result was an
+        // error, or had not arrived, is no longer derived; it may go too.
+        ...(derived.withheldDerived.length > 0 ? { withheldDerived: derived.withheldDerived } : {}),
       });
       if (outcome.status === "skipped") {
         const detail =
@@ -618,6 +641,7 @@ async function importDerivedSessions(
       // The prior session held the copies, and this re-derivation left them out:
       // whether or not they had derived any event, they are gone from it now.
       if (holdsCopies?.(prior) === true) counts.droppedCopies++;
+      counts.droppedFileChanges += outcome.droppedWithheldCount;
       seenThisRun.add(externalId);
       await noteCrossProject(externalId, payload);
       continue;
@@ -728,6 +752,12 @@ type ImportCounts = {
    * from an older one, and no longer do.
    */
   droppedCopies: number;
+  /**
+   * Summed over {@link reimported}: the file changes an earlier import recorded
+   * from an editing call whose result was an error or had not arrived, which
+   * the re-import no longer records.
+   */
+  droppedFileChanges: number;
   /** Summed over {@link reimported}: how their decisions and output tokens moved. */
   change: ReimportChange;
 };
@@ -1402,6 +1432,7 @@ function printImportResult(
     skippedDuplicate,
     skippedUnverifiable,
     droppedCopies,
+    droppedFileChanges,
   } = counts;
 
   if (options.json === true) {
@@ -1417,6 +1448,7 @@ function printImportResult(
         replaced_count: replaced,
         reimported_count: reimported,
         dropped_copies_count: droppedCopies,
+        dropped_file_changes_count: droppedFileChanges,
         skipped_no_action: skippedNoAction,
         skipped_already_imported: skippedExisting,
         skipped_legacy_untracked: skippedLegacy,
@@ -1445,7 +1477,11 @@ function printImportResult(
     droppedCopies > 0
       ? `${droppedCopies} without the records ${droppedCopies === 1 ? "its transcript" : "their transcripts"} copied from an older one`
       : null;
-  const notes = [copies, reimportFallText(counts.change)].filter((n) => n !== null);
+  const notes = [
+    copies,
+    droppedFileChangesText(droppedFileChanges),
+    reimportFallText(counts.change),
+  ].filter((n) => n !== null);
   const copiesPart = notes.length > 0 ? ` (${notes.join("; ")})` : "";
 
   if (isDry) {
