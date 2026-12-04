@@ -358,6 +358,7 @@ export async function renderHandoff(input: HandoffRendererInput): Promise<Handof
       taskCreatedSeen: tasksCreated.length > 0,
       skippedCount: skippedTaskCount,
     }),
+    unreadableTaskCount: skippedTaskCount,
   });
 
   return {
@@ -393,6 +394,8 @@ function formatHandoffBody(args: {
   totalTaskCount: number;
   /** Any surviving trace of a task ever recorded here (NOT a live count). */
   anyTaskEverRecorded: boolean;
+  /** Task files the loader could not read: what they hold, open or not, is unknown. */
+  unreadableTaskCount: number;
 }): string {
   const t = viewStrings(args.language);
   const lines: string[] = [];
@@ -571,16 +574,28 @@ function formatHandoffBody(args: {
   lines.push(t.handoff.headingNextWork);
   lines.push("");
   if (args.pendingTasks.length === 0) {
-    // Zero pending is two different facts: every task is closed, or this
-    // workspace never used tasks. Reported with one line, the second reads as
-    // "nothing is in flight" — the mechanism's silence stated as the work's.
-    lines.push(args.anyTaskEverRecorded ? t.handoff.noPendingTasks : t.handoff.noTasksRecorded);
+    // Zero pending is three different facts: a task file could not be read, so
+    // whether one is pending is unknown; every task is closed; or this
+    // workspace never used tasks. Reported with one line, the first and the
+    // last read as "nothing is in flight" -- the mechanism's silence stated as
+    // the work's. `basou orient` words these states the same way.
+    lines.push(
+      args.unreadableTaskCount > 0
+        ? t.handoff.tasksUnreadable
+        : args.anyTaskEverRecorded
+          ? t.handoff.noPendingTasks
+          : t.handoff.noTasksRecorded,
+    );
   } else {
     for (const t of args.pendingTasks) {
       // Lead with the task title; the raw id is demoted to a trailing [short id].
       lines.push(
         `- ${oneLine(t.task.task.title)} (${t.task.task.status}) [${shortIdWithPrefix(t.task.task.id)}]`,
       );
+    }
+    // The list can be incomplete: an unreadable task file may hold an open task.
+    if (args.unreadableTaskCount > 0) {
+      lines.push(`- ${t.handoff.tasksUnreadableAlongside(args.unreadableTaskCount)}`);
     }
   }
   lines.push("");

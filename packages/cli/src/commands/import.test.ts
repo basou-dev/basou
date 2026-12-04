@@ -1061,7 +1061,22 @@ describe("basou import claude-code — scoped re-import of a grown source", () =
     expect(before.filter((e) => e.type === "command_executed")).toHaveLength(2);
 
     await writeTranscript(repo, "sess-1", actionTranscript(repo)); // shrink
-    await doRunImportClaudeCode({ all: true }, { cwd: repo, claudeProjectsDir: getProjectsRoot() });
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await doRunImportClaudeCode(
+        { all: true },
+        { cwd: repo, claudeProjectsDir: getProjectsRoot() },
+      );
+      // The note says the record stays and what --force would cost, rather
+      // than recommending --force.
+      const said = err.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(said).toContain("source shrank");
+      expect(said).toContain("the session keeps what it recorded");
+      expect(said).toContain("losing what the log no longer holds");
+      expect(said).not.toContain("use --force to replace");
+    } finally {
+      err.mockRestore();
+    }
     const after = await readEvents(repo, sid);
     expect(after.filter((e) => e.type === "command_executed")).toHaveLength(2);
     expect(after.map((e) => e.id)).toEqual(before.map((e) => e.id));

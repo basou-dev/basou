@@ -712,7 +712,7 @@ type ImportCounts = {
   reimported: number;
   /** Already imported but with no recorded size (pre-size-tracking import); not re-imported. */
   skippedLegacy: number;
-  /** Source shrank since import (truncated / rotated); needs --force to replace. */
+  /** Source shrank since import (truncated / rotated); the session keeps what it recorded. */
   skippedDecreased: number;
   /** More than one prior session for one external id (anomalous); needs --force. */
   skippedDuplicate: number;
@@ -780,9 +780,11 @@ async function classifyReimport(
     return null;
   }
   if (currentSize < prior.sourceSizeBytes) {
-    // Truncated / rotated: do NOT auto-replace derived provenance; --force only.
+    // Truncated / rotated: do NOT auto-replace derived provenance. The session
+    // keeps what it recorded; --force would rebuild it from the shorter log,
+    // so say what that costs rather than recommend it.
     console.error(
-      `Import: ${externalId} source shrank (${currentSize} < ${prior.sourceSizeBytes} bytes); re-import skipped (use --force to replace)`,
+      `Import: ${externalId} source shrank (${currentSize} < ${prior.sourceSizeBytes} bytes); re-import skipped -- the session keeps what it recorded (--force would rebuild it from the shorter log under a new id, losing what the log no longer holds)`,
     );
     counts.skippedDecreased++;
     return null;

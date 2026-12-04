@@ -121,9 +121,12 @@ and any human-authored or other-source events are kept and merged back in
 chronological order. Change is detected by the source's byte size, recorded as
 `source.source_size_bytes` at import (sessions imported before this field
 existed carry no baseline and are left untouched until the next `--force`). A
-source that **shrank** (truncated / rotated) is not auto-replaced — that needs
-`--force` — and a rewrite that leaves the byte size unchanged is not detected.
-`--force` still deletes and re-creates the session under a fresh id.
+source that **shrank** (truncated / rotated) is not re-imported: the session
+keeps what it recorded, and the import says so. `--force` would rebuild it from
+the shorter log under a fresh id, so events the log no longer holds are not
+recovered and a `linked_events` reference to them breaks. A rewrite that leaves
+the byte size unchanged is not detected. `--force` still deletes and re-creates
+the session under a fresh id.
 
 A Claude Code transcript can **fork** another: a session resumed into a new
 session id, or one started from another session's conversation, opens with
@@ -233,4 +236,6 @@ manual step:
   the next settled cycle (the session id is preserved; see §14.2), so the
   watcher keeps active work current automatically. The residual gaps are a
   rewrite that leaves the byte size unchanged (not detected) and a truncated /
-  rotated log (needs `basou refresh --force`).
+  rotated log (not re-imported: the session keeps what it recorded, and
+  `basou refresh --force` would rebuild it from the shorter log, losing what the
+  log no longer holds).

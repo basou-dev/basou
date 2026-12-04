@@ -227,6 +227,13 @@ export type ViewStrings = {
     noPendingTasks: string;
     /** "Work to do next" placeholder: no task was ever recorded. */
     noTasksRecorded: string;
+    /**
+     * "Work to do next" placeholder: no readable task is open, but some task
+     * file could not be read, so whether any is pending is unknown.
+     */
+    tasksUnreadable: string;
+    /** "Work to do next" line under the list: this many task files could not be read. */
+    tasksUnreadableAlongside: (n: number) => string;
     decisionStaleNote: string;
     trackCloseInstruction: string;
   };
@@ -427,6 +434,11 @@ const EN: ViewStrings = {
     lastTaskLabel: "Last task",
     noPendingTasks: "(no pending tasks)",
     noTasksRecorded: "(no tasks recorded)",
+    tasksUnreadable: "(tasks on record, some unreadable -- pending unknown)",
+    tasksUnreadableAlongside: (n) =>
+      n === 1
+        ? "(and 1 task file could not be read -- what it holds is unknown)"
+        : `(and ${n} task files could not be read -- what they hold is unknown)`,
     decisionStaleNote:
       "Note: the latest activity postdates this decision. It may already be resolved in conversation — confirm the continuation point before resuming (conversational decisions are not captured automatically; record them with `basou decision capture`).",
     trackCloseInstruction: "When finished, close it with `basou decision void <decision_id>`.",
@@ -569,6 +581,8 @@ const JA: ViewStrings = {
     lastTaskLabel: "最終 task",
     noPendingTasks: "(未完了の task はありません)",
     noTasksRecorded: "(task が 1 件も記録されていません)",
+    tasksUnreadable: "(記録済みの task に読めないものがあり、未完了かは不明です)",
+    tasksUnreadableAlongside: (n) => `(ほかに読めない task ファイルが ${n} 件あり、内容は不明です)`,
     decisionStaleNote:
       "注: 最終活動はこの判断より後です。会話で既に解決済みの可能性があるため、再開前に継続点を確認してください(会話での意思決定は自動記録されません。`basou decision capture` で記録できます)。",
     trackCloseInstruction: "完了したら `basou decision void <decision_id>` で閉じてください。",
