@@ -1,9 +1,20 @@
-import { mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { type SimpleGit, simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getChangesSince, getDiff } from "./diff.js";
+import { readEmptyTreeSha } from "./working-tree.js";
 
 const ENV_GLOBAL = process.platform === "win32" ? "\\\\.\\nul" : "/dev/null";
 const ENV: NodeJS.ProcessEnv = {
@@ -479,5 +490,129 @@ describe("paths git would quote", () => {
     expect((await getDiff(tmpRepo, base, head)).changed_files).toEqual([
       { path: name, status: "deleted" },
     ]);
+  });
+});
+
+describe("getChangesSince with an index copy", () => {
+  // A tracked file whose content is unchanged but whose stat data no longer
+  // matches the index: a porcelain `git diff` against the working tree
+  // refreshes that entry and writes the index back, GIT_OPTIONAL_LOCKS=0 or
+  // not -- the write the copy keeps off the repository's own index.
+  async function staleStatIn(dir: string): Promise<void> {
+    const past = new Date(Date.now() - 3_600_000);
+    await utimes(join(dir, "same.txt"), past, past);
+    await writeFile(join(dir, "edit.txt"), "after\n");
+  }
+  const files = { "same.txt": "same\n", "edit.txt": "before\n" };
+  const readIndex = (path: string) => readFile(path);
+  const scratch = () => join(tmpRepo, ".basou", "tmp", "git-index");
+
+  it("without one, the diff writes the repository's index (what the fixture is for)", async () => {
+    const { head } = await initRepoWithFiles(tmpRepo, files);
+    await staleStatIn(tmpRepo);
+    const index = join(tmpRepo, ".git", "index");
+    const before = await readIndex(index);
+    await getChangesSince(tmpRepo, head, { detectRenames: false });
+    expect((await readIndex(index)).equals(before)).toBe(false);
+  });
+
+  it("leaves the repository's index byte for byte, answers the same, and removes the copy", async () => {
+    const { head } = await initRepoWithFiles(tmpRepo, files);
+    await staleStatIn(tmpRepo);
+    const index = join(tmpRepo, ".git", "index");
+    const before = await readIndex(index);
+    const changes = await getChangesSince(tmpRepo, head, {
+      detectRenames: false,
+      indexScratchDir: scratch(),
+    });
+    expect(changes).toEqual([{ path: "edit.txt", status: "modified" }]);
+    expect((await readIndex(index)).equals(before)).toBe(true);
+    expect(await readdir(scratch())).toEqual([]);
+    expect(await getChangesSince(tmpRepo, head, { detectRenames: false })).toEqual(changes);
+  });
+
+  it("copies a linked worktree's own index", async () => {
+    const { head, git } = await initRepoWithFiles(tmpRepo, files);
+    const worktree = `${tmpRepo}-linked`;
+    try {
+      await git.raw(["worktree", "add", "-q", "-b", "side", worktree]);
+      await staleStatIn(worktree);
+      const index = resolve(
+        worktree,
+        (await fixtureSimpleGit(worktree).raw(["rev-parse", "--git-path", "index"])).trim(),
+      );
+      const mainIndex = join(tmpRepo, ".git", "index");
+      const [before, mainBefore] = [await readIndex(index), await readIndex(mainIndex)];
+      const changes = await getChangesSince(worktree, head, {
+        detectRenames: false,
+        indexScratchDir: scratch(),
+      });
+      expect(changes).toEqual([{ path: "edit.txt", status: "modified" }]);
+      expect((await readIndex(index)).equals(before)).toBe(true);
+      expect((await readIndex(mainIndex)).equals(mainBefore)).toBe(true);
+    } finally {
+      await rm(worktree, { recursive: true, force: true });
+    }
+  });
+
+  it("writes nothing into the git directory of a repository that splits its index", async () => {
+    // Reading a split index makes git freshen the shared index's mtime, as any
+    // reader does; what the copy must not do is write one of its own there.
+    const { head, git } = await initRepoWithFiles(tmpRepo, files);
+    await git.addConfig("core.splitIndex", "true");
+    // Every write of a split index starts a new shared index, which git puts in
+    // the git directory: what writing the copy split would do.
+    await git.addConfig("splitIndex.maxPercentChange", "0");
+    await git.raw(["update-index", "--split-index"]);
+    await staleStatIn(tmpRepo);
+    const gitDir = join(tmpRepo, ".git");
+    const contents = async () => {
+      const names = (await readdir(gitDir)).sort();
+      return Promise.all(
+        names.map(async (n) =>
+          (await lstat(join(gitDir, n))).isFile()
+            ? `${n} ${(await readFile(join(gitDir, n))).toString("base64")}`
+            : n,
+        ),
+      );
+    };
+    const before = await contents();
+    expect(before.some((entry) => entry.startsWith("sharedindex."))).toBe(true);
+    const changes = await getChangesSince(tmpRepo, head, {
+      detectRenames: false,
+      indexScratchDir: scratch(),
+    });
+    expect(changes).toEqual([{ path: "edit.txt", status: "modified" }]);
+    expect(await contents()).toEqual(before);
+  });
+
+  it("makes no index in a repository that has none yet", async () => {
+    await fixtureSimpleGit(tmpRepo, ["init.defaultBranch=main"]).init();
+    await writeFile(join(tmpRepo, "new.txt"), "new\n");
+    const emptyTree = await readEmptyTreeSha(tmpRepo);
+    expect(await getChangesSince(tmpRepo, emptyTree, { indexScratchDir: scratch() })).toEqual([]);
+    await expect(lstat(join(tmpRepo, ".git", "index"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readdir(scratch())).toEqual([]);
+  });
+
+  it("fails as a diff failure when the copy cannot be made, leaving the index alone", async () => {
+    const { head } = await initRepoWithFiles(tmpRepo, files);
+    await staleStatIn(tmpRepo);
+    const blocker = join(tmpRepo, "not-a-directory");
+    await writeFile(blocker, "");
+    const index = join(tmpRepo, ".git", "index");
+    const before = await readIndex(index);
+    await expect(
+      getChangesSince(tmpRepo, head, { indexScratchDir: join(blocker, "git-index") }),
+    ).rejects.toThrowError(/^Failed to compute git diff$/);
+    expect((await readIndex(index)).equals(before)).toBe(true);
+  });
+
+  it("removes the copy when git fails, and says what failed", async () => {
+    await initRepoWithFiles(tmpRepo, files);
+    await expect(
+      getChangesSince(tmpRepo, "no-such-ref", { indexScratchDir: scratch() }),
+    ).rejects.toThrowError(/^Invalid ref$/);
+    expect(await readdir(scratch())).toEqual([]);
   });
 });

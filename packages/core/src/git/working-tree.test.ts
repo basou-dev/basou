@@ -12,8 +12,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type SimpleGit, simpleGit } from "simple-git";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  getStatusPaths,
   getUntrackedFiles,
   getWorkingTreeChanges,
   readEmptyTreeSha,
@@ -46,6 +47,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(tmpRepo, { recursive: true, force: true });
+  vi.unstubAllEnvs();
 });
 
 async function initRepo(
@@ -264,6 +266,73 @@ describe("the git simple-git runs", () => {
       }
     },
   );
+});
+
+describe("the index the git simple-git runs reads", () => {
+  // A tracked file whose content is unchanged but whose stat data no longer
+  // matches the index: a `git status` that may take the lock refreshes that
+  // entry and writes the index back.
+  async function repoWithStaleStat(): Promise<SimpleGit> {
+    const { git } = await initRepo(tmpRepo, { "same.txt": "same\n", "edit.txt": "before\n" });
+    const past = new Date(Date.now() - 3_600_000);
+    await utimes(join(tmpRepo, "same.txt"), past, past);
+    await writeFile(join(tmpRepo, "edit.txt"), "after\n");
+    return git;
+  }
+  const readIndex = () => readFile(join(tmpRepo, ".git", "index"));
+
+  it("is written by a plain git status here (what the fixture is for)", async () => {
+    const git = await repoWithStaleStat();
+    const before = await readIndex();
+    await git.status();
+    expect((await readIndex()).equals(before)).toBe(false);
+  });
+
+  it("is left byte for byte by the working-tree readings", async () => {
+    await repoWithStaleStat();
+    const before = await readIndex();
+    expect(await getWorkingTreeChanges(tmpRepo)).toEqual([
+      { path: "edit.txt", status: "modified" },
+    ]);
+    expect(await getStatusPaths(tmpRepo)).toEqual(["edit.txt"]);
+    expect((await readIndex()).equals(before)).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "is read with GIT_OPTIONAL_LOCKS=0, which the programs git starts inherit",
+    async () => {
+      await initRepo(tmpRepo, { ".gitattributes": "a.txt filter=probe\n", "a.txt": "x\n" });
+      const elsewhere = await mkdtemp(join(tmpdir(), "basou-worktree-probe-"));
+      try {
+        const seen = join(elsewhere, "seen");
+        await appendFile(
+          join(tmpRepo, ".git", "config"),
+          `[filter "probe"]\n\tclean = printf %s \\"$GIT_OPTIONAL_LOCKS\\" > '${seen}' && cat\n`,
+        );
+        const later = new Date(Date.now() + 60_000);
+        await utimes(join(tmpRepo, "a.txt"), later, later);
+        expect(await getWorkingTreeChanges(tmpRepo)).toEqual([]);
+        expect(await readFile(seen, "utf8")).toBe("0");
+      } finally {
+        await rm(elsewhere, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("is the repository's own whatever GIT_* or EDITOR variables the caller has set", async () => {
+    await repoWithStaleStat();
+    // Each would make git read another index or repository if it got through,
+    // and simple-git refuses to run when one is passed explicitly.
+    vi.stubEnv("GIT_INDEX_FILE", join(tmpRepo, "no-such-index"));
+    vi.stubEnv("GIT_DIR", join(tmpRepo, "no-such-git-dir"));
+    vi.stubEnv("git_work_tree", join(tmpRepo, "no-such-tree"));
+    vi.stubEnv("EDITOR", "false");
+    vi.stubEnv("PAGER", "false");
+    expect(await readHeadSha(tmpRepo)).toMatch(/^[0-9a-f]{40}$/);
+    expect(await getWorkingTreeChanges(tmpRepo)).toEqual([
+      { path: "edit.txt", status: "modified" },
+    ]);
+  });
 });
 
 describe("readEmptyTreeSha", () => {

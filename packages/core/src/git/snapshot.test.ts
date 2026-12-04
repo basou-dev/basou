@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type SimpleGit, simpleGit } from "simple-git";
@@ -249,6 +258,22 @@ describe("getSnapshot — basic", () => {
     // No remote → ahead/behind omitted.
     expect("ahead" in snap).toBe(false);
     expect("behind" in snap).toBe(false);
+  });
+
+  it("leaves the index byte for byte when a file's stat data is stale", async () => {
+    // Content unchanged, stat data no longer matching the index: a git status
+    // that may take the lock would refresh the entry and write the index back.
+    await initRepoWithCommit(tmpRepo);
+    const past = new Date(Date.now() - 3_600_000);
+    await utimes(join(tmpRepo, "README.md"), past, past);
+    const index = join(tmpRepo, ".git", "index");
+    const before = await readFile(index);
+    const snap = await getSnapshot(tmpRepo);
+    expect(snap.dirty).toBe(false);
+    expect((await readFile(index)).equals(before)).toBe(true);
+    // What the fixture is for: a plain git status here does write it.
+    await safeSimpleGit(tmpRepo).status();
+    expect((await readFile(index)).equals(before)).toBe(false);
   });
 
   it("reports dirty=true with the modified file in unstaged", async () => {

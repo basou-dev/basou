@@ -1,5 +1,15 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type SimpleGit, simpleGit } from "simple-git";
@@ -644,6 +654,56 @@ describe("observeSessionChanges", () => {
     expect(stored?.started_at).toBe(T0);
     expect(stored?.updated_at).toBe(T1);
   });
+});
+
+describe("the repository's index", () => {
+  it("is left byte for byte by the baseline and the observation, and no copy stays behind", async () => {
+    // README.md keeps its content but not its stat data: a git status or diff
+    // that writes the index it reads would refresh that entry.
+    await writeFile(join(repo, "notes.txt"), "before\n");
+    await beforeStart().add("notes.txt");
+    await beforeStart().commit("notes");
+    const past = new Date(Date.now() - 3_600_000);
+    await utimes(join(repo, "README.md"), past, past);
+    const index = join(repo, ".git", "index");
+    const before = await readFile(index);
+
+    await baseline();
+    expect((await readFile(index)).equals(before)).toBe(true);
+    await writeFile(join(repo, "notes.txt"), "after\n");
+    expect(await observe()).toEqual([join(repo, "notes.txt")]);
+    expect((await readFile(index)).equals(before)).toBe(true);
+    expect((await readdir(dir)).filter((name) => name.startsWith("git-index-"))).toEqual([]);
+  });
+});
+
+describe("recordSessionBaseline behind a .basou/tmp that is a symlink", () => {
+  // POSIX only: creating a symlink needs privileges on Windows.
+  it.skipIf(process.platform === "win32")(
+    "refuses before git runs, so no index copy lands behind it",
+    async () => {
+      const outside = join(dir, "outside-tmp");
+      await mkdir(outside);
+      await symlink(outside, join(dir, "tmp"));
+      const index = join(repo, ".git", "index");
+      const past = new Date(Date.now() - 3_600_000);
+      await utimes(join(repo, "README.md"), past, past);
+      const before = await readFile(index);
+      vi.mocked(getUntrackedFiles).mockClear();
+      await expect(
+        recordSessionBaseline({
+          observationsDir: join(dir, "tmp", "observations"),
+          repoRoots: [repo],
+          externalId: EXTERNAL_ID,
+          nowIso: T0,
+        }),
+      ).rejects.toThrowError(".basou/tmp is a symlink; refusing to operate");
+      // The write at the end refuses it too; what matters is that git never ran.
+      expect(getUntrackedFiles).not.toHaveBeenCalled();
+      expect(await readdir(outside)).toEqual([]);
+      expect((await readFile(index)).equals(before)).toBe(true);
+    },
+  );
 });
 
 describe("observeSessionChanges and basou's own store", () => {

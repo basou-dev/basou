@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { getChangesSince } from "../git/diff.js";
 import { getOwnCommitPaths } from "../git/own-commits.js";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../git/working-tree.js";
 import type { Manifest } from "../schemas/manifest.schema.js";
 import {
+  assertObservationsDirSafe,
   type ObservedFile,
   type ObservedRepo,
   observedFileFrom,
@@ -35,7 +36,11 @@ export function observedRepoRoots(root: string, manifest: Manifest): string[] {
 
 /** Inputs shared by the two observation passes. */
 export type ObserveSessionInput = {
-  /** `.basou/observations` of the workspace the session belongs to. */
+  /**
+   * `.basou/tmp/observations` of the workspace the session belongs to. The
+   * index copies the working-tree diffs read (see `getChangesSince`) are made
+   * in its parent, `.basou/tmp`, and removed after each diff.
+   */
   observationsDir: string;
   /** Absolute git repository roots to observe. */
   repoRoots: readonly string[];
@@ -67,6 +72,9 @@ export async function recordSessionBaseline(
 ): Promise<SessionObservation | null> {
   const existing = await readSessionObservation(input.observationsDir, input.externalId);
   if (existing !== null) return existing;
+  // Refused here, before git runs, rather than by the write at the end: the
+  // index copies are made in `.basou/tmp`, and must not land behind a symlink.
+  await assertObservationsDirSafe(input.observationsDir);
 
   const repos: ObservedRepo[] = [];
   for (const repoRoot of input.repoRoots) {
@@ -78,7 +86,7 @@ export async function recordSessionBaseline(
     }
     // Everything already dirty is the operator's, not this session's. Recording
     // it now is what lets the later pass subtract it.
-    const baseDirty = await dirtyPaths(repoRoot, baseHead);
+    const baseDirty = await dirtyPaths(repoRoot, baseHead, indexScratchDir(input));
     repos.push({ path: repoRoot, base_head: baseHead, base_dirty: baseDirty, files: [] });
   }
   if (repos.length === 0) return null;
@@ -105,20 +113,29 @@ export async function recordSessionBaseline(
  * observation taken straight after the baseline is therefore empty, and a file
  * dirty at the start stays out after the session finishes it.
  *
- * `git status` runs first: it refreshes the index as any status does, which
- * keeps the diff after it from re-reading every file whose stat data is stale.
+ * None of the three writes the repository's index: `git status` runs with
+ * `GIT_OPTIONAL_LOCKS=0`, and the diff reads a copy of the index. A file whose
+ * stat data is stale is therefore read again on every pass, until the
+ * repository's own git refreshes the index.
  *
  * Each reading can fail on its own (an invalid `status.*` setting fails only
  * the first). Every one of them names only paths that really are dirty, so
  * what the others found still stands; a reading that fails costs only the
  * files it alone would have named, which the session may then be charged with.
  */
-async function dirtyPaths(repoRoot: string, head: string | null): Promise<string[]> {
+async function dirtyPaths(
+  repoRoot: string,
+  head: string | null,
+  scratchDir: string,
+): Promise<string[]> {
   const readings: (() => Promise<string[]>)[] = [
     () => getStatusPaths(repoRoot),
     async () => {
       const base = head ?? (await readEmptyTreeSha(repoRoot));
-      const changes = await getChangesSince(repoRoot, base, { detectRenames: false });
+      const changes = await getChangesSince(repoRoot, base, {
+        detectRenames: false,
+        indexScratchDir: scratchDir,
+      });
       return changes.map((change) => change.path);
     },
     async () => (await getUntrackedFiles(repoRoot)).map((change) => change.path),
@@ -164,7 +181,7 @@ export async function observeSessionChanges(
   for (const repo of existing.repos) {
     let files: ObservedFile[];
     try {
-      files = await changedSinceBaseline(repo, existing.started_at);
+      files = await changedSinceBaseline(repo, existing.started_at, indexScratchDir(input));
     } catch {
       repos.push(repo); // keep what was already observed
       continue;
@@ -175,6 +192,15 @@ export async function observeSessionChanges(
   const updated: SessionObservation = { ...existing, updated_at: input.nowIso, repos };
   await writeSessionObservation(input.observationsDir, updated);
   return updated;
+}
+
+/**
+ * Where the working-tree diffs copy the index: `.basou/tmp`, which the pass
+ * has already checked (the baseline before it runs git, the observation by
+ * reading what the baseline wrote).
+ */
+function indexScratchDir(input: { observationsDir: string }): string {
+  return dirname(input.observationsDir);
 }
 
 /**
@@ -200,6 +226,7 @@ function isBasouStorePath(relativePath: string): boolean {
 async function changedSinceBaseline(
   repo: ObservedRepo,
   startedAt: string,
+  scratchDir: string,
 ): Promise<ObservedFile[]> {
   const byPath = new Map<string, ObservedFile>();
 
@@ -208,12 +235,15 @@ async function changedSinceBaseline(
   // session that commits everything it wrote ends with a clean one — reporting
   // nothing, which is the silence this whole mechanism exists to end.
   const base = repo.base_head ?? (await readEmptyTreeSha(repo.path));
-  const own = await ownActivityPaths(repo, startedAt);
+  const own = await ownActivityPaths(repo, startedAt, scratchDir);
   // No rename detection: git would pair a file the session deleted with a
   // similar one that arrived by a pull, and the pair would carry the pulled
   // name in. Without it, each name stands or falls on its own, and the answer
   // does not change with the repository's `diff.renames`.
-  for (const change of await getChangesSince(repo.path, base, { detectRenames: false })) {
+  for (const change of await getChangesSince(repo.path, base, {
+    detectRenames: false,
+    indexScratchDir: scratchDir,
+  })) {
     if (isBasouStorePath(change.path)) continue;
     if (own !== null && !own.has(change.path)) continue;
     const file = observedFileFrom(repo.path, change);
@@ -262,6 +292,7 @@ async function changedSinceBaseline(
 async function ownActivityPaths(
   repo: ObservedRepo,
   startedAt: string,
+  scratchDir: string,
 ): Promise<Set<string> | null> {
   const sinceMs = Date.parse(startedAt);
   if (Number.isNaN(sinceMs)) throw new Error("Unreadable session start time");
@@ -270,7 +301,10 @@ async function ownActivityPaths(
   const commits = await getOwnCommitPaths(repo.path, sinceMs);
   if (commits.entriesSince === 0 && head !== repo.base_head) return null;
   const own = new Set(commits.paths);
-  for (const change of await getChangesSince(repo.path, head, { detectRenames: false })) {
+  for (const change of await getChangesSince(repo.path, head, {
+    detectRenames: false,
+    indexScratchDir: scratchDir,
+  })) {
     own.add(change.path);
   }
   return own;

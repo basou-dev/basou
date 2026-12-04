@@ -5,19 +5,53 @@ import type { GitSnapshotEvent } from "../schemas/event.schema.js";
 import { findErrorCode } from "../storage/status.js";
 
 /**
+ * The variables simple-git guards besides every `GIT_*` one: it keeps them out
+ * of the git it runs unless allowed, and refuses a task whose explicit
+ * environment names one. Lower case, as simple-git compares them.
+ */
+const GUARDED_NON_GIT_ENV = new Set(["editor", "visual", "pager", "prefix", "ssh_askpass"]);
+
+function isGuardedEnvKey(key: string): boolean {
+  const k = key.toLowerCase().trim();
+  return k.startsWith("git_") || GUARDED_NON_GIT_ENV.has(k);
+}
+
+/**
  * Build a {@link SimpleGit} instance bound to `repoRoot`. Production callers
  * use this single helper so any future tightening (additional safety opts,
- * environment scrubbing, ...) lands in one place. simple-git leaves every
- * variable of the caller whose name starts with `GIT_`, in any case (and
- * `EDITOR`, `VISUAL`, `PAGER`, `PREFIX`, `SSH_ASKPASS`), out of the git it
- * runs, so the git these callers run sees none of them; it also sets
+ * environment scrubbing, ...) lands in one place.
+ *
+ * The git it runs gets the caller's environment without any variable whose
+ * name starts with `GIT_`, in any case, or `EDITOR`, `VISUAL`, `PAGER`,
+ * `PREFIX`, `SSH_ASKPASS` -- the set simple-git guards -- so the git these
+ * callers run sees none of them. It gets `GIT_OPTIONAL_LOCKS=0` instead, so
+ * a `git status` does not write the repository's index to refresh it: basou
+ * reads the repository and must not take the lock a `git commit` running at
+ * the same time needs. simple-git also sets
  * `GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS=true` there, which the programs git
- * starts inherit. Test fixtures that need isolated `GIT_CONFIG_*`
- * paths build their own SimpleGit locally, with `allowEnvironment` and
+ * starts inherit.
+ *
+ * `indexFile` points the git at another index (`GIT_INDEX_FILE`): a porcelain
+ * `git diff` against the working tree writes the index it reads even with
+ * `GIT_OPTIONAL_LOCKS=0`, so a caller that runs one gives it a copy (see
+ * `getChangesSince`).
+ *
+ * Test fixtures that need isolated `GIT_CONFIG_*` paths build their own
+ * SimpleGit locally, with `allowEnvironment` and
  * `unsafe.allowUnsafeConfigPaths`, and intentionally bypass this helper.
  */
-export function safeSimpleGit(repoRoot: string): SimpleGit {
-  return simpleGit({ baseDir: repoRoot });
+export function safeSimpleGit(repoRoot: string, options: { indexFile?: string } = {}): SimpleGit {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && !isGuardedEnvKey(key)) env[key] = value;
+  }
+  env.GIT_OPTIONAL_LOCKS = "0";
+  const allowEnvironment = ["GIT_OPTIONAL_LOCKS"];
+  if (options.indexFile !== undefined) {
+    env.GIT_INDEX_FILE = options.indexFile;
+    allowEnvironment.push("GIT_INDEX_FILE");
+  }
+  return simpleGit({ baseDir: repoRoot, allowEnvironment }).env(env);
 }
 
 /**

@@ -41,6 +41,22 @@ All notable changes to **basou** are recorded here. The project follows
   symlink in-root when either where it sits or what it points at is under a
   source root; before, only what it pointed at counted. A file below a
   directory symlink is still judged by where the directory points.
+- **Observing a session and taking a git snapshot no longer rewrite the
+  repository's git index.** Since simple-git 4, a `GIT_OPTIONAL_LOCKS=0` the
+  caller had set did not reach the git basou runs, so a `git status` (the
+  snapshots of `basou exec` and `basou run`, and the start of a session's
+  observation) refreshed the index and wrote it back, taking the
+  `index.lock` a `git commit` running at the same time needs. basou now
+  passes `GIT_OPTIONAL_LOCKS=0` itself. The observation's diff against the
+  working tree writes the index it reads even so; it now reads a copy made in
+  `.basou/tmp` and removed after the diff, with `core.splitIndex` off so that
+  no shared index is written into the git directory either. What is observed
+  is unchanged. A file whose content is unchanged but whose stat data is stale
+  is now read again at each observation, until the repository's own git
+  refreshes the index. A copy that cannot be made fails that pass of the
+  observation, which keeps the files it observed before. The other `GIT_*`
+  variables a caller has set still do not reach git. The `session-start` hook
+  now checks `.basou/tmp` before it runs git, as the write at its end did.
 
 ## 1.4.0 — 2026-12-04
 
