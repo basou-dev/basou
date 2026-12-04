@@ -1150,10 +1150,13 @@ describe("boardPage", () => {
       ["core", "03", []],
       ["docs", null, []],
     ]);
-    expect(b.summary.tiles.slice(1, 3)).toEqual([
+    expect(b.summary.tiles.slice(1, 5)).toEqual([
       { key: "blocked", value: 0, reported: true },
+      { key: "shelved", value: 0, reported: true },
+      { key: "part", value: 0, reported: true },
       { key: "unverified", value: 0, reported: true },
     ]);
+    expect(b.matrix.reached[1]).toEqual({ stage: "02", done: 0, part: 0 });
     // A cell that moved to or from it says so, by its name.
     await place(
       B,
@@ -1191,8 +1194,12 @@ describe("boardPage", () => {
     expect(b.summary.tiles).toEqual([
       { key: "live_lanes", value: 1, detail: 2, reported: true },
       { key: "blocked", value: 1, reported: true },
+      { key: "shelved", value: 0, reported: true },
+      { key: "part", value: 1, reported: true },
       { key: "unverified", value: 0, reported: true },
-      { key: "open_tracks", value: 1, reported: false },
+      // With no previous record, nothing to say they moved by.
+      { key: "open_tracks", value: 1, delta: null, reported: false },
+      { key: "decisions", value: 9, detail: 8, delta: null, reported: false },
       { key: "sessions", value: 12, detail: 2, reported: false },
       { key: "turns", value: 1, reported: true },
     ]);
@@ -1294,6 +1301,15 @@ describe("boardPage", () => {
     expect(b.matrix.anomalies).toEqual([
       { lane: "core", stage: "05", state: "none", before: "06" },
     ]);
+    // How many lanes are done, and partly done, at each stage.
+    expect(b.matrix.reached).toEqual([
+      { stage: "01", done: 2, part: 0 },
+      { stage: "02", done: 2, part: 0 },
+      { stage: "03", done: 1, part: 1 },
+      { stage: "04", done: 1, part: 0 },
+      { stage: "05", done: 1, part: 0 },
+      { stage: "06", done: 1, part: 0 },
+    ]);
     expect(b.lanes).toEqual([
       {
         id: "core",
@@ -1304,7 +1320,7 @@ describe("boardPage", () => {
         prose: "Core is moving.",
         measures: [{ id: "src", value: 100, unit: "lines" }],
         observed: [],
-        flags: { live: false, blocked: true, unverified: false },
+        flags: { live: false, blocked: true, unverified: false, shelved: false },
       },
       {
         id: "docs",
@@ -1315,9 +1331,96 @@ describe("boardPage", () => {
         prose: null,
         measures: [],
         observed: [],
-        flags: { live: true, blocked: false, unverified: false },
+        flags: { live: true, blocked: false, unverified: false, shelved: false },
       },
     ]);
+  });
+
+  it("says how much the trail and the repos moved since the previous record, and the sections it measured another way", async () => {
+    await mkdir(records);
+    const repo = {
+      path: ".",
+      name: "app",
+      head: "0123456789abcdef0123456789abcdef01234567",
+      branch: "main",
+      last_commit: "2026-10-06T12:00:00+09:00",
+      commits: 12,
+      files: 30,
+      uncommitted: 1,
+      base: "origin/main",
+      behind: 0,
+      ahead: 0,
+      fetched_at: null,
+    };
+    const before = record({ record_version: 3 });
+    before.measure = {
+      ...before.measure,
+      repos: [repo, { ...repo, path: "../lib", files: null }],
+    } as typeof before.measure;
+    const after = record({
+      record_version: 3,
+      cells: cells({
+        core: ["done", "done", "part", "shelved", "none", "none"],
+        docs: ["done", "done", "done", "done", "done", "done"],
+      }),
+    });
+    after.measure = {
+      ...after.measure,
+      // The repos measured another way, a section not measured before, and
+      // one this record does not say how it measured.
+      methods: { repos: 2, trail: 1, integrity: 1, components: 2, newsection: 1 },
+      trail: { decisions_all: 12, decisions_live: 10, tracks_open: [] },
+      repos: [
+        { ...repo, commits: 15, uncommitted: 0 },
+        { ...repo, path: "../lib", files: 40 },
+        { ...repo, path: "../new" },
+      ],
+    } as unknown as typeof after.measure;
+    await place(A, before);
+    await place(B, after);
+    const page = await boardPage(records);
+    if (page.status !== "ok") throw new Error(page.why);
+    const b = page.board;
+    expect(b.summary.tiles.filter((t) => t.key === "open_tracks" || t.key === "decisions")).toEqual(
+      [
+        { key: "open_tracks", value: 0, delta: -1, reported: false },
+        { key: "decisions", value: 12, detail: 10, delta: 3, reported: false },
+      ],
+    );
+    expect(b.summary.tiles.find((t) => t.key === "shelved")).toEqual({
+      key: "shelved",
+      value: 1,
+      reported: true,
+    });
+    expect(b.lanes.map((lane) => [lane.id, lane.flags.shelved])).toEqual([
+      ["core", true],
+      ["docs", false],
+    ]);
+    // By the repo's path: a count either record did not measure moved by no
+    // number, and a repo the previous record did not hold by none at all.
+    expect(b.repos?.list.map((r) => [r.path, r.delta])).toEqual([
+      [".", { commits: 3, files: 0, uncommitted: -1 }],
+      ["../lib", { commits: 0, files: null, uncommitted: 0 }],
+      ["../new", undefined],
+    ]);
+    expect(b.footnotes.methods_changed).toEqual([
+      { section: "repos", before: 1, after: 2 },
+      { section: "newsection", before: null, after: 1 },
+      { section: "axis", before: 2, after: null },
+    ]);
+    // The first record has nothing to be compared with.
+    const first = await boardPage(records, A);
+    if (first.status !== "ok") throw new Error(first.why);
+    expect(first.board.summary.tiles.find((t) => t.key === "decisions")?.delta).toBeNull();
+    expect(first.board.repos?.list.map((r) => r.delta)).toEqual([undefined, undefined]);
+    expect(first.board.footnotes.methods_changed).toEqual([]);
+    // Nor has a record whose previous one cannot be read.
+    await place(A, "{ not json");
+    const unread = await boardPage(records);
+    if (unread.status !== "ok") throw new Error(unread.why);
+    expect(unread.board.summary.tiles.find((t) => t.key === "open_tracks")?.delta).toBeNull();
+    expect(unread.board.repos?.list.map((r) => r.delta)).toEqual([undefined, undefined, undefined]);
+    expect(unread.board.footnotes.methods_changed).toEqual([]);
   });
 
   it("draws the composition, the effort, the turns and the footnotes from the record", async () => {
@@ -1455,6 +1558,7 @@ describe("boardPage", () => {
       model: "Claude Opus 5.5",
       not_found: [{ at: "measures.test", reason: "no such file" }],
       measured_with: { basou: "0.65.0", build: "abcdef0" },
+      methods_changed: [],
     });
     expect(b.footnotes.axis.last_review_known).toBe(true);
     // A last review a record that could not be read may hold is not known, not none.

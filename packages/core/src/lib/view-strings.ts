@@ -968,8 +968,15 @@ export type BoardPageStrings = {
     liveLanes: string;
     liveLanesOf: string;
     blocked: string;
+    shelved: string;
+    part: string;
     unverified: string;
     openTracks: string;
+    decisions: string;
+    /** Under the decisions: those not voided, `{n}`. */
+    decisionsLive: string;
+    /** Under a tile: how much it moved since the previous record, `{delta}`. */
+    sincePrevious: string;
     sessions: string;
     sessionsNotVerified: string;
     turns: string;
@@ -1038,6 +1045,10 @@ export type BoardPageStrings = {
     none: string;
     notFound: string;
     kindChanged: string;
+    /** Marks a section, or a tile, whose method changed since the previous record. */
+    methodChanged: string;
+    /** Under the repositories, when a count moved since the previous record. */
+    reposDelta: string;
   };
   effort: {
     elapsed: string;
@@ -1094,6 +1105,10 @@ export type BoardPageStrings = {
     movedKey: string;
     /** A cell that moved, listed under the matrix: `{lane}`, `{stage}`, `{before}`, `{after}`. */
     movedCell: string;
+    /** The row under the lanes: how many lanes are done at each stage. */
+    reached: string;
+    /** Its cell's title: `{stage}`, the lanes `{done}` and those `{part}`. */
+    reachedTitle: string;
     anomalies: string;
     anomaly: string;
   };
@@ -1107,6 +1122,7 @@ export type BoardPageStrings = {
     live: string;
     blocked: string;
     unverified: string;
+    shelved: string;
   };
   composition: { none: string };
   turns: { none: string; source: string };
@@ -1132,6 +1148,10 @@ export type BoardPageStrings = {
     reportedNote: string;
     notMeasured: string;
     measuredWith: string;
+    /** The sections whose method changed since the previous record, `{list}` of methodEntry. */
+    methodsChanged: string;
+    /** One of them: its `{section}`, and the versions `{before}` and `{after}`. */
+    methodEntry: string;
   };
   unavailable: {
     noBoard: string;
@@ -1220,8 +1240,13 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     liveLanes: "Lanes in operation",
     liveLanesOf: "of {n} lanes",
     blocked: "Blocked cells",
+    shelved: "Shelved cells",
+    part: "Cells partly done",
     unverified: "Cells to confirm",
     openTracks: "Open tracks",
+    decisions: "Decisions",
+    decisionsLive: "{n} not voided",
+    sincePrevious: "{delta} since the previous record",
     sessions: "Sessions in the trail",
     sessionsNotVerified: "{n} not verified",
     turns: "The operator's turns",
@@ -1279,6 +1304,8 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     none: "none",
     notFound: "not found",
     kindChanged: "was {before} in the previous record",
+    methodChanged: "measured another way since the previous record",
+    reposDelta: "In brackets: how much a count moved since the previous record.",
   },
   effort: {
     elapsed: "Elapsed",
@@ -1329,6 +1356,8 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     unconfirmedKey: "partly, the rest to confirm",
     movedKey: "Moved since the previous record",
     movedCell: "{lane} {stage}: {before} \u2192 {after}",
+    reached: "Lanes done",
+    reachedTitle: "{stage}: lanes done {done}, lanes partly done {part}",
     anomalies: "Out of order",
     anomaly: "{lane} {stage} is {state} before {before}, which is done or begun",
   },
@@ -1341,6 +1370,7 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     live: "in operation",
     blocked: "blocked",
     unverified: "has cells to confirm",
+    shelved: "has shelved cells",
   },
   composition: { none: "No ratios are declared." },
   turns: { none: "Nothing is waiting on the operator.", source: "source: {source}" },
@@ -1366,6 +1396,9 @@ const BOARD_PAGE_EN: BoardPageStrings = {
       "Marked reported: what the judge wrote (cells, prose and observations outside). Everything else was measured by basou.",
     notMeasured: "Not measured",
     measuredWith: "Measured with basou {basou}{build}.",
+    methodsChanged:
+      "Measured another way since the previous record: {list}. What moved in these sections may be the method's doing as well as the work's.",
+    methodEntry: "{section} {before} \u2192 {after}",
   },
   unavailable: {
     noBoard:
@@ -1453,8 +1486,13 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     liveLanes: "稼働に届いたレーン",
     liveLanesOf: "{n} レーン中",
     blocked: "止まっているセル",
+    shelved: "棚上げのセル",
+    part: "部分到達のセル",
     unverified: "確かめを待つセル",
     openTracks: "未完トラック",
+    decisions: "判断",
+    decisionsLive: "void でないもの {n}",
+    sincePrevious: "前回から {delta}",
     sessions: "証跡の session",
     sessionsNotVerified: "verified でないもの {n}",
     turns: "operator の手番",
@@ -1511,6 +1549,8 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     none: "なし",
     notFound: "見つからない",
     kindChanged: "前回は {before}",
+    methodChanged: "前回から測り方が変わった",
+    reposDelta: "括弧の中は、前回の記録からの増減。",
   },
   effort: {
     elapsed: "経過",
@@ -1560,6 +1600,8 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     unconfirmedKey: "部分到達（残りは確かめを待つ）",
     movedKey: "前回の記録から動いた",
     movedCell: "{lane} の {stage}: {before} \u2192 {after}",
+    reached: "到達したレーン",
+    reachedTitle: "{stage}: 到達 {done}・部分到達 {part}",
     anomalies: "順序の破れ",
     anomaly: "{lane} の {stage} は {state} なのに、後の {before} は到達か部分到達",
   },
@@ -1572,6 +1614,7 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     live: "稼働",
     blocked: "止まっている",
     unverified: "確かめを待つ",
+    shelved: "棚上げあり",
   },
   composition: { none: "構成比の宣言はない。" },
   turns: { none: "operator の手番はない。", source: "出所: {source}" },
@@ -1596,6 +1639,9 @@ const BOARD_PAGE_JA: BoardPageStrings = {
       "「申告」の印は、判定したモデルが書いたもの（セル・文章・外の観測）。それ以外は basou が測った値。",
     notMeasured: "測れなかったもの",
     measuredWith: "測った basou {basou}{build}。",
+    methodsChanged:
+      "前回の記録から測り方の版が変わった節: {list}。この節の値の動きには、作業だけでなく測り方の変化も入る。",
+    methodEntry: "{section} {before} \u2192 {after}",
   },
   unavailable: {
     noBoard:

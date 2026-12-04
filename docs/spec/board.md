@@ -1216,7 +1216,10 @@ fix included, and never for an added field or a new key of the declaration.
 A `trail_count` measure counts as the `trail` section does, so a change to
 how it counts raises the `trail` method. A method that
 differs from the previous record's fires the axis review's trigger (e), and
-the values of that section in `diff` are marked `method_changed`. In 0.71.0
+the values of that section in `diff` are marked `method_changed`; a record's
+board page lists each such section in its footnotes, and marks it where the
+page draws it (the repos, the components, the effort, and the tiles of the
+trail and the integrity). In 0.71.0
 they are `portfolio` 1 and every other section 2. From basou 0.73.0 `repos`
 is 3: its `files` leaves out a symlink that leaves the repository
 ([5.2](#52-repos)).
