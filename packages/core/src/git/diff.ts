@@ -1,4 +1,8 @@
+import { randomUUID } from "node:crypto";
+import { copyFile, lstat, mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { SimpleGit } from "simple-git";
+import { findErrorCode } from "../storage/status.js";
 import { isGitNotFound, safeSimpleGit } from "./snapshot.js";
 
 /**
@@ -94,16 +98,26 @@ export async function getDiff(
  *
  * Pathless contract and error vocabulary are identical to {@link getDiff}.
  *
+ * Comparing with the working tree, `git diff` refreshes the stat data of the
+ * index it reads and writes it back, `GIT_OPTIONAL_LOCKS=0` or not, so a file
+ * whose content is unchanged is not reported as modified. Given
+ * `indexScratchDir`, the diff reads a copy of the index made there and removed
+ * afterwards, with `core.splitIndex` off so the copy is written whole: the
+ * answer is the same and the repository's own index is not written. A copy
+ * that cannot be made fails the call as `Failed to compute git diff`.
+ *
  * @param repoRoot absolute path to the git repository root
  * @param baseRef the ref the session started from (e.g. its session-start HEAD)
  * @param options.detectRenames `false` reports a rename as a deletion of the old
  *   name and an addition of the new one, `true` pairs them into one `renamed`
  *   entry; left out, the repository's `diff.renames` decides
+ * @param options.indexScratchDir a directory to copy the index into; left out,
+ *   the diff reads (and may write) the repository's own index
  */
 export async function getChangesSince(
   repoRoot: string,
   baseRef: string,
-  options: { detectRenames?: boolean } = {},
+  options: { detectRenames?: boolean; indexScratchDir?: string } = {},
 ): Promise<FileChange[]> {
   let git: SimpleGit;
   try {
@@ -115,21 +129,135 @@ export async function getChangesSince(
     throw new Error("Not a git repository", { cause: error });
   }
 
-  let raw: string;
+  // `-z` for the reason given on the parser: the caller compares these paths
+  // with the ones it read from the working tree, and a quoted spelling here
+  // would name the same file twice and defeat the subtraction of what was
+  // already dirty.
+  const renames =
+    options.detectRenames === undefined
+      ? []
+      : [options.detectRenames ? "--find-renames" : "--no-renames"];
+  const args = ["diff", "--name-status", "-z", ...renames, baseRef];
+
+  const scratchDir = options.indexScratchDir;
+  if (scratchDir === undefined) {
+    let raw: string;
+    try {
+      raw = await git.raw(args);
+    } catch (error: unknown) {
+      throw translateDiffError(error);
+    }
+    return parseDiffNameStatus(raw);
+  }
+  const raw = await withIndexCopy(git, repoRoot, scratchDir, (onCopy) =>
+    onCopy.raw(["-c", "core.splitIndex=false", ...args]),
+  );
+  return parseDiffNameStatus(raw);
+}
+
+/**
+ * Run `task` with a git that reads a copy of `repoRoot`'s index, made in
+ * `scratchDir` and removed afterwards (with the `.lock` git takes beside it
+ * while writing it), whatever `task` does. A repository with no index yet
+ * gets none copied: git reads the copy's path as an empty index, as it would
+ * the missing original, and anything it writes lands there. Failures map onto
+ * this module's fixed error vocabulary.
+ *
+ * The copy keeps the index's modification time. Git trusts an entry whose
+ * stat data matches the file unless the entry is as new as the index file
+ * itself ("racily clean"), and then reads the file's content instead; a copy
+ * stamped with the time it was made would make no entry racy, so a file
+ * rewritten at the same length in the same second the index was written would
+ * go unseen. The time is read before the copy is made, so an index replaced
+ * in between makes the copy look older than it is, never newer: git then
+ * reads more entries' content, and skips none.
+ */
+async function withIndexCopy(
+  git: SimpleGit,
+  repoRoot: string,
+  scratchDir: string,
+  task: (onCopy: SimpleGit) => Promise<string>,
+): Promise<string> {
+  let indexPath: string;
   try {
-    // `-z` for the reason given on the parser: the caller compares these paths
-    // with the ones it read from the working tree, and a quoted spelling here
-    // would name the same file twice and defeat the subtraction of what was
-    // already dirty.
-    const renames =
-      options.detectRenames === undefined
-        ? []
-        : [options.detectRenames ? "--find-renames" : "--no-renames"];
-    raw = await git.raw(["diff", "--name-status", "-z", ...renames, baseRef]);
+    // Relative to the directory git runs in; a linked worktree has its own.
+    indexPath = resolve(repoRoot, (await git.raw(["rev-parse", "--git-path", "index"])).trim());
   } catch (error: unknown) {
     throw translateDiffError(error);
   }
-  return parseDiffNameStatus(raw);
+  // Absolute: git reads a relative GIT_INDEX_FILE from where it runs.
+  const dir = resolve(scratchDir);
+  const copy = join(dir, `${INDEX_COPY_PREFIX}${process.pid}-${randomUUID()}`);
+  await removeStaleIndexCopies(dir);
+  try {
+    try {
+      await mkdir(dir, { recursive: true });
+      const { atime, mtime } = await stat(indexPath);
+      await copyFile(indexPath, copy);
+      await utimes(copy, atime, mtime);
+    } catch (error: unknown) {
+      if (!findErrorCode(error, "ENOENT") || !(await isMissing(indexPath))) {
+        throw new Error("Failed to compute git diff", { cause: error });
+      }
+    }
+    try {
+      return await task(safeSimpleGit(repoRoot, { indexFile: copy }));
+    } catch (error: unknown) {
+      throw translateDiffError(error);
+    }
+  } finally {
+    await rm(copy, { force: true }).catch(() => undefined);
+    await rm(`${copy}.lock`, { force: true }).catch(() => undefined);
+  }
+}
+
+/** What an index copy's name starts with; the pid of the process that made it follows. */
+const INDEX_COPY_PREFIX = "git-index-";
+/** An index copy's name, or that of the lock git takes beside it; group 1 is the pid. */
+const INDEX_COPY_NAME = /^git-index-(\d+)-[0-9a-f-]{36}(?:\.lock)?$/;
+
+/**
+ * Remove the index copies in `dir` that a process which is gone left behind:
+ * one stopped while its diff ran (a hook that timed out, a killed process)
+ * never reached the step that removes its copy. A copy is left alone while
+ * the process named in it runs (this one included), or when whether it runs
+ * cannot be told (it belongs to someone else). Best effort: a
+ * copy that cannot be removed, or a directory that cannot be read, never
+ * fails the diff.
+ */
+async function removeStaleIndexCopies(dir: string): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const pid = Number(INDEX_COPY_NAME.exec(name)?.[1]);
+    if (!Number.isSafeInteger(pid) || isRunning(pid)) continue;
+    await rm(join(dir, name), { force: true }).catch(() => undefined);
+  }
+}
+
+/** Whether a process with this pid runs, as far as this process can tell. */
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    // EPERM: it runs, as another user's process.
+    return !findErrorCode(error, "ESRCH");
+  }
+}
+
+/** Whether nothing is at `path` (any other answer, an error included, is no). */
+async function isMissing(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return false;
+  } catch (error: unknown) {
+    return findErrorCode(error, "ENOENT");
+  }
 }
 
 /**
