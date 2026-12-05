@@ -1557,6 +1557,84 @@ describe("basou board record", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("takes the keys and states of a course as words of the input's shape, and still looks at what its milestones hold", async () => {
+      const { repo, input } = await judged(["done", "part", "none", "none", "none", "none"]);
+      const course = () => [
+        {
+          id: "n1",
+          name: "First",
+          state: "closed",
+          closed_on: "2026-10-01",
+          result: "Reached",
+          source: "a decision",
+        },
+        {
+          id: "n2",
+          name: "Second",
+          state: "current",
+          stream: "Main",
+          why: "Because",
+          done_when: [{ text: "It runs", state: "unverified", note: "the operator" }],
+          source: "a task",
+        },
+        { id: "n3", name: "Third", state: "next", source: "a task" },
+        {
+          id: "n4",
+          name: "Old",
+          state: "dropped",
+          closed_on: "2026-09-01",
+          result: "Replaced",
+          source: "x",
+        },
+      ];
+      capture();
+      for (const word of [
+        "course",
+        "stream",
+        "done_when",
+        "closed_on",
+        "result",
+        "current",
+        "dropped",
+        "unverified",
+      ]) {
+        await registered(repo, word);
+        const plain = { ...input, course: course(), measure_digest: await measuredAgain(repo) };
+        capture();
+        expect((await doRunBoardRecord({ dryRun: true }, fed(repo, plain))).dry_run, word).toBe(
+          true,
+        );
+      }
+      const name = await registered(repo);
+      const named = {
+        ...input,
+        course: [
+          { ...course()[1], name: `${name} first`, stream: name, source: `see ${name}` },
+          { ...course()[0], result: `as ${name}`, id: "n5" },
+          {
+            ...course()[2],
+            why: name,
+            done_when: [{ text: `in ${name}`, state: "not_met", note: name }],
+          },
+        ],
+        measure_digest: await measuredAgain(repo),
+      };
+      const { err } = capture();
+      await runBoardRecord({ dryRun: true }, fed(repo, named));
+      const said = err.join("\n");
+      expect(said).not.toContain(name);
+      expect(said.split("\n").filter((l) => l.startsWith("  - "))).toEqual([
+        "  - course[0].name",
+        "  - course[0].stream",
+        "  - course[0].source",
+        "  - course[1].result",
+        "  - course[2].why",
+        "  - course[2].done_when[0].text",
+        "  - course[2].done_when[0].note",
+      ]);
+      expect(process.exitCode).toBe(1);
+    });
+
     it("reads a number in a value as the text it is written as", async () => {
       const { repo, input } = await judged();
       const name = await registered(repo, "424242");
@@ -1595,6 +1673,35 @@ describe("basou board record", () => {
         "basou: ~/.basou/portfolio.yaml could not be read, or does not list workspaces as basou reads them, so the record's input was not checked for the names of other registered workspaces.",
       );
     });
+  });
+
+  it("records a course as given, and refuses a milestone that ended after the day it is recorded on", async () => {
+    const { repo, input } = await judged();
+    const milestone = {
+      id: "n1",
+      name: "First",
+      state: "closed",
+      closed_on: "2026-10-05",
+      result: "Reached",
+      source: "a decision",
+    };
+    capture();
+    const result = await doRunBoardRecord({}, fed(repo, { ...input, course: [milestone] }));
+    const written = JSON.parse(await readFile(join(repo, result.record ?? ""), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    expect(written.course).toEqual([milestone]);
+    const { err } = capture();
+    await runBoardRecord(
+      { dryRun: true },
+      fed(repo, { ...input, course: [{ ...milestone, closed_on: "2026-10-06" }] }),
+    );
+    expect(err.join("\n")).toContain(
+      "course[0].closed_on: 2026-10-06 is after the day of the record (2026-10-05) in the board's time zone",
+    );
+    expect(process.exitCode).toBe(1);
+    process.exitCode = undefined;
   });
 
   it("refuses, and writes nothing, when the board moved since the judgement", async () => {

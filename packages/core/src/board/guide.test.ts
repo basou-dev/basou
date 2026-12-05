@@ -318,6 +318,7 @@ describe("boardGuide: a board declared", () => {
     expect(turns).toContain(
       [
         "- Approving a milestone before it is added to board.yaml.",
+        "- Approving the list of milestones of `course` before it is recorded, when it differs from the previous record's (an id, the order, a state, a stream, the text of a condition).",
         "- Making the manual observations, asked for together in one message:",
         "  - `users`: count the users in production",
         "  - `orders`: count the orders today",
@@ -330,7 +331,7 @@ describe("boardGuide: a board declared", () => {
     const none = withManual([{ key: "site", kind: "http", url: "https://example.com/" }]);
     expect(none).not.toContain("manual observations");
     expect(none).toContain(
-      "- Approving a milestone before it is added to board.yaml.\n- A gate of step 9 that does not pass.",
+      "- Approving a milestone before it is added to board.yaml.\n- Approving the list of milestones of `course` before it is recorded, when it differs from the previous record's (an id, the order, a state, a stream, the text of a condition).\n- A gate of step 9 that does not pass.",
     );
   });
 
@@ -1875,16 +1876,17 @@ describe("boardGuide: a github_check observation and an observation's notes", ()
     expect(items).toEqual([
       "1. Heading",
       "2. Summary",
-      "3. Reach matrix",
-      "4. Each lane",
-      "5. Observed outside",
-      "6. Period and effort",
-      "7. Operator's turns",
-      "8. Measures",
-      "9. Ratios",
-      "10. Repositories",
-      "11. Components",
-      "12. Footnotes",
+      "3. Course, now and next",
+      "4. Reach matrix",
+      "5. Each lane",
+      "6. Observed outside",
+      "7. Period and effort",
+      "8. Operator's turns",
+      "9. Measures",
+      "10. Ratios",
+      "11. Repositories",
+      "12. Components",
+      "13. Footnotes",
     ]);
     // The summary draws its tiles; the observations are a section of their own.
     expect(list).toContain("basou draws the tiles.\n");
@@ -2440,5 +2442,162 @@ describe("boardGuide: a part cell's unconfirmed", () => {
       state: "",
       previous: { state: "part", reason: "two of three" },
     });
+  });
+});
+
+describe("boardGuide: the course", () => {
+  const course = [
+    {
+      id: "n3",
+      name: "Sort the planned tasks",
+      state: "closed",
+      closed_on: "2026-10-06",
+      result: "Every task has a place",
+      source: "the plan, section 4",
+    },
+    {
+      id: "n4",
+      name: "Records that are right",
+      state: "current",
+      done_when: [{ text: "A release carries them", state: "not_met" }],
+      source: "a decision",
+    },
+    {
+      id: "n5",
+      name: `Now and ${String.fromCharCode(27)}[31mnext`,
+      state: "next",
+      source: "a task",
+    },
+  ];
+  const withCourse = (lastCourse: BoardPreviousRecords["lastCourse"]): BoardPreviousRecords => ({
+    last: { status: "found", id: "01M4A00000000000000000000B", record: readRecord([]) },
+    lastReview: { status: "none" },
+    ...(lastCourse === undefined ? {} : { lastCourse }),
+  });
+  const guideWith = (previous: BoardPreviousRecords) =>
+    boardGuide(
+      guideInput({
+        board: { status: "declared", declaration: declaration(), recordCount: 2, previous },
+      }),
+    );
+  const found = (c: unknown, id = "01M4A00000000000000000000A") => ({
+    status: "found" as const,
+    id,
+    record: readRecord([], { course: c }),
+  });
+
+  it("names, under This board, the current and next milestones of the last record that held them, with their sources", () => {
+    const guide = guideWith(withCourse(found(course)));
+    expect(guide).toContain(
+      "- Course: the last record that holds milestones is 01M4A00000000000000000000A, recorded 2026-10-07T00:00:00.000Z: now Records that are right (source: a decision); next Now and \\x1b[31mnext (source: a task)",
+    );
+  });
+
+  it("names them by stream when one is named, the milestones of no named stream apart", () => {
+    const guide = guideWith(
+      withCourse(
+        found([
+          { ...course[1], stream: "Product" },
+          { id: "s1", name: "Site", state: "current", source: "a task" },
+          { ...course[2], stream: "Product" },
+        ]),
+      ),
+    );
+    expect(guide).toContain(
+      ": stream Product: now Records that are right (source: a decision); next Now and \\x1b[31mnext (source: a task) / of no named stream: now Site (source: a task); next none",
+    );
+  });
+
+  it("says when no record holds milestones, when one could not be read, and when one is in a shape it does not read", () => {
+    expect(guideWith(withCourse({ status: "none" }))).toContain(
+      "- Course: no record holds milestones yet",
+    );
+    expect(guideWith(withCourse(undefined))).toContain("- Course: no record holds milestones yet");
+    expect(
+      guideWith(
+        withCourse({ status: "unreadable", reason: "the record X could not be read as JSON" }),
+      ),
+    ).toContain(
+      "- Course: the records could not be read back to the last that holds milestones (the record X could not be read as JSON)",
+    );
+    expect(guideWith(withCourse(found([{ id: "n1" }])))).toContain(
+      "holds them in a shape this basou does not read",
+    );
+  });
+
+  it("gives each milestone of that record as a previous in the template, which record refuses until written again", () => {
+    const d = declaration();
+    const template = templateIn(guideWith(withCourse(found(course))));
+    expect(Object.keys(template)).toEqual([
+      "measure_digest",
+      "observed",
+      "cells",
+      "prose",
+      "course",
+      "judged_by",
+      "axis_review",
+    ]);
+    const entries = template.course as Record<string, unknown>[];
+    expect(entries).toEqual(
+      course.map((m) => ({ id: "", name: "", state: "", source: "", previous: m })),
+    );
+    const refused = parseRecordInput(template, d);
+    expect(refused.ok ? [] : refused.errors).toContain("course[0]: unknown key 'previous'");
+    // Written again from the sources, it is taken.
+    for (const o of Object.values(template.observed as Record<string, Record<string, unknown>>)) {
+      o.observed_at = "2026-10-09T03:00:00Z";
+      o.error = "not observed in this test";
+    }
+    template.measure_digest = `sha256:${"a".repeat(64)}`;
+    template.cells = (template.cells as Record<string, unknown>[]).map(
+      ({ previous: _p, ...cell }) => ({ ...cell, state: "none" }),
+    );
+    template.course = entries.map(({ previous }) => previous);
+    (template.judged_by as Record<string, unknown>).model = "Claude Opus 5.5";
+    const taken = parseRecordInput(template, d, { now: NOW });
+    expect(taken.ok ? [] : taken.errors).toEqual([]);
+  });
+
+  it("has no course in the template when no record holds one", () => {
+    expect(Object.hasOwn(templateIn(guideWith(withCourse({ status: "none" }))), "course")).toBe(
+      false,
+    );
+    expect(Object.hasOwn(templateIn(guideWith(withCourse(found([{ id: "n1" }])))), "course")).toBe(
+      false,
+    );
+  });
+
+  it("says how to write the course: copied from rulings, the same id for the same milestone, a broad dropped, streams as written, what to keep, and the approval", () => {
+    const guide = boardGuide(guideInput());
+    for (const part of [
+      "- `course` (from basou 1.6.0): the milestones the operator decided, as they stand on the day of the record. Leave it out when the work has none.",
+      "Never make up a milestone or change their order. What to do next (the next step, today's order of work) is not a milestone.",
+      "The same id names the same milestone in every record of this board: keep it when a milestone is renamed (change `name`), never give a dropped one's id to another",
+      "`dropped` when it stopped being current or next without being reached: given up, replaced by another, split, or put back for later",
+      "basou holds no order of moves among them: a dropped one may come back as next.",
+      "Never split or name streams yourself. A stream is not a lane: do not use a lane's name for one.",
+      "When record refuses a stream's name as naming another workspace, do not reword it: ask the operator.",
+      "When the source's condition is not one a yes or a no can judge, do not rewrite it: make it `unverified`",
+      "when the source gives no day a milestone was dropped, take the day of the ruling that dropped it, and failing that ask the operator; never make a day up.",
+      "The order means something only among the milestones of one stream.",
+      "What to keep: in each stream, the last milestone closed as reached; a dropped one while what replaced it is current or next, and otherwise until the next milestone of its stream closes",
+      "A stream left with neither a current nor a next milestone is written once, and left out from the next record on.",
+      "With no current milestone (the operator has not decided the next), write none and put in `operator_turns` that the next milestone is to be decided.",
+      "When the list differs from that record's (an id, the order, a state, a stream, the text of a condition), show the operator both before you record, and record only once they approve.",
+      "Record the board again when a milestone closes and when one is raised",
+      "- Make up a milestone, its order, a condition of its end or a stream: `course` copies the operator's rulings.",
+      "- Write a deadline, an expected day or a rough time for a milestone, or how far along it is as a percentage.",
+      "The milestones of `course` are no plan of yours: they are a copy of what the operator decided, written where step 6 says.",
+      "When the operator has decided milestones, it also says where the work is heading now: a copy of what they decided, as of the record.",
+    ]) {
+      expect(guide, part).toContain(part);
+    }
+  });
+
+  it("says in the guide for a board not declared yet that the board says where the work is heading", () => {
+    const guide = boardGuide(guideInput({ board: { status: "undeclared" } }));
+    expect(guide).toContain(
+      "The board asks what can be used now and what is stuck, not what was built, and, once the operator decides milestones, where the work is heading",
+    );
   });
 });

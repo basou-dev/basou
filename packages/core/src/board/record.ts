@@ -5,6 +5,7 @@ import { monotonicFactory } from "ulid";
 import { z } from "zod";
 import { findErrorCode } from "../lib/error-codes.js";
 import {
+  BOARD_ID_PATTERN,
   BOARD_STAGE_IDS,
   type BoardDeclaration,
   type BoardDeclarationSnapshot,
@@ -13,8 +14,10 @@ import {
   formatPath,
   isCalendarDate,
 } from "./declaration.js";
+import { todayIn } from "./effort.js";
 import type { BoardMeasurement } from "./measure.js";
 import { observedValueProblems } from "./observed-shape.js";
+import { HIDDEN_CHAR } from "./shown-text.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -40,7 +43,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * last fetched (`fetched_at`). A record of version 3 may gain fields without
  * the version moving: from basou 1.2.0 it may hold a declaration of
  * board_version 4, an `http` value's `json_count` and `json_capture`, and a
- * `part` cell's `unconfirmed`.
+ * `part` cell's `unconfirmed`; from basou 1.6.0, the `course` its input gave.
  * Every record is written in the newest version, whatever the version of the
  * board it records, and every version is read.
  */
@@ -61,6 +64,26 @@ export const BOARD_CELL_STATES = [
 
 /** The triggers an axis review can name: (d) is the operator's word. */
 export const BOARD_AXIS_REVIEW_TRIGGERS = ["a", "b", "c", "d", "e"] as const;
+
+/**
+ * The states a milestone of the course can be in, from basou 1.6.0: closed
+ * (the operator closed it as reached), dropped (it stopped being current or
+ * next without being reached: given up, replaced, split, or put back), the
+ * current one, and one to come next. basou holds no order of moves among
+ * them. A later release may add one.
+ */
+export const BOARD_COURSE_STATES = ["closed", "dropped", "current", "next"] as const;
+
+/**
+ * How a condition of a milestone is judged, from basou 1.6.0: met, not met,
+ * or not confirmable from where the board is judged. A later release may add
+ * one.
+ */
+export const BOARD_COURSE_CONDITION_STATES = ["met", "not_met", "unverified"] as const;
+
+// The states of a milestone that has ended, each of which gives the day it
+// ended and what came of it; no other state takes either.
+const ENDED_COURSE_STATES = new Set(["closed", "dropped"]);
 
 // The states a cell must give a reason for.
 const NEEDS_REASON = new Set(["blocked", "shelved", "unverified"]);
@@ -163,6 +186,75 @@ const cellsSchema = z.array(
 
 const proseLanesSchema = z.record(z.string(), z.string()).default({});
 
+// Whether a text holds a C0 control (a line break and a tab among them), DEL
+// or a C1 control.
+function hasControlCharacter(s: string): boolean {
+  for (const ch of s) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+// Why a stream's name would not do, or undefined. Milestones are of one
+// stream when their names are the same string, which basou does not
+// normalize, so it refuses what would make two names that look alike differ
+// unseen: white space at an end or twice in a row, a character that does not
+// show, and a form other than NFC. A difference that shows is let through.
+function streamProblem(s: string): string | undefined {
+  if (s.trim().length === 0) return "must be a non-empty string";
+  if (s !== s.trim()) return "must not start or end with white space";
+  if (/\s\s/u.test(s)) return "must not hold white space twice in a row";
+  if (hasControlCharacter(s) || HIDDEN_CHAR.test(s)) {
+    return "must not contain a control character or a character that does not show";
+  }
+  if (s !== s.normalize("NFC")) return "must be in Unicode normalization form C (NFC)";
+  return undefined;
+}
+
+const streamText = z.string().superRefine((s, ctx) => {
+  const problem = streamProblem(s);
+  if (problem !== undefined) ctx.addIssue({ code: "custom", message: problem });
+});
+
+const courseConditionSchema = z.strictObject({
+  text: nonEmptyText,
+  state: z.enum(BOARD_COURSE_CONDITION_STATES, {
+    error: `must be one of ${BOARD_COURSE_CONDITION_STATES.join(", ")}`,
+  }),
+  note: nonEmptyText.optional(),
+});
+
+// The milestones the operator decided, as they stand on the day of the
+// record, in the order they are written: basou checks no order among them.
+const courseSchema = z
+  .array(
+    z.strictObject({
+      id: z.string().regex(BOARD_ID_PATTERN, {
+        error: "must start with a lowercase letter and use only a-z, 0-9, '_' and '-'",
+      }),
+      name: nonEmptyText,
+      state: z.enum(BOARD_COURSE_STATES, {
+        error: `must be one of ${BOARD_COURSE_STATES.join(", ")}`,
+      }),
+      stream: streamText.optional(),
+      why: nonEmptyText.optional(),
+      done_when: z
+        .array(courseConditionSchema)
+        .min(1, {
+          error: "must hold at least one condition: leave done_when out when there is none",
+        })
+        .optional(),
+      closed_on: z
+        .string()
+        .refine(isCalendarDate, { error: "must be a calendar date written as YYYY-MM-DD" })
+        .optional(),
+      result: nonEmptyText.optional(),
+      source: nonEmptyText,
+    }),
+  )
+  .min(1, { error: "must hold at least one milestone: leave course out when there is none" });
+
 const triggersSchema = z
   .array(
     z.enum(BOARD_AXIS_REVIEW_TRIGGERS, {
@@ -187,6 +279,7 @@ export const recordInputSchema = z.strictObject({
     operator_turns: z.array(z.strictObject({ text: z.string(), source: z.string() })).default([]),
     footnotes: z.array(z.string()).default([]),
   }),
+  course: courseSchema.optional(),
   judged_by: z.strictObject({
     model: nonEmptyText,
     self_reported: z.literal(true, {
@@ -215,12 +308,18 @@ export type BoardRecordInputResult =
  * declaration's lane ids, and the former, when the declaration names what to
  * observe, are exactly those names, and each value that is not null is held
  * against the shape its kind gives it (a `manual` one is the operator's
- * answer, and is not). Every lane has a cell at every stage, once. The value
- * is what JSON.parse read, so a key given twice has kept its last.
+ * answer, and is not). Every lane has a cell at every stage, once. A
+ * milestone of the course is given once by its id, a closed or dropped one
+ * with the day it ended (not after the day of `now`, when given, in the
+ * board's time zone, when one can be named) and what came of it, and no
+ * other with either; a condition judged unverified says who or what could
+ * confirm it.
+ * The value is what JSON.parse read, so a key given twice has kept its last.
  */
 export function parseRecordInput(
   value: unknown,
   declaration: BoardDeclaration,
+  options: { now?: Date } = {},
 ): BoardRecordInputResult {
   const errors: string[] = [];
   // A key named __proto__ does not survive the shape check as a key, so it
@@ -322,6 +421,40 @@ export function parseRecordInput(
         errors.push(`${formatPath(["prose", "lanes", key])}: is not a lane of the board`);
     }
   }
+  const course = given.course === undefined ? undefined : courseSchema.safeParse(given.course);
+  // The day of the record, as the measurement counts days: in the board's
+  // time zone. Where none can be named there is no such day, and a day a
+  // milestone ended on is not held against it.
+  const today =
+    options.now === undefined ? undefined : todayIn(declaration.effort.time_zone, options.now);
+  if (course?.success === true) {
+    const ids = new Set<string>();
+    course.data.forEach((milestone, i) => {
+      const at = formatPath(["course", i]);
+      if (ids.has(milestone.id)) errors.push(`${at}.id: '${milestone.id}' is given more than once`);
+      ids.add(milestone.id);
+      const ended = ENDED_COURSE_STATES.has(milestone.state);
+      for (const key of ["closed_on", "result"] as const) {
+        if (ended && milestone[key] === undefined) {
+          errors.push(`${at}.${key}: a milestone that is ${milestone.state} needs one`);
+        } else if (!ended && milestone[key] !== undefined) {
+          errors.push(`${at}.${key}: only a closed or dropped milestone takes one`);
+        }
+      }
+      if (milestone.closed_on !== undefined && today !== undefined && milestone.closed_on > today) {
+        errors.push(
+          `${at}.closed_on: ${milestone.closed_on} is after the day of the record (${today}) in the board's time zone`,
+        );
+      }
+      milestone.done_when?.forEach((condition, j) => {
+        if (condition.state === "unverified" && condition.note === undefined) {
+          errors.push(
+            `${at}.done_when[${j}].note: a condition that is unverified needs a note saying who or what could confirm it`,
+          );
+        }
+      });
+    });
+  }
   const triggers = triggersSchema.safeParse(
     isRecord(given.axis_review) ? given.axis_review.triggers : undefined,
   );
@@ -390,6 +523,11 @@ export type BoardRecord = {
   observed: BoardRecordInput["observed"];
   cells: BoardRecordInput["cells"];
   prose: BoardRecordInput["prose"];
+  /**
+   * The milestones the operator decided, as the input gave them: held only
+   * when it gave them, from basou 1.6.0.
+   */
+  course?: NonNullable<BoardRecordInput["course"]>;
   judged_by: BoardRecordInput["judged_by"];
   axis_review: BoardRecordInput["axis_review"];
   order_anomalies: BoardOrderAnomaly[];
@@ -413,6 +551,7 @@ export function buildRecord(input: {
     observed: r.observed,
     cells: r.cells,
     prose: r.prose,
+    ...(r.course === undefined ? {} : { course: r.course }),
     judged_by: r.judged_by,
     axis_review: r.axis_review,
     order_anomalies: orderAnomalies(r, d),

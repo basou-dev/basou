@@ -970,6 +970,8 @@ export type BoardPageStrings = {
   };
   sections: {
     summary: string;
+    /** The milestones of the course, under the summary. */
+    course: string;
     effort: string;
     matrix: string;
     lanes: string;
@@ -1139,6 +1141,43 @@ export type BoardPageStrings = {
     shelved: string;
   };
   composition: { none: string };
+  /** The section of the course: the milestones the operator decided, as the record holds them. */
+  course: {
+    /** What it is a copy of: `{at}`, when the record was recorded. */
+    copyOf: string;
+    /** The current and next milestones as they were from the record recorded `{at}`. */
+    sameSince: string;
+    /** As sameSince, when what came before it is not known (a record could not be read, or the page read back no further). */
+    sameSinceUnknown: string;
+    /** The current and next milestones changed in the record drawn. */
+    changedHere: string;
+    /** Some milestones are in a state the page does not know: `{states}`. */
+    unknownStates: string;
+    /** A stream's heading, `{name}`; noStream for the milestones that name none. */
+    stream: string;
+    noStream: string;
+    /** Before the line of milestones of a stream, for a screen reader. */
+    lineLabel: string;
+    /** In place of the line, for a stream with no current or next milestone. */
+    noAhead: string;
+    /** A milestone's state, by its value; one the page does not know is drawn as written. */
+    states: Record<"closed" | "dropped" | "current" | "next", string>;
+    /** A condition's state, by its value; one the page does not know is drawn as written. */
+    conditions: Record<"met" | "not_met" | "unverified", string>;
+    /** `{met}` of `{n}` conditions met. */
+    progress: string;
+    noConditions: string;
+    why: string;
+    source: string;
+    closedOn: string;
+    droppedOn: string;
+    result: string;
+    droppedResult: string;
+    /** A condition judged another way than in the previous record: `{before}`. */
+    movedFrom: string;
+    /** The record holds no course, written by `{basou}`, which cannot hold one. */
+    notHeld: string;
+  };
   turns: { none: string; source: string };
   footnotes: {
     axis: string;
@@ -1242,6 +1281,7 @@ const BOARD_PAGE_EN: BoardPageStrings = {
   },
   sections: {
     summary: "Summary",
+    course: "Course: now and next",
     effort: "Period and effort",
     matrix: "Reach matrix",
     lanes: "Where each lane is",
@@ -1387,6 +1427,33 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     shelved: "has shelved cells",
   },
   composition: { none: "No ratios are declared." },
+  course: {
+    copyOf:
+      "A copy, as of this record ({at}), of the milestones the operator decided: what each was copied from is its source.",
+    sameSince: "The current and next milestones are as they were in the record of {at}.",
+    sameSinceUnknown:
+      "The current and next milestones are as they were in the record of {at}, and may have been so before it.",
+    changedHere: "The current and next milestones changed in this record.",
+    unknownStates:
+      "Some milestones are in a state this basou does not know ({states}): the record may be from a later release.",
+    stream: "Stream: {name}",
+    noStream: "Milestones of no named stream",
+    lineLabel: "Closed, now and next",
+    noAhead: "This stream has no current or next milestone.",
+    states: { closed: "Closed", dropped: "Dropped", current: "Now", next: "Next" },
+    conditions: { met: "met", not_met: "not met", unverified: "cannot be confirmed here" },
+    progress: "{met} of {n} conditions met",
+    noConditions: "No condition for its end has been decided.",
+    why: "Why: ",
+    source: "Source: {source}",
+    closedOn: "Closed {date}",
+    droppedOn: "Dropped {date}",
+    result: "Result: ",
+    droppedResult: "How it was dropped (why, and what replaced it): ",
+    movedFrom: "was {before}",
+    notHeld:
+      "This record holds no milestones: basou {basou}, which recorded it, cannot hold them, while a record before it does.",
+  },
   turns: { none: "Nothing is waiting on the operator.", source: "source: {source}" },
   footnotes: {
     axis: "Axis v{version}",
@@ -1488,6 +1555,7 @@ const BOARD_PAGE_JA: BoardPageStrings = {
   },
   sections: {
     summary: "サマリー",
+    course: "今と次の節目",
     effort: "期間と労力",
     matrix: "到達マトリクス",
     lanes: "レーンごとの現在地",
@@ -1631,6 +1699,31 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     shelved: "棚上げあり",
   },
   composition: { none: "構成比の宣言はない。" },
+  course: {
+    copyOf: "operator が決めた節目の、この記録をした日（{at}）の写し。正本は各節目の出所。",
+    sameSince: "今と次の節目は {at} の記録から変わっていない。",
+    sameSinceUnknown:
+      "今と次の節目は {at} の記録から変わっていない。この日より前から同じかもしれない。",
+    changedHere: "今と次の節目はこの記録で変わった。",
+    unknownStates: "この basou が知らない状態の節目がある（{states}）。後の版の記録かもしれない。",
+    stream: "流れ: {name}",
+    noStream: "流れの名前のない節目",
+    lineLabel: "閉じた節目・今・次",
+    noAhead: "この流れに今と次の節目は無い。",
+    states: { closed: "閉じた", dropped: "外れた", current: "今", next: "次" },
+    conditions: { met: "満たした", not_met: "まだ", unverified: "ここからは確かめられない" },
+    progress: "条件 {n} つのうち {met} つを満たした",
+    noConditions: "終わりの条件は決まっていない。",
+    why: "なぜ: ",
+    source: "出所: {source}",
+    closedOn: "{date} に閉じた",
+    droppedOn: "{date} に外れた",
+    result: "結果: ",
+    droppedResult: "どう外れたか（理由と、置き換わった先）: ",
+    movedFrom: "前は{before}",
+    notHeld:
+      "この記録は節目を持てない版（basou {basou}）で書かれ、節目を持たない。前の記録には節目がある。",
+  },
   turns: { none: "operator の手番はない。", source: "出所: {source}" },
   footnotes: {
     axis: "軸 v{version}",

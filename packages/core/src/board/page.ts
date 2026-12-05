@@ -4,6 +4,12 @@ import { decodeTime } from "ulid";
 import { z } from "zod";
 import { findErrorCode } from "../lib/error-codes.js";
 import { byCodePoint } from "./components.js";
+import {
+  type BoardPageCourse,
+  type CourseRecordRead,
+  courseOf,
+  pageCourseSchema,
+} from "./course.js";
 import { type BoardObserve, isCalendarDate } from "./declaration.js";
 import { type BoardObservedChange, diffCells, diffObserved } from "./diff.js";
 import { observedValueProblems } from "./observed-shape.js";
@@ -71,6 +77,7 @@ const olderRepoSchema = z.looseObject({ ...repoFields, behind_main: count });
 const pageRecordSchema = z.looseObject({
   record_version: z.number(),
   recorded_at: text,
+  recorded_with: maybe(z.looseObject({ basou: text })),
   declaration: z.looseObject({
     title: text,
     stages: z.record(text, z.looseObject({ meaning: text })),
@@ -172,6 +179,7 @@ const pageRecordSchema = z.looseObject({
     operator_turns: z.array(z.looseObject({ text, source: text })),
     footnotes: z.array(text),
   }),
+  course: pageCourseSchema,
   judged_by: z.looseObject({ model: text }),
   // A review not in its shape is drawn as none, not taken for a record that
   // cannot be drawn: the rest of the record is drawn as it was before.
@@ -439,6 +447,8 @@ export type BoardPageBody = {
     /** Whether there is a previous record, and whether it could be read. */
     previous_record: "found" | "none" | "unreadable";
   };
+  /** The milestones the operator decided, as the record holds them (from basou 1.6.0). */
+  course: BoardPageCourse;
   effort: {
     start: string;
     time_zone: string | null;
@@ -624,6 +634,34 @@ export async function boardPage(recordsDir: string, id?: string): Promise<BoardP
     });
   }
   const previous = older === null ? null : await readBoardRecordFile(recordsDir, older);
+  // The records before the one drawn, the one just before first (already
+  // read), each read only when the course asks for it.
+  async function* earlier(): AsyncIterable<CourseRecordRead> {
+    for (let i = index - 1; i >= 0; i--) {
+      const id = ids[i] as string;
+      const before =
+        i === index - 1 && previous !== null ? previous : await readBoardRecordFile(recordsDir, id);
+      if (!before.ok) {
+        yield { ok: false };
+        return;
+      }
+      yield {
+        ok: true,
+        id,
+        recorded_at: before.record.recorded_at,
+        basou: basouOf(before.record),
+        course: before.record.course,
+      };
+    }
+  }
+  const course = await courseOf({
+    id: shown,
+    recorded_at: read.record.recorded_at,
+    basou: read.record.recorded_with?.basou,
+    course: read.record.course,
+    previous: previous?.ok === true ? pageCourseSchema.parse(previous.record.course) : undefined,
+    earlier,
+  });
   return {
     status: "ok",
     records,
@@ -632,6 +670,7 @@ export async function boardPage(recordsDir: string, id?: string): Promise<BoardP
     newer,
     board: bodyOf(
       read.record,
+      course,
       previous === null
         ? { status: "none" }
         : previous.ok
@@ -740,6 +779,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// The version of the basou that wrote a record, when it holds one as a string.
+function basouOf(record: Record<string, unknown>): string | undefined {
+  const by = record.recorded_with;
+  return isRecord(by) && typeof by.basou === "string" ? by.basou : undefined;
+}
+
 // The observations a declaration holds, by key: an entry not in its shape is
 // left out, and drawn with none of what the declaration says of it.
 function declaredObservations(observe: unknown): Map<string, DeclaredObservation> {
@@ -831,7 +876,7 @@ function observeGroupsOf(groups: unknown): { keys: string[]; notes: string[] }[]
   });
 }
 
-function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
+function bodyOf(r: PageRecord, course: BoardPageCourse, previous: Previous): BoardPageBody {
   const d = r.declaration;
   const m = r.measure;
   const declared = declaredObservations(d.observe ?? []);
@@ -947,6 +992,7 @@ function bodyOf(r: PageRecord, previous: Previous): BoardPageBody {
       observe_groups: groups,
       previous_record: previous.status,
     },
+    course,
     effort: effortOf(m.effort, d.effort.milestones ?? []),
     matrix: {
       stages,

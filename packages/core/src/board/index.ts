@@ -13,6 +13,12 @@ export type {
 } from "./components.js";
 export { BOARD_COMPONENTS_METHOD, byCodePoint } from "./components.js";
 export type {
+  BoardPageCondition,
+  BoardPageCourse,
+  BoardPageMilestone,
+  BoardPageStream,
+} from "./course.js";
+export type {
   BoardDeclaration,
   BoardDeclarationContext,
   BoardDeclarationResult,
@@ -113,6 +119,8 @@ export type {
 export {
   BOARD_AXIS_REVIEW_TRIGGERS,
   BOARD_CELL_STATES,
+  BOARD_COURSE_CONDITION_STATES,
+  BOARD_COURSE_STATES,
   BOARD_RECORD_VERSION,
   BOARD_RECORD_VERSIONS,
   buildRecord,

@@ -217,6 +217,71 @@ describe("readPreviousRecords", () => {
   });
 });
 
+describe("readPreviousRecords: the last record that holds a course", () => {
+  let dir: string;
+  let records: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "basou-board-previous-course-"));
+    records = join(dir, "records");
+    await mkdir(records);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const place = (name: string, value: unknown) =>
+    writeFile(join(records, name), typeof value === "string" ? value : JSON.stringify(value));
+  const COURSE = [{ id: "n1", name: "First", state: "current", source: "a decision" }];
+  const by = (basou: string) => ({ recorded_with: { basou, build: null } });
+
+  it("looks for it only when asked", async () => {
+    await place(`${A}.json`, record({ ...by("1.6.0"), course: COURSE }));
+    expect(Object.hasOwn(await readPreviousRecords(records), "lastCourse")).toBe(false);
+    expect((await readPreviousRecords(records, { course: true })).lastCourse).toMatchObject({
+      status: "found",
+      id: A,
+      record: { course: COURSE },
+    });
+  });
+
+  it("passes over a record a basou before 1.6.0 wrote, and reads back past the last review to find it", async () => {
+    await place(`${A}.json`, record({ ...by("1.6.0"), course: COURSE }));
+    await place(`${B}.json`, record({ ...by("1.6.0"), course: COURSE, axis_review: REVIEW }));
+    await place(`${C}.json`, record(by("1.5.0")));
+    const read = await readPreviousRecords(records, { course: true });
+    expect(read.last).toMatchObject({ status: "found", id: C });
+    expect(read.lastCourse).toMatchObject({ status: "found", id: B });
+    await place(`${B}.json`, record({ ...by("1.5.0"), axis_review: REVIEW }));
+    expect((await readPreviousRecords(records, { course: true })).lastCourse).toMatchObject({
+      status: "found",
+      id: A,
+    });
+  });
+
+  it("finds none past a record a basou that can hold a course wrote without one", async () => {
+    await place(`${A}.json`, record({ ...by("1.6.0"), course: COURSE }));
+    await place(`${B}.json`, record(by("1.6.1")));
+    await place(`${C}.json`, record(by("1.5.0")));
+    expect((await readPreviousRecords(records, { course: true })).lastCourse).toEqual({
+      status: "none",
+    });
+    // Nor is an unreadable record before it held against it.
+    await place(`${A}.json`, "{ not json");
+    expect((await readPreviousRecords(records, { course: true })).lastCourse).toEqual({
+      status: "none",
+    });
+  });
+
+  it("never takes a record it cannot read as no course, nor reads past it", async () => {
+    await place(`${A}.json`, record({ ...by("1.6.0"), course: COURSE }));
+    await place(`${B}.json`, "{ not json");
+    await place(`${C}.json`, record(by("1.5.0")));
+    expect((await readPreviousRecords(records, { course: true })).lastCourse).toEqual({
+      status: "unreadable",
+      reason: `the record ${B} could not be read as JSON`,
+    });
+  });
+});
+
 describe("recordEntries", () => {
   const entry = (name: string, file = true) => ({ name, isFile: () => file });
 

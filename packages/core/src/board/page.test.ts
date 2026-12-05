@@ -1688,3 +1688,274 @@ describe("boardPage", () => {
     });
   });
 });
+
+describe("boardPage: the course", () => {
+  let dir: string;
+  let records: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "basou-board-page-course-"));
+    records = join(dir, "records");
+    await mkdir(records);
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const place = (id: string, value: unknown) =>
+    writeFile(
+      join(records, `${id}.json`),
+      typeof value === "string" ? value : JSON.stringify(value),
+    );
+  // A name for the n-th record, in the order a ULID sorts in.
+  const nth = (n: number) => `${String(n).padStart(10, "0")}${"0".repeat(16)}`;
+  const by = (basou: string, over: Record<string, unknown> = {}) =>
+    record({ recorded_with: { basou, build: null }, ...over });
+  const drawn = async (id?: string) => {
+    const page = await boardPage(records, id);
+    if (page.status !== "ok") throw new Error(page.why);
+    return page.board.course;
+  };
+
+  const closed = {
+    id: "n3",
+    name: "Sort the tasks",
+    state: "closed",
+    closed_on: "2026-10-01",
+    result: "Every task has a place",
+    source: "the plan",
+  };
+  const dropped = {
+    id: "n2",
+    name: "An old aim",
+    state: "dropped",
+    closed_on: "2026-09-20",
+    result: "Split into two others",
+    source: "a decision",
+  };
+  const current = {
+    id: "n4",
+    name: "Records that are right",
+    state: "current",
+    why: "Trust",
+    done_when: [
+      { text: "Each item has a place", state: "met", note: "eight shipped" },
+      { text: "A release carries them", state: "not_met" },
+    ],
+    source: "a decision",
+  };
+  const next = { id: "n5", name: "Now and next", state: "next", source: "a task" };
+
+  it("draws the course by stream, each headed by its line, and each milestone in detail", async () => {
+    await place(
+      A,
+      by("1.6.0", {
+        course: [
+          { ...next, stream: "Site" },
+          dropped,
+          closed,
+          current,
+          next,
+          { id: "s1", name: "Site up", state: "current", stream: "Site", source: "a task" },
+        ],
+      }),
+    );
+    const course = await drawn();
+    if (course.status !== "held") throw new Error(course.status);
+    expect(course.unknown_states).toEqual([]);
+    expect(course.same_since).toEqual({
+      record: A,
+      recorded_at: "2026-10-07T00:00:00.000Z",
+      known: true,
+    });
+    expect(course.streams.map((s) => s.name)).toEqual(["Site", null]);
+    const [site, plain] = course.streams;
+    expect(site?.line.map((m) => [m.id, m.state])).toEqual([
+      ["s1", "current"],
+      ["n5", "next"],
+    ]);
+    // The dropped one is not in the line.
+    expect(plain?.line.map((m) => [m.id, m.state])).toEqual([
+      ["n3", "closed"],
+      ["n4", "current"],
+      ["n5", "next"],
+    ]);
+    // Now, next, then the closed and dropped in the order written.
+    expect(plain?.milestones.map((m) => m.id)).toEqual(["n4", "n5", "n2", "n3"]);
+    expect(plain?.milestones[0]).toEqual({
+      id: "n4",
+      name: "Records that are right",
+      state: "current",
+      why: "Trust",
+      done_when: [
+        { text: "Each item has a place", state: "met", note: "eight shipped" },
+        { text: "A release carries them", state: "not_met", note: null },
+      ],
+      met: 1,
+      closed_on: null,
+      result: null,
+      source: "a decision",
+    });
+    expect(plain?.milestones[2]).toMatchObject({
+      state: "dropped",
+      done_when: null,
+      met: 0,
+      closed_on: "2026-09-20",
+      result: "Split into two others",
+    });
+  });
+
+  it("dates the current and next milestones from the first record they stayed the same in, and marks a condition judged otherwise", async () => {
+    await place(A, by("1.6.0", { course: [dropped, closed, current, next] }));
+    // A closed milestone left out and a condition judged otherwise are no change.
+    await place(
+      B,
+      by("1.6.0", {
+        recorded_at: "2026-10-08T00:00:00.000Z",
+        course: [
+          closed,
+          {
+            ...current,
+            done_when: [current.done_when[0], { text: "A release carries them", state: "met" }],
+          },
+          next,
+        ],
+      }),
+    );
+    const b = await drawn();
+    if (b.status !== "held") throw new Error(b.status);
+    expect(b.same_since).toEqual({
+      record: A,
+      recorded_at: "2026-10-07T00:00:00.000Z",
+      known: true,
+    });
+    expect(b.streams[0]?.milestones[0]?.done_when?.[1]).toEqual({
+      text: "A release carries them",
+      state: "met",
+      note: null,
+      moved_from: "not_met",
+    });
+    expect(b.streams[0]?.milestones[0]?.done_when?.[0]).not.toHaveProperty("moved_from");
+    // The current one closed and the next raised: it changed here.
+    await place(
+      C,
+      by("1.6.0", {
+        recorded_at: "2026-10-09T00:00:00.000Z",
+        course: [
+          { ...current, state: "closed", closed_on: "2026-10-09", result: "Done" },
+          { ...next, state: "current" },
+        ],
+      }),
+    );
+    const c = await drawn();
+    if (c.status !== "held") throw new Error(c.status);
+    expect(c.same_since).toEqual({
+      record: C,
+      recorded_at: "2026-10-09T00:00:00.000Z",
+      known: true,
+    });
+  });
+
+  it("passes over a record a basou before 1.6.0 wrote, stops at one that left the course out, and says when one before could not be read", async () => {
+    await place(A, by("1.6.0", { course: [current] }));
+    await place(B, by("1.5.0"));
+    await place(C, by("1.6.0", { recorded_at: "2026-10-09T00:00:00.000Z", course: [current] }));
+    const c = await drawn();
+    if (c.status !== "held") throw new Error(c.status);
+    expect(c.same_since).toEqual({
+      record: A,
+      recorded_at: "2026-10-07T00:00:00.000Z",
+      known: true,
+    });
+    await place(B, by("1.6.0"));
+    const left = await drawn();
+    if (left.status !== "held") throw new Error(left.status);
+    expect(left.same_since).toEqual({
+      record: C,
+      recorded_at: "2026-10-09T00:00:00.000Z",
+      known: true,
+    });
+    await place(B, "{ not json");
+    const unread = await drawn();
+    if (unread.status !== "held") throw new Error(unread.status);
+    expect(unread.same_since).toEqual({
+      record: C,
+      recorded_at: "2026-10-09T00:00:00.000Z",
+      known: false,
+    });
+  });
+
+  it("reads back no further than 50 records, and then says it may have been the same before", async () => {
+    for (let n = 1; n <= 52; n++) {
+      await place(nth(n), by("1.6.0", { course: [current] }));
+    }
+    const course = await drawn();
+    if (course.status !== "held") throw new Error(course.status);
+    expect(course.same_since).toMatchObject({ record: nth(2), known: false });
+    // With 51 records, the oldest is read and nothing is unknown.
+    await rm(join(records, `${nth(1)}.json`));
+    const all = await drawn();
+    if (all.status !== "held") throw new Error(all.status);
+    expect(all.same_since).toMatchObject({ record: nth(2), known: true });
+  });
+
+  it("says a record a basou before 1.6.0 wrote holds no course while the one before it does, and draws none otherwise", async () => {
+    await place(A, by("1.6.0", { course: [current] }));
+    await place(B, by("1.5.0"));
+    expect(await drawn()).toEqual({ status: "not_held", basou: "1.5.0" });
+    // One a basou that can hold a course wrote without one has none.
+    await place(B, by("1.6.0"));
+    expect(await drawn()).toEqual({ status: "none" });
+    // Nor does one before any course was written.
+    await place(A, by("1.5.0"));
+    await place(B, by("1.5.0"));
+    expect(await drawn()).toEqual({ status: "none" });
+  });
+
+  it("draws the course when a milestone holds a state, a condition's state or a key it does not know, those as written", async () => {
+    await place(
+      A,
+      by("1.7.0", {
+        course: [
+          closed,
+          { ...current, owner: "a later key" },
+          { id: "n6", name: "Waiting", state: "paused", source: "a later basou" },
+          {
+            ...next,
+            done_when: [
+              { text: "Half of it", state: "partly" },
+              { text: "All of it", state: "met" },
+            ],
+          },
+        ],
+      }),
+    );
+    const course = await drawn();
+    if (course.status !== "held") throw new Error(course.status);
+    expect(course.unknown_states).toEqual(["paused"]);
+    const [stream] = course.streams;
+    // In no group: not in the line, and detailed last.
+    expect(stream?.line.map((m) => m.id)).toEqual(["n3", "n4", "n5"]);
+    expect(stream?.milestones.map((m) => [m.id, m.state])).toEqual([
+      ["n4", "current"],
+      ["n5", "next"],
+      ["n3", "closed"],
+      ["n6", "paused"],
+    ]);
+    // A condition of a state it does not know is drawn as written and counted neither way.
+    expect(stream?.milestones[1]).toMatchObject({
+      done_when: [
+        { text: "Half of it", state: "partly", note: null },
+        { text: "All of it", state: "met", note: null },
+      ],
+      met: 1,
+    });
+    expect(stream?.milestones[0]?.name).toBe("Records that are right");
+  });
+
+  it("draws the record, with no course, when its course is not in a shape it reads", async () => {
+    await place(A, by("1.6.0", { course: [{ id: "n1", state: "current" }] }));
+    const page = await boardPage(records);
+    if (page.status !== "ok") throw new Error(page.why);
+    expect(page.board.course).toEqual({ status: "none" });
+    expect(page.board.summary.text).toBe("All is `fine`.");
+  });
+});
