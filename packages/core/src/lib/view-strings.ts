@@ -1222,9 +1222,9 @@ export type BoardPageStrings = {
   ask: {
     /** Before the request, on a record's page; {at} is when the record drawn was recorded. */
     lead: string;
-    /** Before the request, on the board measured now; {at} is when the latest record was recorded. */
+    /** Before the request, on the board measured now; {at} is when the latest record, read, was recorded. */
     leadLatest: string;
-    /** Before the request, where no record's time can be named. */
+    /** Before the request, where the record was not read, so no time is named. */
     leadUndated: string;
     request: string;
     copy: string;

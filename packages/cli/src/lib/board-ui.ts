@@ -439,13 +439,12 @@ export const BOARD_HTML = `<!doctype html>
     // What measuring now counts, said before it is followed.
     nav.appendChild(el('a', { href: boardHref('live=1'), text: S.live.measureNow }));
     nav.appendChild(el('span', { class: 'muted', text: S.live.measureNowNote }));
-    askToRecord(list.length > 0 ? recordLead(list, page.id) : null);
+    askToRecord(list.length > 0 ? recordLead(page, S.ask.lead) : null);
   }
-  // The words before the request on a record's page: when the record asked
-  // for was recorded, where it is one of the records.
-  function recordLead(list, id) {
-    var asked = list.filter(function (r) { return r.id === id; })[0];
-    return asked ? fill(S.ask.lead, { at: when(asked.at) }) : S.ask.leadUndated;
+  // The words before the request: when the record was recorded, as it says,
+  // where it was read and drawn; where it was not, no time is named.
+  function recordLead(page, lead) {
+    return page.status === 'ok' ? fill(lead, { at: when(page.board.heading.recorded_at) }) : S.ask.leadUndated;
   }
 
   // The page records nothing, measuring now included: an agent judges the
@@ -1426,7 +1425,7 @@ export const BOARD_HTML = `<!doctype html>
         if (drawn !== liveDrawn) return;
         if (list.length > 0) {
           nav.appendChild(el('a', { href: boardHref(''), text: S.live.toRecords }));
-          askToRecord(fill(S.ask.leadLatest, { at: when(list[list.length - 1].at) }));
+          askToRecord(recordLead(b.page, S.ask.leadLatest));
         } else {
           root.removeChild(foot);
           root.appendChild(liveFootnotes(l, why, true));

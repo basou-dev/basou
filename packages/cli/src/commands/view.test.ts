@@ -1604,8 +1604,12 @@ describe("basou view: the board page", () => {
       const words = boardPageStrings("en").effort;
       call("draw", board);
       expect(document.title).toBe("Board");
-      // A record drawn: the page says when it was recorded, with the request.
+      // A record drawn: the page says when it was recorded, as the record says, with the request.
       const ask = boardPageStrings("en").ask;
+      const drawnAt = (board as { page: { board: { heading: { recorded_at: string } } } }).page
+        .board.heading.recorded_at;
+      const recordedAt = new Date(drawnAt).toLocaleString("en-US");
+      expect(byId.ask?.children[0]?.textContent).toBe(ask.lead.replace("{at}", recordedAt));
       expect(byId.ask?.find((n) => n.tag === "code").map((n) => n.textContent)).toEqual([
         ask.request,
       ]);
@@ -3810,11 +3814,25 @@ describe("basou view: the board page", () => {
     const S = boardPageStrings("en");
     const askOf = (page: { byId: Record<string, Node> }) => page.byId.ask as Node;
     const at = (iso: string, locale: string) => new Date(iso).toLocaleString(locale);
-    // The record asked for is one of the records: when it was recorded.
-    const asked = { ...ONE_RECORD, page: { ...ONE_RECORD.page, id: A_REC } };
-    const latest = askOf(await runPage("", { "/api/board": asked }));
+    // The record asked for was read and drawn: when it was recorded, as it
+    // says, the middle one of three here.
+    const three = [A_REC, B_REC, C_REC].map((id, i) => ({
+      id,
+      at: `2026-10-0${i + 1}T00:00:00.000Z`,
+    }));
+    const drawn = (recorded_at: string) => ({
+      status: "ok",
+      records: three,
+      id: B_REC,
+      older: A_REC,
+      newer: C_REC,
+      board: { heading: { recorded_at } },
+    });
+    const { call, byId } = drawing(["records", "recordLinks", "recordLead", "askToRecord"]);
+    call("records", { page: drawn("2026-10-02T00:00:00.000Z") });
+    const latest = byId.ask as Node;
     expect(latest.text()).toBe(
-      `This board is the record of ${at("2026-10-01T00:00:00.000Z", "en-US")}. To make a new one, send this to the AI working on this project:` +
+      `This board is the record of ${at("2026-10-02T00:00:00.000Z", "en-US")}. To make a new one, send this to the AI working on this project:` +
         S.ask.request +
         S.ask.copy,
     );
@@ -3826,9 +3844,13 @@ describe("basou view: the board page", () => {
       S.ask.request,
     ]);
     expect(request.find((n) => n.tag === "button").map((n) => n.textContent)).toEqual([S.ask.copy]);
-    // A record asked for that is not one of them, or none named: no time is said.
-    const undated = askOf(await runPage("", { "/api/board": ONE_RECORD }));
-    expect(undated.text()).toBe(S.ask.leadUndated + S.ask.request + S.ask.copy);
+    // A record asked for that is one of them but was not read (not JSON), or
+    // none named: no time is said.
+    const asked = { ...ONE_RECORD, page: { ...ONE_RECORD.page, id: A_REC } };
+    for (const board of [asked, ONE_RECORD]) {
+      const undated = askOf(await runPage("", { "/api/board": board }));
+      expect(undated.text()).toBe(S.ask.leadUndated + S.ask.request + S.ask.copy);
+    }
     // Before measuring now is followed, the page says what it counts.
     const nav = (await runPage("", { "/api/board": ONE_RECORD })).byId.records as Node;
     const measure = nav.children.findIndex(
@@ -3837,22 +3859,21 @@ describe("basou view: the board page", () => {
     expect(nav.children[measure + 1]?.textContent).toBe(
       "Counts commits, sessions and the like now, without waiting for a record. No AI judges anything, and nothing is recorded.",
     );
-    // Measured now where there are records: when the latest was recorded, said once.
-    const two = {
-      ...ONE_RECORD,
-      page: {
-        ...ONE_RECORD.page,
-        records: [...ONE_RECORD.page.records, { id: B_REC, at: "2026-10-02T00:00:00.000Z" }],
-      },
-    };
+    // Measured now where there are records: when the latest was recorded, as
+    // it says, said once; nor a time where the latest could not be read.
+    const latestRead = { ...STRINGS, page: drawn("2026-10-03T00:00:00.000Z") };
     const live = askOf(
-      await runPage("?live=1", { "/api/board/live": LIVE_BODY, "/api/board": two }),
+      await runPage("?live=1", { "/api/board/live": LIVE_BODY, "/api/board": latestRead }),
     );
     expect(live.text()).toBe(
-      `The latest board is the record of ${at("2026-10-02T00:00:00.000Z", "en-US")}. To make a new one, send this to the AI working on this project:` +
+      `The latest board is the record of ${at("2026-10-03T00:00:00.000Z", "en-US")}. To make a new one, send this to the AI working on this project:` +
         S.ask.request +
         S.ask.copy,
     );
+    const liveUnread = askOf(
+      await runPage("?live=1", { "/api/board/live": LIVE_BODY, "/api/board": ONE_RECORD }),
+    );
+    expect(liveUnread.text()).toBe(S.ask.leadUndated + S.ask.request + S.ask.copy);
     // With no record, nothing is said: the footnotes say how one comes to be.
     const noBoard = { ...STRINGS, page: { status: "unavailable", why: "no_board", records: [] } };
     for (const [search, board] of [
@@ -3886,11 +3907,14 @@ describe("basou view: the board page", () => {
       `盤を新しくするには、この案件の AI に次の文を送る:${ja.ask.request}${ja.ask.copy}`,
     );
     expect(inJa.find((n) => n.tag === "code").map((n) => n.textContent)).toEqual([ja.ask.request]);
-    const askedJa = askOf(
-      await runPage("", { "/api/board": { ...asked, language: "ja", strings: ja } }),
+    const liveJa = askOf(
+      await runPage("?live=1", {
+        "/api/board/live": { ...LIVE_BODY, language: "ja", strings: ja },
+        "/api/board": { ...latestRead, language: "ja", strings: ja },
+      }),
     );
-    expect(askedJa.text()).toBe(
-      `この盤は ${at("2026-10-01T00:00:00.000Z", "ja-JP")} の記録。新しくするには、この案件の AI に次の文を送る:` +
+    expect(liveJa.text()).toBe(
+      `最新の盤は ${at("2026-10-03T00:00:00.000Z", "ja-JP")} の記録。新しくするには、この案件の AI に次の文を送る:` +
         ja.ask.request +
         ja.ask.copy,
     );
