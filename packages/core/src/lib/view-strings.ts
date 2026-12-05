@@ -1221,6 +1221,8 @@ export type BoardPageStrings = {
   /** The board measured on the spot, with no record: what basou measures, nothing judged. */
   live: {
     measureNow: string;
+    /** Beside the link to measure now: what it counts, before it is followed. */
+    measureNowNote: string;
     toRecords: string;
     measuring: string;
     remeasure: string;
@@ -1259,8 +1261,12 @@ export type BoardPageStrings = {
    * an agent in a session of the workspace is given, to copy.
    */
   ask: {
-    /** Before the request; {measureNow} is `live.measureNow`. */
+    /** Before the request, on a record's page; {at} is when the record drawn was recorded. */
     lead: string;
+    /** Before the request, on the board measured now; {at} is when the latest record, read, was recorded. */
+    leadLatest: string;
+    /** Before the request, where the record was not read, so no time is named. */
+    leadUndated: string;
     request: string;
     copy: string;
     copied: string;
@@ -1500,6 +1506,8 @@ const BOARD_PAGE_EN: BoardPageStrings = {
   },
   live: {
     measureNow: "Measure now",
+    measureNowNote:
+      "Counts commits, sessions and the like now, without waiting for a record. No AI judges anything, and nothing is recorded.",
     toRecords: "Recorded board",
     measuring: "Measuring the workspace...",
     remeasure: "Measure again",
@@ -1530,12 +1538,15 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     noTracks: "No open track.",
     components: "Components",
     noComponents: "No component was found.",
-    note: "basou measured these values from this workspace's repos and trail when the page was opened. They are not recorded, and nothing here is judged.",
+    note: "basou counted these now from this project's repos and trail, without waiting for a record (commits, sessions and the like). No AI judges anything, and nothing is recorded.",
     judged:
       "The reach matrix, the lanes and the operator's turns are drawn from a record: declare the board in board/board.yaml, have an agent judge it, and record it with basou board record.",
   },
   ask: {
-    lead: "This page records nothing, {measureNow} included. To record the board again, ask an agent in a session of this workspace:",
+    lead: "This board is the record of {at}. To make a new one, send this to the AI working on this project:",
+    leadLatest:
+      "The latest board is the record of {at}. To make a new one, send this to the AI working on this project:",
+    leadUndated: "To make a new board, send this to the AI working on this project:",
     request: "Record the progress board again, following the steps basou board guide prints.",
     copy: "Copy",
     copied: "Copied.",
@@ -1769,6 +1780,8 @@ const BOARD_PAGE_JA: BoardPageStrings = {
   },
   live: {
     measureNow: "いま測る",
+    measureNowNote:
+      "記録を待たずに、commit や session の数などを今数える。AI の判定は入らず、記録にも残らない。",
     toRecords: "記録の盤へ",
     measuring: "workspace を測っています...",
     remeasure: "測り直す",
@@ -1799,12 +1812,14 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     noTracks: "未完トラックはない。",
     components: "構成要素",
     noComponents: "見つかった構成要素はない。",
-    note: "ページを開いたときに、basou がこの workspace の repo と証跡を測った値。記録には残らず、判定も含まない。",
+    note: "記録を待たずに、basou がこの案件の repo と証跡から今数えた値（commit や session の数など）。AI の判定は入らず、記録にも残らない。",
     judged:
       "到達マトリクス・レーン・operator の手番は、判定の記録から描かれる。board/board.yaml に盤を宣言し、AI に判定させて basou board record で記録すると、ここに出る。",
   },
   ask: {
-    lead: "このページは何も記録しない（「{measureNow}」も）。盤を記録し直すには、この workspace の AI の session で次のように頼む:",
+    lead: "この盤は {at} の記録。新しくするには、この案件の AI に次の文を送る:",
+    leadLatest: "最新の盤は {at} の記録。新しくするには、この案件の AI に次の文を送る:",
+    leadUndated: "盤を新しくするには、この案件の AI に次の文を送る:",
     request: "進捗盤を記録し直して。手順は basou board guide が出すとおりに。",
     copy: "コピー",
     copied: "コピーした。",

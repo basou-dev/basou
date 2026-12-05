@@ -1578,6 +1578,7 @@ describe("basou view: the board page", () => {
     "liveFootnotes",
     "liveTile",
     "missingIn",
+    "recordLead",
     "askToRecord",
     "copyRequest",
     "copySelected",
@@ -1606,8 +1607,12 @@ describe("basou view: the board page", () => {
       const words = boardPageStrings("en").effort;
       call("draw", board);
       expect(document.title).toBe("Board");
-      // A record drawn: the page says it records nothing, with the request.
+      // A record drawn: the page says when it was recorded, as the record says, with the request.
       const ask = boardPageStrings("en").ask;
+      const drawnAt = (board as { page: { board: { heading: { recorded_at: string } } } }).page
+        .board.heading.recorded_at;
+      const recordedAt = new Date(drawnAt).toLocaleString("en-US");
+      expect(byId.ask?.children[0]?.textContent).toBe(ask.lead.replace("{at}", recordedAt));
       expect(byId.ask?.find((n) => n.tag === "code").map((n) => n.textContent)).toEqual([
         ask.request,
       ]);
@@ -1656,7 +1661,7 @@ describe("basou view: the board page", () => {
   });
 
   it("draws a page it cannot draw around the record asked for", () => {
-    const { call, byId } = drawing(["records", "recordLinks", "askToRecord"]);
+    const { call, byId } = drawing(["records", "recordLinks", "recordLead", "askToRecord"]);
     const records = [A_REC, B_REC, C_REC].map((id, i) => ({
       id,
       at: `2026-10-0${i + 1}T00:00:00.000Z`,
@@ -3930,22 +3935,70 @@ describe("basou view: the board page", () => {
     expect(board.text().split(judged)).toHaveLength(2);
   });
 
-  it("says where there are records that the page records nothing, with the request to copy into a session", async () => {
+  it("says where there are records when the board was recorded and how to make a new one, with the request apart to copy into a session", async () => {
     const S = boardPageStrings("en");
     const askOf = (page: { byId: Record<string, Node> }) => page.byId.ask as Node;
-    const latest = askOf(await runPage("", { "/api/board": ONE_RECORD }));
+    const at = (iso: string, locale: string) => new Date(iso).toLocaleString(locale);
+    // The record asked for was read and drawn: when it was recorded, as it
+    // says, the middle one of three here.
+    const three = [A_REC, B_REC, C_REC].map((id, i) => ({
+      id,
+      at: `2026-10-0${i + 1}T00:00:00.000Z`,
+    }));
+    const drawn = (recorded_at: string) => ({
+      status: "ok",
+      records: three,
+      id: B_REC,
+      older: A_REC,
+      newer: C_REC,
+      board: { heading: { recorded_at } },
+    });
+    const { call, byId } = drawing(["records", "recordLinks", "recordLead", "askToRecord"]);
+    call("records", { page: drawn("2026-10-02T00:00:00.000Z") });
+    const latest = byId.ask as Node;
     expect(latest.text()).toBe(
-      "This page records nothing, Measure now included. To record the board again, ask an agent in a session of this workspace: " +
+      `This board is the record of ${at("2026-10-02T00:00:00.000Z", "en-US")}. To make a new one, send this to the AI working on this project:` +
         S.ask.request +
         S.ask.copy,
     );
-    expect(latest.find((n) => n.tag === "code").map((n) => n.textContent)).toEqual([S.ask.request]);
-    expect(latest.find((n) => n.tag === "button").map((n) => n.textContent)).toEqual([S.ask.copy]);
-    // Measured now where there are records: said there too, once.
+    // The words in a paragraph of their own, the request apart from them with its button.
+    expect(latest.children.map((n) => n.tag)).toEqual(["p", "div"]);
+    const request = latest.children[1] as Node;
+    expect(request.className).toBe("request");
+    expect(request.find((n) => n.tag === "code").map((n) => n.textContent)).toEqual([
+      S.ask.request,
+    ]);
+    expect(request.find((n) => n.tag === "button").map((n) => n.textContent)).toEqual([S.ask.copy]);
+    // A record asked for that is one of them but was not read (not JSON), or
+    // none named: no time is said.
+    const asked = { ...ONE_RECORD, page: { ...ONE_RECORD.page, id: A_REC } };
+    for (const board of [asked, ONE_RECORD]) {
+      const undated = askOf(await runPage("", { "/api/board": board }));
+      expect(undated.text()).toBe(S.ask.leadUndated + S.ask.request + S.ask.copy);
+    }
+    // Before measuring now is followed, the page says what it counts.
+    const nav = (await runPage("", { "/api/board": ONE_RECORD })).byId.records as Node;
+    const measure = nav.children.findIndex(
+      (n) => n.tag === "a" && n.textContent === S.live.measureNow,
+    );
+    expect(nav.children[measure + 1]?.textContent).toBe(
+      "Counts commits, sessions and the like now, without waiting for a record. No AI judges anything, and nothing is recorded.",
+    );
+    // Measured now where there are records: when the latest was recorded, as
+    // it says, said once; nor a time where the latest could not be read.
+    const latestRead = { ...STRINGS, page: drawn("2026-10-03T00:00:00.000Z") };
     const live = askOf(
+      await runPage("?live=1", { "/api/board/live": LIVE_BODY, "/api/board": latestRead }),
+    );
+    expect(live.text()).toBe(
+      `The latest board is the record of ${at("2026-10-03T00:00:00.000Z", "en-US")}. To make a new one, send this to the AI working on this project:` +
+        S.ask.request +
+        S.ask.copy,
+    );
+    const liveUnread = askOf(
       await runPage("?live=1", { "/api/board/live": LIVE_BODY, "/api/board": ONE_RECORD }),
     );
-    expect(live.text().split(S.ask.request)).toHaveLength(2);
+    expect(liveUnread.text()).toBe(S.ask.leadUndated + S.ask.request + S.ask.copy);
     // With no record, nothing is said: the footnotes say how one comes to be.
     const noBoard = { ...STRINGS, page: { status: "unavailable", why: "no_board", records: [] } };
     for (const [search, board] of [
@@ -3976,11 +4029,20 @@ describe("basou view: the board page", () => {
       await runPage("", { "/api/board": { ...ONE_RECORD, language: "ja", strings: ja } }),
     );
     expect(inJa.text()).toBe(
-      "このページは何も記録しない（「いま測る」も）。盤を記録し直すには、この workspace の AI の session で次のように頼む: " +
+      `盤を新しくするには、この案件の AI に次の文を送る:${ja.ask.request}${ja.ask.copy}`,
+    );
+    expect(inJa.find((n) => n.tag === "code").map((n) => n.textContent)).toEqual([ja.ask.request]);
+    const liveJa = askOf(
+      await runPage("?live=1", {
+        "/api/board/live": { ...LIVE_BODY, language: "ja", strings: ja },
+        "/api/board": { ...latestRead, language: "ja", strings: ja },
+      }),
+    );
+    expect(liveJa.text()).toBe(
+      `最新の盤は ${at("2026-10-03T00:00:00.000Z", "ja-JP")} の記録。新しくするには、この案件の AI に次の文を送る:` +
         ja.ask.request +
         ja.ask.copy,
     );
-    expect(inJa.find((n) => n.tag === "code").map((n) => n.textContent)).toEqual([ja.ask.request]);
   });
 
   it("copies the request, as a selection is where the clipboard is refused, and says whether it could", async () => {
