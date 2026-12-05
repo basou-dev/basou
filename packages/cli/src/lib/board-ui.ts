@@ -173,6 +173,26 @@ export const BOARD_HTML = `<!doctype html>
   svg.chart .hit { fill: transparent; }
   svg.chart .hit:hover { fill: var(--grid); fill-opacity: .6; }
   ol.turns li { margin-bottom: 8px; }
+  /* The course: each stream's line of milestones wraps on a narrow screen,
+     and so does every text of a milestone. */
+  .course-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 0; overflow-wrap: anywhere; }
+  .course-line .step.closed { color: var(--fg-2); }
+  .course-line .step.current { font-weight: 700; }
+  .course-line .arrow { color: var(--fg-2); padding: 0 6px; }
+  .chip.now { background: var(--chip-live); font-weight: 400; }
+  .milestone { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 8px 0; overflow-wrap: anywhere; }
+  .milestone.current { border: 2px solid var(--s1); }
+  .milestone h4 { margin: 0 0 4px; }
+  .milestone p { margin: 4px 0; }
+  .chip.state { margin-left: 0; margin-right: 6px; }
+  .chip.state.current { background: var(--chip-live); }
+  .chip.state.closed { background: var(--fill); }
+  .chip.state.dropped { background: transparent; border: 1px dashed var(--fg-2); }
+  ul.conditions { margin: 4px 0; padding-left: 0; list-style: none; }
+  ul.conditions li { margin: 2px 0; }
+  ul.conditions .mark { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 6px; font-size: 12px; background: var(--fill); }
+  ul.conditions li.met .mark { background: var(--chip-live); }
+  ul.conditions li.unverified .mark { background: var(--chip-unverified); }
   .foot { font-size: 13px; }
   #status.err { color: var(--err); }
   /* The request to copy stands apart from the words before it, and breaks
@@ -1131,6 +1151,88 @@ export const BOARD_HTML = `<!doctype html>
     return section(S.sections.composition, false, [el('div', { class: 'scroll' }, [el('table', { class: 'grid' }, rows)])]);
   }
 
+  // A milestone's state, or a condition's, in the page's language, or as it is
+  // written when the page does not know it (one a later basou gives).
+  function courseWord(words, state) {
+    return Object.prototype.hasOwnProperty.call(words, state) ? words[state] : String(state);
+  }
+  // The milestones the operator decided, as the record holds them: a copy of
+  // the day it was recorded. Each stream is headed by its line (closed, now,
+  // next), or a note when it has neither a current nor a next one, then each
+  // milestone in detail. None drawn when the record holds none.
+  function course(b, id) {
+    var c = b.course;
+    if (!c || c.status === 'none') return null;
+    if (c.status === 'not_held') {
+      return section(S.sections.course, false, [el('p', { class: 'muted', text: fill(S.course.notHeld, { basou: c.basou }) })]);
+    }
+    var since = c.same_since;
+    var children = [
+      el('p', { class: 'muted', text: fill(S.course.copyOf, { at: when(b.heading.recorded_at) }) }),
+      el('p', { class: 'muted', text: since.record === id && since.known ? S.course.changedHere
+        : fill(since.known ? S.course.sameSince : S.course.sameSinceUnknown, { at: when(since.recorded_at) }) })
+    ];
+    // A milestone in a state this page does not know is in no group: say so,
+    // so that a current milestone moved to such a state is not read as none.
+    if (c.unknown_states.length > 0) {
+      children.push(el('p', { class: 'muted', text: fill(S.course.unknownStates, { states: c.unknown_states.join(', ') }) }));
+    }
+    // A heading for each stream only when one is named.
+    var named = c.streams.some(function (st) { return st.name !== null; });
+    c.streams.forEach(function (st) {
+      var box = [];
+      if (named) box.push(el('h3', { text: st.name === null ? S.course.noStream : fill(S.course.stream, { name: st.name }) }));
+      var ahead = st.line.some(function (m) { return m.state === 'current' || m.state === 'next'; });
+      if (!ahead) {
+        box.push(el('p', { class: 'muted', text: S.course.noAhead }));
+      } else {
+        var line = el('p', { class: 'course-line', 'aria-label': S.course.lineLabel });
+        st.line.forEach(function (m, i) {
+          if (i > 0) line.appendChild(el('span', { class: 'arrow', 'aria-hidden': 'true', text: '\u2192' }));
+          line.appendChild(el('span', { class: 'step ' + m.state }, [
+            m.name,
+            m.state === 'current' ? el('span', { class: 'chip now', text: S.course.states.current }) : null
+          ]));
+        });
+        box.push(line);
+      }
+      st.milestones.forEach(function (m) { box.push(milestone(m)); });
+      children.push(el('div', { class: 'stream' }, box));
+    });
+    return section(S.sections.course, true, children);
+  }
+  function milestone(m) {
+    var parts = [el('h4', null, [
+      el('span', { class: 'chip state ' + m.state, text: courseWord(S.course.states, m.state) }),
+      prose(m.name, 'span')
+    ])];
+    if (m.closed_on !== null) {
+      // Reached or not is read from the state: a state this basou does not
+      // know says only that the milestone ended.
+      var on = m.state === 'closed' ? S.course.closedOn : m.state === 'dropped' ? S.course.droppedOn : S.course.endedOn;
+      parts.push(el('p', { class: 'muted', text: fill(on, { date: m.closed_on }) }));
+    }
+    if (m.why !== null) parts.push(el('p', null, [S.course.why, prose(m.why, 'span')]));
+    if (m.done_when !== null) {
+      parts.push(el('ul', { class: 'conditions' }, m.done_when.map(function (c) {
+        return el('li', { class: c.state }, [
+          el('span', { class: 'mark', text: courseWord(S.course.conditions, c.state) }),
+          prose(c.text, 'span'),
+          c.moved_from ? el('span', { class: 'chip changed', text: fill(S.course.movedFrom, { before: courseWord(S.course.conditions, c.moved_from) }) }) : null,
+          c.note !== null ? el('div', { class: 'sub' }, [prose(c.note, 'span')]) : null
+        ]);
+      })));
+      parts.push(el('p', { class: 'muted', text: fill(S.course.progress, { met: m.met, n: m.done_when.length }) }));
+    } else if (m.state === 'current') {
+      parts.push(el('p', { class: 'muted', text: S.course.noConditions }));
+    }
+    if (m.result !== null) {
+      parts.push(el('p', null, [m.state === 'dropped' ? S.course.droppedResult : S.course.result, prose(m.result, 'span')]));
+    }
+    parts.push(el('div', { class: 'sub' }, [prose(fill(S.course.source, { source: m.source }), 'span')]));
+    return el('div', { class: 'milestone ' + m.state }, parts);
+  }
+
   function turns(b) {
     if (b.turns.length === 0) {
       return section(S.sections.turns, true, [el('p', { class: 'muted', text: S.turns.none })]);
@@ -1215,9 +1317,11 @@ export const BOARD_HTML = `<!doctype html>
     // Where each lane stops, right under the summary's tiles, and the lanes,
     // before the observations and the charts of the effort; then the
     // operator's turns, which are read most, before the tables of every value.
-    [heading(b), summary(b), matrix(b), lanes(b), observations(b), effort(b, false), turns(b), measures(b),
+    // The course right under the summary: where the work is heading, as the
+    // operator decided it.
+    [heading(b), summary(b), course(b, page.id), matrix(b), lanes(b), observations(b), effort(b, false), turns(b), measures(b),
       composition(b), recordRepos(b), recordComponents(b), footnotes(b)]
-      .forEach(function (node) { root.appendChild(node); });
+      .forEach(function (node) { if (node) root.appendChild(node); });
   }
 
   // The board measured now: the sections basou measures with nothing declared

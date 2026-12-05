@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { type PageMilestone, pageCourseSchema } from "./course.js";
 import {
   BOARD_HTTP_CAPTURE_FLAGS,
   BOARD_HTTP_COUNT_FLAGS,
@@ -82,6 +83,24 @@ function jsonText(value: unknown, indent?: number): string {
 
 const LANGUAGE_NAMES = { en: "English (en)", ja: "Japanese (ja)" } as const;
 
+// How step 6 says to write `course`.
+const COURSE_RULES = [
+  "- `course` (from basou 1.6.0): the milestones the operator decided, as they stand on the day of the record. Leave it out when the work has none. A basou before 1.6.0 refuses it: where this board is shared through git with hosts that record it too, keep every one of them at 1.6.0 or later to keep writing it. It is a copy of the operator's rulings, not a priority you argue:",
+  "  - Copy the milestones, their order and the conditions of their end only from the operator's rulings (a decision, the work's plan, a pull request), and give each a `source` saying where it was decided (a decision id in full, a document's path and section, a pull request); for a closed or dropped one, name too the ruling that closed or dropped it. Never make up a milestone or change their order. What to do next (the next step, today's order of work) is not a milestone.",
+  "  - `id`: lowercase letters, digits, `_` and `-`, starting with a letter, once in the list. The same id names the same milestone in every record of this board: keep it when a milestone is renamed (change `name`), never give a dropped one's id to another, and when the plan reuses a name (it counts its milestones up, and one was dropped), give the new milestone another id.",
+  "  - `state`: `closed` when the operator closed it as reached (a condition may be left not met); `dropped` when it stopped being current or next without being reached: given up, replaced by another, split, or put back for later (a milestone split or merged into others is dropped, and its `result` names them); `current`; `next`. basou holds no order of moves among them: a dropped one may come back as next.",
+  "  - `stream`: only when the source names the streams the milestones run in, as the source writes it, the very same string for each milestone of one stream (milestones are of one stream when their names are the same string; record refuses white space at an end or twice in a row, a character that does not show and a form other than NFC). Never split or name streams yourself. A stream is not a lane: do not use a lane's name for one. A milestone with no stream is of no named stream. When record refuses a stream's name as naming another workspace, do not reword it: ask the operator.",
+  '  - `why`, and `done_when`: a list of `{ "text", "state", "note" }`, each `state` `met`, `not_met` or `unverified`, judged as a cell is, by what you can confirm now; an `unverified` one needs a `note` saying who or what could confirm it. Shorten a condition as the source words it, but never change what it means. When the source\'s condition is not one a yes or a no can judge, do not rewrite it: make it `unverified` and put in `operator_turns` that the condition is to be made one a yes or a no can judge. Only the operator decides conditions.',
+  "  - `closed_on` and `result`, only and always for a closed or dropped one. `closed_on` is the day it ended (reached or dropped), in the board's time zone, not after the day of the record: when the source gives no day a milestone was dropped, take the day of the ruling that dropped it, and failing that ask the operator; never make a day up. `result` is what came of it; for a dropped one, why, and what replaced it.",
+  "  - Write each name, why, condition, note and result as it can be heard: no ids, paths, signs or key names in them (those go in `source`), one or two sentences a milestone.",
+  "  - Order, in each stream: the closed and dropped ones (oldest first), then the current, then the next (in the order they come). The order means something only among the milestones of one stream.",
+  "  - What to keep: in each stream, the last milestone closed as reached; a dropped one while what replaced it is current or next, and otherwise until the next milestone of its stream closes; and each that closed or was dropped since the last record that held `course` (which `This board` names). A stream left with neither a current nor a next milestone is written once, and left out from the next record on.",
+  "  - With no current milestone (the operator has not decided the next), write none and put in `operator_turns` that the next milestone is to be decided. An operator's turn about the current milestone (who it waits on, the question to decide) goes in `operator_turns` with the milestone's name, not in the milestone.",
+  "  - The template gives each milestone of the last record that held `course` as a `previous`: open the sources, write each milestone again, judge each condition again, and delete each `previous` (record refuses a milestone with one).",
+  "  - When the list differs from that record's (an id, the order, a state, a stream, the text of a condition), show the operator both before you record, and record only once they approve.",
+  "  - Record the board again when a milestone closes and when one is raised; when the next is raised on the day one closes, record once, after it is raised.",
+];
+
 /** Print the guide. */
 export function boardGuide(input: BoardGuideInput): string {
   const anchor = shellWord(input.anchor);
@@ -101,7 +120,7 @@ export function boardGuide(input: BoardGuideInput): string {
     "",
     `Printed by \`basou board guide\` (basou ${input.basouVersion}). This command wrote nothing and sent nothing.`,
     "",
-    "The board answers one question: what can be used now, and what is stuck; not what was built. basou measures, records and draws it. You, the agent, judge each lane at each stage, write the prose and make the observations outside basou. basou never judges and never goes on the network.",
+    "The board answers what can be used now, and what is stuck; not what was built. When the operator has decided milestones, it also says where the work is heading now: a copy of what they decided, as of the record. basou measures, records and draws it. You, the agent, judge each lane at each stage, write the prose and make the observations outside basou. basou never judges and never goes on the network.",
     "",
   );
 
@@ -124,6 +143,7 @@ export function boardGuide(input: BoardGuideInput): string {
   line(
     `- Milestones: ${milestonesLine(d)} under effort.milestones, each \`{ date, label, ref }\`: only days on which something happened (a release, a launch, the start of the work), never a plan or a target date, each with \`ref\` saying where it can be checked (a tag and its commit, or a decision id in full). \`date\` is the day in the board's time zone (effort.time_zone, or this host's when it declares none); .basou/decisions.md dates a decision by its day in UTC, which can be a day apart. The page marks them on the period and effort chart from the next record on: a record draws the declaration it kept. Add one with the operator's approval, before the measure of step 2 or after the record of step 7, never between: the digest covers board.yaml.`,
   );
+  line(`- Course: ${courseLine(previous)}`);
   line(
     `- Language: write every prose string and reason in ${LANGUAGE_NAMES[input.language]}, the language this board's page is drawn in (Japanese when the manifest declares ja for this repo, English otherwise)`,
   );
@@ -251,6 +271,7 @@ export function boardGuide(input: BoardGuideInput): string {
     '- `observed`: when the board declares observations, one entry per declared observation, under its key, each as step 3 says; nothing else and nothing left out, or record refuses it. An observation made has no `error`; one not made has `"value": null`, an `error` and the `observed_at` of when it was tried. The template leaves each `observed_at` empty: fill every one. With none declared, `observed` may stay empty.',
     "- `cells`: every lane at every stage. Set each `state` and delete each `previous`: record refuses a cell with an empty state or a `previous`. `blocked`, `shelved` and `unverified` need a `reason`. Only a `part` cell takes an `unconfirmed` (from basou 1.2.0): what of the condition could not be confirmed, and who or what could confirm it. A basou before 1.2.0 refuses it, and its template does not carry it over: where this board is shared through git with hosts that record it too, keep every one of them at 1.2.0 or later to keep writing it.",
     `- \`prose\`: \`summary\`, \`lanes\`, \`operator_turns\` as \`{ "text", "source" }\` and \`footnotes\`, all plain strings (HTML is shown as text; only \`\` \`code\` \`\` is drawn as code). Do not repeat what basou draws (the heading, the tiles, the period and effort, the matrix, the measures, the ratios, the repos, the components, the axis version and the model). Do not start a lane's prose with its \`about\`: the page draws the about right before it. Give \`lanes\` an entry only for a lane you have something to say about (an empty string is drawn as an empty paragraph); the lane ids are ${d.lanes.map((l) => `\`${l.id}\``).join(", ")}. Write a decision or task id in full, all 26 characters after \`decision_\` or \`task_\`: basou prints some of them short, and a short one can match more than one, a voided decision among them.`,
+    ...COURSE_RULES,
     '- `axis_review`: null, or `{ "triggers": [...], "summary": "..." }` as step 2b says.',
     "",
   );
@@ -338,22 +359,25 @@ export function boardGuide(input: BoardGuideInput): string {
     "",
     "1. Heading: basou draws it (title, when recorded, the model, whether everything was measured).",
     "2. Summary: `prose.summary`, what matters this time and what moved since the last record. basou draws the tiles.",
-    "3. Reach matrix: your `cells`. basou draws the legend, the order anomalies, the cells that moved and how many lanes are done at each stage.",
-    "4. Each lane: `prose.lanes`. For a stuck lane, one sentence on what would move it, with the measured values it rests on.",
-    "5. Observed outside: your `observed`. basou draws each value as its kind reads, with what it looks at, its notes, the notes of its groups and whether it moved since the last record, and one with a `lane` in each of those lanes' sections too.",
-    "6. Period and effort: basou draws it. Write nothing that gives the numbers a meaning.",
-    "7. Operator's turns: `prose.operator_turns`, the items waiting for a ruling (not for implementation), the ones that move most first, each with its source (a decision or task id, a pull request) in `source`. This is what is read most: what the operator can do to move the board.",
-    "8. Measures: basou draws every measure, its value and how it moved since the last record.",
-    "9. Ratios: basou draws them.",
-    "10. Repositories: basou draws each repo as it was measured, and how its counts moved since the last record.",
-    "11. Components: basou draws the components as they were found, against the registry.",
-    "12. Footnotes: `prose.footnotes`, what was not confirmed, what is estimated, whether the trail was refreshed, a build that is not the repo's main. basou adds the axis, the model, what was not measured, the sections measured another way since the last record (and marks them where they are drawn) and which basou measured.",
+    "3. Course, now and next: your `course`, as a copy of the day of the record. basou draws each stream headed by its line (closed, now, next), then each milestone, when the current and next milestones last changed, and a mark on each condition judged otherwise than in the record before.",
+    "4. Reach matrix: your `cells`. basou draws the legend, the order anomalies, the cells that moved and how many lanes are done at each stage.",
+    "5. Each lane: `prose.lanes`. For a stuck lane, one sentence on what would move it, with the measured values it rests on.",
+    "6. Observed outside: your `observed`. basou draws each value as its kind reads, with what it looks at, its notes, the notes of its groups and whether it moved since the last record, and one with a `lane` in each of those lanes' sections too.",
+    "7. Period and effort: basou draws it. Write nothing that gives the numbers a meaning.",
+    "8. Operator's turns: `prose.operator_turns`, the items waiting for a ruling (not for implementation), the ones that move most first, each with its source (a decision or task id, a pull request) in `source`. This is what is read most: what the operator can do to move the board.",
+    "9. Measures: basou draws every measure, its value and how it moved since the last record.",
+    "10. Ratios: basou draws them.",
+    "11. Repositories: basou draws each repo as it was measured, and how its counts moved since the last record.",
+    "12. Components: basou draws the components as they were found, against the registry.",
+    "13. Footnotes: `prose.footnotes`, what was not confirmed, what is estimated, whether the trail was refreshed, a build that is not the repo's main. basou adds the axis, the model, what was not measured, the sections measured another way since the last record (and marks them where they are drawn) and which basou measured.",
     "",
     "## Do not",
     "",
     "- Write the trail: `basou refresh` is the operator's.",
     "- Write to basou between measure and record.",
     "- Argue priorities: the board lists facts, and the operator's turns list what waits for a ruling.",
+    "- Make up a milestone, its order, a condition of its end or a stream: `course` copies the operator's rulings.",
+    "- Write a deadline, an expected day or a rough time for a milestone, or how far along it is as a percentage.",
     "- Write an estimate as a measurement, or let a number you could not get pass as blank or 0.",
     "- Put money on the board, or read effort as progress: reach is shown by the matrix alone.",
     "- Change the axis silently, or register a component, or give one a marker, only to silence (a).",
@@ -365,6 +389,7 @@ export function boardGuide(input: BoardGuideInput): string {
     "- Running `basou refresh` when step 1 finds sessions not imported.",
     "- Approving an axis review (step 2b) before anything in board.yaml changes.",
     "- Approving a milestone before it is added to board.yaml.",
+    "- Approving the list of milestones of `course` before it is recorded, when it differs from the previous record's (an id, the order, a state, a stream, the text of a condition).",
   );
   const manual = d.observe.filter((o) => o.kind === "manual");
   if (manual.length > 0) {
@@ -431,6 +456,45 @@ function recordsLine(input: BoardGuideInput, recordCount: number): string {
     return `${count(recordCount, "record")}; the last cannot be read (${shown(last.reason)})`;
   }
   return count(recordCount, "record");
+}
+
+// The milestones of the last record that held a course, as This board names
+// them: the current and the next, by stream when one is named.
+function courseLine(previous: BoardPreviousRecords): string {
+  const last = previous.lastCourse;
+  if (last === undefined || last.status === "none") {
+    return "none to carry over: no record holds milestones, or a record written by basou 1.6.0 or later left them out after the last that held them";
+  }
+  if (last.status === "unreadable") {
+    return `the records could not be read back to the last that holds milestones (${shown(last.reason)})`;
+  }
+  const course = pageCourseSchema.parse(last.record.course);
+  if (course === undefined) {
+    return `the last record that holds milestones, ${last.id}, holds them in a shape this basou does not read`;
+  }
+  const names = (state: string, ms: readonly PageMilestone[]) => {
+    const of = ms.filter((m) => m.state === state);
+    return of.length === 0
+      ? "none"
+      : of.map((m) => `${shown(m.name)} (source: ${shown(m.source)})`).join("; ");
+  };
+  const streams: { name: string | null; course: PageMilestone[] }[] = [];
+  for (const m of course) {
+    const name = m.stream ?? null;
+    const stream = streams.find((st) => st.name === name);
+    if (stream === undefined) streams.push({ name, course: [m] });
+    else stream.course.push(m);
+  }
+  const named = streams.some((st) => st.name !== null);
+  const parts = streams.map((st) => {
+    const head = named
+      ? st.name === null
+        ? "of no named stream: "
+        : `stream ${shown(st.name)}: `
+      : "";
+    return `${head}now ${names("current", st.course)}; next ${names("next", st.course)}`;
+  });
+  return `the last record that holds milestones is ${last.id}, recorded ${last.record.recorded_at}: ${parts.join(" / ")}`;
 }
 
 function milestonesLine(d: BoardDeclaration): string {
@@ -637,7 +701,7 @@ function judging(d: BoardDeclaration, line: (...lines: string[]) => void): void 
     "2. What is not committed is not 04. Work left in a working tree stops at 03: written is not merged. A repo's `ahead` above 0 is commits not in its `base`, which are not only commits not pushed: a branch pushed and not merged has them, and so has one merged as other commits (a squash or a rebase). Read it with `branch` before judging 04; when `fetched_at` is null or old, it may be old too.",
     "3. Give a stuck cell its reason in one sentence. A reason you cannot write means the judgement is early.",
     "4. Do not paint a shelved cell red. Shelving is a decision; blaming it makes stopping harder and bends judgement.",
-    "5. Do not mix estimates and measurements. Plans and estimates are not results: name them in a footnote.",
+    "5. Do not mix estimates and measurements. Plans and estimates are not results: name them in a footnote. The milestones of `course` are no plan of yours: they are a copy of what the operator decided, written where step 6 says.",
     "6. When a number falls, find out why. Counts of files or commands rarely fall: the measuring may have broken, or a repo is in another state. Decisions and output tokens fall when `basou refresh` re-imports sessions and leaves out what their transcripts copied from an older one: its line says how many fewer. When you know why a number fell, say so in `prose.footnotes`: the next one to judge cannot see the views the refresh overwrote.",
     "7. Do not bend a stage to get a record through. A stage left behind before a later one done is recorded as an order anomaly and shown, not refused: if that is the fact, write it.",
     "",
@@ -930,11 +994,30 @@ function templateOf(d: BoardDeclaration, previous: BoardPreviousRecords): string
     '    "lanes": {},',
     '    "operator_turns": [],',
     '    "footnotes": []',
-    "  },",
+    `  },${courseTemplate(previous)}`,
     '  "judged_by": { "model": "", "self_reported": true },',
     '  "axis_review": null',
     "}",
   ].join("\n");
+}
+
+// The course of the template: each milestone of the last record that held
+// one, as a previous to write again and delete, or nothing when there is none.
+function courseTemplate(previous: BoardPreviousRecords): string {
+  const last = previous.lastCourse;
+  if (last?.status !== "found") return "";
+  const course = pageCourseSchema.parse(last.record.course);
+  if (course === undefined) return "";
+  const entries = course.map((m) => {
+    const { id, name, state, stream, why, done_when, closed_on, result, source } = m;
+    const before = Object.fromEntries(
+      Object.entries({ id, name, state, stream, why, done_when, closed_on, result, source }).filter(
+        ([, v]) => v !== undefined,
+      ),
+    );
+    return `    ${jsonText({ id: "", name: "", state: "", source: "", previous: before })}`;
+  });
+  return `\n  "course": [\n${entries.join(",\n")}\n  ],`;
 }
 
 // What the guide says when no board is declared yet.
@@ -954,7 +1037,7 @@ function undeclared(
   );
   block(`${go} && ${BOARD_INIT_SAVE}; echo "exit=$?"`);
   line(
-    "3. Cut the axis, with the operator. The board asks what can be used now and what is stuck, not what was built. Replace the sample lane with lanes cut by who uses what, not by repo. Fix what each of the six stages means for this product, keeping 04 (merged) apart from 05 (in users' hands): merged but closed to users is used by no one. Declare under `observe` what is reached outside the repos (a registry, a release, a site). Declare under `effort.milestones` the days to mark on the period and effort chart: only days on which something happened (a release, a launch, the start of the work), each with a `ref` saying where it can be checked, never a plan or a target date, its `date` the day in the board's time zone (.basou/decisions.md dates a decision by its day in UTC); a board moved from another keeps there the milestones it had that happened, and leaves out any that were only planned. Measures, ratios and components may stay empty at first. Every measure is drawn in the board page's table of measures, and one with `lane:` (a lane id, or a list of them) in each of those lanes' sections too.",
+    "3. Cut the axis, with the operator. The board asks what can be used now and what is stuck, not what was built, and, once the operator decides milestones, where the work is heading (step 6 of the guide, once a board is declared, says how to write them). Replace the sample lane with lanes cut by who uses what, not by repo. Fix what each of the six stages means for this product, keeping 04 (merged) apart from 05 (in users' hands): merged but closed to users is used by no one. Declare under `observe` what is reached outside the repos (a registry, a release, a site). Declare under `effort.milestones` the days to mark on the period and effort chart: only days on which something happened (a release, a launch, the start of the work), each with a `ref` saying where it can be checked, never a plan or a target date, its `date` the day in the board's time zone (.basou/decisions.md dates a decision by its day in UTC); a board moved from another keeps there the milestones it had that happened, and leaves out any that were only planned. Measures, ratios and components may stay empty at first. Every measure is drawn in the board page's table of measures, and one with `lane:` (a lane id, or a list of them) in each of those lanes' sections too.",
     `   ${referenceLine(input)}`,
     "4. Check it until it reads (every problem with it is listed at once):",
   );

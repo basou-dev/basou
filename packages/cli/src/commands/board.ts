@@ -426,7 +426,8 @@ export async function doRunBoardGuide(
       );
     }
     const recordsDir = join(dirname(board.path), "records");
-    const previous = await readPreviousRecords(recordsDir);
+    // With the last course on record, which the template carries over.
+    const previous = await readPreviousRecords(recordsDir, { course: true });
     sayPassedOver(previous);
     guide = boardGuide({
       ...common,
@@ -567,7 +568,9 @@ async function checkAndRecord(
   // Before the shape is checked: a refusal of the shape quotes what it
   // refuses, and that may be another workspace's name.
   await refuseOtherWorkspaces(value, loaded.root, ctx);
-  const parsed = parseRecordInput(value, loaded.declaration);
+  const parsed = parseRecordInput(value, loaded.declaration, {
+    now: ctx.nowProvider?.() ?? new Date(),
+  });
   if (!parsed.ok) {
     throw new RecordRefusal(
       `The record's input was refused; nothing was written:\n${parsed.errors
@@ -681,6 +684,15 @@ const INPUT_KEYS = new Set([
   "json_count",
   "json_capture",
   "unconfirmed",
+  "course",
+  "id",
+  "name",
+  "stream",
+  "why",
+  "done_when",
+  "note",
+  "closed_on",
+  "result",
 ]);
 
 // The places whose values are held to a shape a refusal does not quote (a
@@ -692,6 +704,8 @@ const SHAPED_PLACES = [
   /^measure_digest$/,
   /^observed \(a named entry\)\.observed_at$/,
   /^cells\[\d+\]\.state$/,
+  /^course\[\d+\]\.state$/,
+  /^course\[\d+\]\.done_when\[\d+\]\.state$/,
   /^axis_review\.triggers$/,
 ];
 

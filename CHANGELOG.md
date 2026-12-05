@@ -5,6 +5,29 @@ All notable changes to **basou** are recorded here. The project follows
 
 ## Unreleased
 
+### Added
+
+- **A board's record can hold the milestones the operator decided:
+  `course`.** `basou board record` takes an optional `course` in its input:
+  a list of milestones, each with an `id`, a `name`, a `state` (`closed`,
+  `dropped`, `current` or `next`), a `source` saying where it was decided,
+  and optionally a `stream`, a `why`, the conditions of its end
+  (`done_when`, each `met`, `not_met` or `unverified`) and, for a closed or
+  dropped one, the day it ended (`closed_on`) and what came of it
+  (`result`). The record holds it as given; a record of an input that leaves
+  it out holds none. It is not covered by the digest, and the `diff` of
+  `basou board record --json` does not list it. A milestone's state and a
+  condition's state may grow, as a cell's state may. A basou before 1.6.0
+  refuses `course` in the input and reads a record that holds it.
+- **The board page draws the course** under the summary, as a copy of the
+  day of the record: each stream headed by its line (closed, now, next),
+  then each milestone with its conditions and source, when the current and
+  next milestones last changed, and a mark on each condition judged
+  otherwise than in the record before. `basou board guide` names the
+  current and next milestones of the last record that holds them, carries
+  each into the template as a `previous` to write again, and says how to
+  copy them from the operator's rulings.
+
 ### Changed
 
 - **The words at the top of the board page say when the board was recorded

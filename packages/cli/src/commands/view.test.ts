@@ -1557,6 +1557,9 @@ describe("basou view: the board page", () => {
     "setStatus",
     "heading",
     "summary",
+    "course",
+    "courseWord",
+    "milestone",
     "observations",
     "effort",
     "matrix",
@@ -1694,6 +1697,128 @@ describe("basou view: the board page", () => {
     });
     const none = nav.find((n) => n.tag === "option" && n.selected);
     expect(none.map((o) => [o.attrs.value, o.disabled])).toEqual([["", true]]);
+  });
+
+  it("draws the course: a copy of the day of the record, each stream headed by its line, a note where it has no current or next, and one for states it does not know", () => {
+    const { call } = drawing(["course", "courseWord", "milestone"]);
+    const S = boardPageStrings("en");
+    const heading = { recorded_at: "2026-10-07T00:00:00.000Z" };
+    const m = (over: Record<string, unknown>) => ({
+      why: null,
+      done_when: null,
+      met: 0,
+      closed_on: null,
+      result: null,
+      source: "a decision",
+      ...over,
+    });
+    const board = {
+      heading,
+      course: {
+        status: "held",
+        unknown_states: ["paused"],
+        same_since: { record: "R1", recorded_at: "2026-10-01T00:00:00.000Z", known: false },
+        streams: [
+          {
+            name: "Product",
+            line: [
+              { id: "n3", name: "Sorted", state: "closed" },
+              { id: "n4", name: "Right records", state: "current" },
+              { id: "n5", name: "Now and next", state: "next" },
+            ],
+            milestones: [
+              m({
+                id: "n4",
+                name: "Right records",
+                state: "current",
+                done_when: [
+                  { text: "It ships", state: "met", note: null },
+                  { text: "It runs", state: "not_met", note: null, moved_from: "met" },
+                ],
+                met: 1,
+              }),
+              m({ id: "n5", name: "Now and next", state: "next" }),
+              m({
+                id: "n3",
+                name: "Sorted",
+                state: "closed",
+                closed_on: "2026-09-30",
+                result: "Done",
+              }),
+              m({ id: "n6", name: "Waiting", state: "paused", closed_on: "2026-09-25" }),
+            ],
+          },
+          {
+            name: null,
+            line: [{ id: "s1", name: "Old site", state: "closed" }],
+            milestones: [
+              m({
+                id: "s1",
+                name: "Old site",
+                state: "closed",
+                closed_on: "2026-09-01",
+                result: "Up",
+              }),
+              m({
+                id: "s0",
+                name: "Older aim",
+                state: "dropped",
+                closed_on: "2026-08-01",
+                result: "Split",
+              }),
+            ],
+          },
+        ],
+      },
+    };
+    const node = call("course", board, "R2");
+    const text = node.text();
+    expect(node.children[0]?.textContent).toBe(S.sections.course);
+    expect(text).toContain(S.course.copyOf.split("{at}")[0] as string);
+    expect(text).toContain(S.course.sameSinceUnknown.split("{at}")[0] as string);
+    expect(text).toContain(S.course.unknownStates.replace("{states}", "paused"));
+    // A heading for each stream, the one of no named stream included.
+    expect(node.find((n) => n.tag === "h3").map((n) => n.textContent)).toEqual([
+      S.course.stream.replace("{name}", "Product"),
+      S.course.noStream,
+    ]);
+    // The line of the first stream, with now marked; a note in place of the second's.
+    const lines = node.find((n) => n.className === "course-line");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.find((n) => n.className === "chip now").map((n) => n.textContent)).toEqual([
+      S.course.states.current,
+    ]);
+    expect(text).toContain(S.course.noAhead);
+    expect(text).toContain(S.course.progress.replace("{n}", "2").replace("{met}", "1"));
+    expect(text).toContain(S.course.movedFrom.replace("{before}", S.course.conditions.met));
+    expect(text).toContain(S.course.droppedOn.replace("{date}", "2026-08-01"));
+    // A state it does not know says only that the milestone ended, not that it was reached.
+    expect(text).toContain(S.course.endedOn.replace("{date}", "2026-09-25"));
+    expect(text).not.toContain(S.course.closedOn.replace("{date}", "2026-09-25"));
+    expect(text).toContain(S.course.droppedResult);
+    // A state it does not know is drawn as written.
+    expect(node.find((n) => n.className === "chip state paused").map((n) => n.textContent)).toEqual(
+      ["paused"],
+    );
+    // Changed in the record drawn; and a record that cannot hold a course says so.
+    const here = call(
+      "course",
+      {
+        heading,
+        course: {
+          ...board.course,
+          unknown_states: [],
+          same_since: { record: "R2", recorded_at: heading.recorded_at, known: true },
+        },
+      },
+      "R2",
+    ).text();
+    expect(here).toContain(S.course.changedHere);
+    expect(here).not.toContain(S.course.unknownStates.split("(")[0] as string);
+    expect(
+      call("course", { heading, course: { status: "not_held", basou: "1.5.0" } }, "R2").text(),
+    ).toContain(S.course.notHeld.replace("{basou}", "1.5.0"));
+    expect(call("course", { heading, course: { status: "none" } }, "R2")).toBeNull();
   });
 
   it("draws the summary's prose and tiles, and the observations apart from them, each marked as reported", () => {
