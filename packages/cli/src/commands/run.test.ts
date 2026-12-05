@@ -655,6 +655,57 @@ describe("runClaudeCode", () => {
     expect(session.session.related_files).not.toContain("back/slash.txt");
   });
 
+  it("records a file the run copied as added when diff.renames asks for copies", async () => {
+    const repo = await setupInitedRepo();
+    const body = `${Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n")}\n`;
+    await writeFile(join(repo, "src.txt"), body);
+    await execFileAsync("git", ["add", "src.txt"], { cwd: repo, env: ENV });
+    await execFileAsync("git", ["commit", "-m", "src"], { cwd: repo, env: ENV });
+    await execFileAsync("git", ["config", "diff.renames", "copies"], { cwd: repo, env: ENV });
+    // Copy src.txt and change it in one commit: git reports the new file as a
+    // copy (C) of src.txt, not as an addition.
+    const runner: ProcessRunner = {
+      run: async (cmd, args, options) => {
+        await writeFile(join(options.cwd, "copy.txt"), body);
+        await writeFile(join(options.cwd, "src.txt"), `${body}line 20\n`);
+        await execFileAsync("git", ["add", "copy.txt", "src.txt"], { cwd: options.cwd, env: ENV });
+        await execFileAsync("git", ["commit", "-m", "copy"], { cwd: options.cwd, env: ENV });
+        return {
+          command: cmd,
+          args: [...args],
+          cwd: options.cwd,
+          exit_code: 0,
+          signal: null,
+          stdout: "",
+          stderr: "",
+          started_at: FIXED_DATE.toISOString(),
+          ended_at: FIXED_DATE.toISOString(),
+          duration_ms: 0,
+          pid: 1,
+        };
+      },
+    };
+    await runClaudeCode(
+      [],
+      { cwd: repo },
+      { runner, now: () => FIXED_DATE, resolveCommand: okResolve },
+    );
+    const { stdout: raw } = await execFileAsync("git", ["diff", "--name-status", "HEAD~1..HEAD"], {
+      cwd: repo,
+      env: ENV,
+    });
+    expect(raw).toMatch(/^C\d+\tsrc\.txt\tcopy\.txt$/m); // the fixture really makes a copy
+    const sessionId = await findOnlySessionId(repo);
+    const changed = (await readEventsLines(repo, sessionId))
+      .map((l) => JSON.parse(l))
+      .filter((e) => e.type === "file_changed")
+      .map((e) => `${e.change_type} ${e.path}`)
+      .sort();
+    expect(changed).toEqual(["added copy.txt", "modified src.txt"]);
+    const session = await readSessionYaml(basouPaths(repo), sessionId);
+    expect(session.session.related_files).toContain("copy.txt");
+  });
+
   it("exits 128 plus the signal's own number for a signal outside SIGHUP/SIGINT/SIGQUIT/SIGKILL/SIGTERM", async () => {
     const repo = await setupInitedRepo();
     // SIGSEGV is 11 on Linux and macOS alike; before, any signal outside the

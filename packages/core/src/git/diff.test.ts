@@ -122,6 +122,56 @@ describe("getDiff", () => {
     ]);
   });
 
+  it("follows the repository's diff.renames: with it off, a rename is a deletion and an addition", async () => {
+    const { head: base, git } = await initRepoWithFiles(tmpRepo, { "old.txt": "same body\n" });
+    await git.addConfig("diff.renames", "false");
+    await git.mv("old.txt", "new.txt");
+    await git.commit("rename");
+    const head = (await git.revparse(["HEAD"])).trimEnd();
+    const diff = await getDiff(tmpRepo, base, head);
+    expect([...diff.changed_files].sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+      { path: "new.txt", status: "added" },
+      { path: "old.txt", status: "deleted" },
+    ]);
+  });
+
+  describe("a copy git reports when diff.renames asks for copies", () => {
+    /**
+     * A commit that copies `src.txt` to `copy.txt` and changes one line of
+     * `src.txt`, so git, asked for copies, pairs the new file with it.
+     */
+    async function copiedSinceBase(config: string): Promise<{ base: string; head: string }> {
+      const body = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n");
+      const { head: base, git } = await initRepoWithFiles(tmpRepo, { "src.txt": `${body}\n` });
+      await git.addConfig("diff.renames", config);
+      await writeFile(join(tmpRepo, "copy.txt"), `${body}\n`);
+      await writeFile(join(tmpRepo, "src.txt"), `${body}\nline 20\n`);
+      await git.add(["copy.txt", "src.txt"]);
+      await git.commit("copy");
+      return { base, head: (await git.revparse(["HEAD"])).trimEnd() };
+    }
+
+    it.each(["copy", "copies"])(
+      "records the copy as added at its new path (diff.renames=%s)",
+      async (config) => {
+        const { base, head } = await copiedSinceBase(config);
+        // What git itself says of this fixture, so the fixture cannot pass
+        // unless git reports a copy.
+        const raw = await fixtureSimpleGit(tmpRepo).raw([
+          "diff",
+          "--name-status",
+          `${base}..${head}`,
+        ]);
+        expect(raw).toMatch(/^C\d+\tsrc\.txt\tcopy\.txt$/m);
+        const diff = await getDiff(tmpRepo, base, head);
+        expect([...diff.changed_files].sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+          { path: "copy.txt", status: "added" },
+          { path: "src.txt", status: "modified" },
+        ]);
+      },
+    );
+  });
+
   it("captures multiple changes in a single diff", async () => {
     const { head: base, git } = await initRepoWithFiles(tmpRepo, {
       "keep.txt": "keep\n",
@@ -458,7 +508,7 @@ describe("paths git would quote", () => {
     ]);
   });
 
-  it("skips a copy entry without shifting the ones after it", async () => {
+  it("records a copy entry without shifting the ones after it", async () => {
     // basou never asks for copy detection, but an operator's `diff.renames =
     // copies` makes git emit `C<score>\0<from>\0<to>` -- two paths, like a
     // rename. Reading it as one path would turn every later path into a status.
@@ -477,6 +527,7 @@ describe("paths git would quote", () => {
     expect(raw).toMatch(/^C\d+\t/m); // the fixture really produces a copy entry
     const { changed_files } = await getDiff(tmpRepo, base, head);
     expect([...changed_files].sort((x, y) => (x.path < y.path ? -1 : 1))).toEqual([
+      { path: "copy.txt", status: "added" },
       { path: "orig.txt", status: "modified" },
       { path: "z.txt", status: "modified" },
     ]);

@@ -425,7 +425,11 @@ event, which its `source` names:
   when it ends — every path that differs between those two commits, whether it
   was committed during the run or HEAD only moved across it (a checkout, a
   pull, a reset). Nothing uncommitted is included:
-    - `added`: the path is new (`A`).
+    - `added`: the path is new (`A`). A copy (`C`, which git reports only when
+      `diff.renames` is `copy` or `copies`) is `added` at its new name. The
+      path it was copied from is reported on its own: as `modified` if it
+      changed in place, as the `old_path` of a `renamed` entry if it was
+      moved.
     - `modified`: the path exists on both sides and what it holds changed — its
       content, its mode, or the kind of object at it (`M`, and a typechange
       `T`).
@@ -433,8 +437,8 @@ event, which its `source` names:
     - `renamed`: git paired a deletion with an addition (`R`), and `old_path`
       holds the previous name. Whether git pairs them follows the repository's
       `diff.renames`.
-    - Today a copy (`C`), an unmerged path (`U`) and an unknown change (`X`)
-      are not recorded.
+    - Today an unmerged path (`U`) and an unknown change (`X`) are not
+      recorded.
 - **From a Claude Code transcript** (`source: "claude-code-import"`), from the
   tool calls that write or edit a file and name its path:
     - `added`: a call that writes the whole file named the path — today,
