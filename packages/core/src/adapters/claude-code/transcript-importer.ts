@@ -522,11 +522,6 @@ function isHumanUserMessage(record: ClaudeTranscriptRecord): boolean {
 }
 
 /**
- * Extract the `tool_use` items from an assistant record's
- * `message.content[]`. Returns an empty array for any record that does not
- * match the expected nesting, so callers can iterate unconditionally.
- */
-/**
  * Whether each tool call's result reported an error, keyed by the call's id
  * (the `tool_use_id` of the `tool_result` block that answers it, carried on a
  * `user` record). A call with no entry has no result in these records. A call
@@ -551,6 +546,11 @@ function indexToolResultErrors(
   return byId;
 }
 
+/**
+ * Extract the `tool_use` items from an assistant record's
+ * `message.content[]`. Returns an empty array for any record that does not
+ * match the expected nesting, so callers can iterate unconditionally.
+ */
 function toolUses(record: ClaudeTranscriptRecord): Array<Record<string, unknown>> {
   const message = isObject(record.message) ? record.message : undefined;
   const content = message !== undefined && Array.isArray(message.content) ? message.content : [];

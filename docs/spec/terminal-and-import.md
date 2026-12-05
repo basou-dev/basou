@@ -170,8 +170,13 @@ transcript grew, or it held copies), a prior file change the re-derivation
 leaves out for this reason goes: one for each call it left out with the same
 time, path and change type. Any other derived event it does not reproduce
 still refuses the re-import. The import and `basou refresh` say how many file
-changes went, and `--json` carries the count (`dropped_file_changes_count`). A
-session whose transcript does not change is not re-derived, and keeps them.
+changes went, counting events rather than sessions as the copies' count does:
+`basou import claude-code --json` carries it as `dropped_file_changes_count`,
+and `basou refresh --json` as `droppedFileChangesCount` on the import's result.
+Two such sessions keep them: one whose transcript does not change, which is not
+re-derived, and one with no command or decision whose every file change came
+from such a call, which now derives nothing and is left as it is, like a fork
+that added no action of its own.
 
 The birth times are read from the files on every import, and they can change
 after one (the transcripts are restored from a backup, or copied to another

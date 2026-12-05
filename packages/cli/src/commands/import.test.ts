@@ -31,7 +31,7 @@ import {
   writeYamlFile,
 } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { doRunImportClaudeCode, doRunImportCodex } from "./import.js";
+import { doRunImportClaudeCode, doRunImportCodex, droppedFileChangesText } from "./import.js";
 import { doRunRefresh } from "./refresh.js";
 
 const execFileAsync = promisify(execFile);
@@ -2851,6 +2851,16 @@ describe("basou import claude-code: edits that failed or got no result", () => {
     expect(lines.join("\n")).toContain(
       "1 changed session(s) (2 fewer file changes from edits that failed or got no result)",
     );
+  });
+
+  it("says one in the singular, and nothing for none", () => {
+    expect(droppedFileChangesText(1)).toBe(
+      "1 fewer file change from edits that failed or got no result",
+    );
+    expect(droppedFileChangesText(1234)).toBe(
+      "1,234 fewer file changes from edits that failed or got no result",
+    );
+    expect(droppedFileChangesText(0)).toBeNull();
   });
 
   it("--dry-run counts what it would drop and writes nothing", async () => {

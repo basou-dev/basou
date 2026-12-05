@@ -933,15 +933,14 @@ describe("claudeTranscriptToImportDerivation: a file change needs a result witho
     expect(withheld.map((w) => w.path)).toEqual([`${CWD}/a.ts`]);
   });
 
-  it("records a call one of whose results reported no error", () => {
-    const { changes } = derive([
-      start,
-      bash,
-      call("toolu_1", "Edit", `${CWD}/a.ts`),
-      result("toolu_1", true),
-      result("toolu_1"),
-    ]);
-    expect(changes).toEqual([{ path: `${CWD}/a.ts`, change_type: "modified" }]);
+  it("records a call one of whose results reported no error, whichever came first", () => {
+    for (const results of [
+      [result("toolu_1", true), result("toolu_1")],
+      [result("toolu_1"), result("toolu_1", true)],
+    ]) {
+      const { changes } = derive([start, bash, call("toolu_1", "Edit", `${CWD}/a.ts`), ...results]);
+      expect(changes).toEqual([{ path: `${CWD}/a.ts`, change_type: "modified" }]);
+    }
   });
 
   it("imports no session whose only actions are edits that failed", () => {

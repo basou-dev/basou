@@ -475,11 +475,11 @@ function derivedEventContentKey(event: Event): string {
  * the fresh derivation — its id would be dropped. That cannot happen for an
  * append-only growth derived as before (the prior derivations all recur); it
  * signals a non-append source change, which the caller treats as out of scope
- * and skips. Two kinds
- * of middle event are the exception, counted rather than refused: one that
- * occurred before `dropBeforeMs`, in `droppedCount` (see `dropDerivedBefore`),
- * and one whose content key a `withheld` event carries, in
- * `droppedWithheldCount`, once per such event (see `withheldDerived`).
+ * and skips. Two kinds of middle event are the exception, counted rather than
+ * refused: one that occurred before `dropBeforeMs`, in `droppedCount` (see
+ * `dropDerivedBefore`), and one whose content key a `withheld` event carries,
+ * in `droppedWithheldCount`, once per such event (see `withheldDerived`). One
+ * that is both counts in `droppedCount` and uses up no `withheld` event.
  */
 function reuseDerivedIds(
   priorDerived: ReadonlyArray<Event>,

@@ -85,10 +85,13 @@ All notable changes to **basou** are recorded here. The project follows
   copies), they go, one for each call the re-derivation leaves out with the
   same time, path and change type, and its id and the ids of its other events
   are kept. `basou import claude-code` and `basou refresh` say how many file
-  changes went, and `--json` carries the count: `dropped_file_changes_count`
-  on the import, `droppedFileChangesCount` on its result in
-  `basou refresh --json`. A session whose transcript does not change is not
-  re-derived and keeps them; nothing on disk says which basou derived it.
+  changes went, and `--json` carries the count, of events rather than of
+  sessions as the copies' count is: `dropped_file_changes_count` on the
+  import, `droppedFileChangesCount` on its result in `basou refresh --json`.
+  A session whose transcript does not change is not re-derived and keeps
+  them, and so does one with no command or decision whose every file change
+  came from such a call, which now derives nothing and is left as it is;
+  nothing on disk says which basou derived a session.
   `@basou/core` adds `claudeTranscriptToImportDerivation`, which returns the
   file changes it left out beside the payload, and a `withheldDerived` option
   on `reimportPreservingId`, whose result counts what it dropped under it in

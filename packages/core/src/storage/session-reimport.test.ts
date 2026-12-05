@@ -689,7 +689,7 @@ describe("reimportPreservingId: withheldDerived", () => {
     expect(outcome.eventCount).toBe(3);
   });
 
-  it("counts an event before the copies' bound as a copy, not as withheld", async () => {
+  it("drops a copy and a withheld event in one re-import, each in its own count", async () => {
     const paths = await setupPaths();
     const sessionId = await importEvents(paths, [START, OK, FAILED, END]);
     const outcome = await reimportPreservingId(
@@ -706,6 +706,26 @@ describe("reimportPreservingId: withheldDerived", () => {
     if (outcome.status !== "reimported") throw new Error("unreachable");
     expect(outcome.droppedCount).toBe(1);
     expect(outcome.droppedWithheldCount).toBe(1);
+    expect(await readFileEvents(paths, sessionId)).toEqual([]);
+  });
+
+  it("counts an event before the copies' bound that was also withheld as a copy, not as withheld", async () => {
+    const paths = await setupPaths();
+    const sessionId = await importEvents(paths, [START, OK, FAILED, END]);
+    const outcome = await reimportPreservingId(
+      paths,
+      makeManifest(),
+      sessionId,
+      makePayload([
+        makeEvent("S3", "session_started", "2026-05-04T09:02:30+09:00"),
+        makeEvent("S4", "session_ended", "2026-05-04T09:09:00+09:00"),
+      ]),
+      { dropDerivedBefore: "2026-05-04T09:02:30+09:00", withheldDerived: [FAILED] },
+    );
+    expect(outcome.status).toBe("reimported");
+    if (outcome.status !== "reimported") throw new Error("unreachable");
+    expect(outcome.droppedCount).toBe(2);
+    expect(outcome.droppedWithheldCount).toBe(0);
     expect(await readFileEvents(paths, sessionId)).toEqual([]);
   });
 
