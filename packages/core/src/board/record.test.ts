@@ -1324,6 +1324,27 @@ describe("parseRecordInput: the course", () => {
     expect(parse([{ ...closed, closed_on: "2026-12-06" }], null).ok).toBe(true);
   });
 
+  it("holds the day it ended on against the day of the record in the zone the board declares, not the host's or UTC", () => {
+    const zoned = (time_zone: string): BoardDeclaration => {
+      const d = declaration();
+      return { ...d, effort: { ...d.effort, time_zone } };
+    };
+    const at = (time_zone: string, now: Date, closed_on: string) =>
+      parseRecordInput(input({ course: [{ ...closed, closed_on }] }), zoned(time_zone), { now });
+    // 12:00 UTC is already 2026-12-06 at UTC+14, and still 2026-12-05 from
+    // UTC-12 to UTC+11; 03:00 UTC is still 2026-12-04 at UTC-11, and already
+    // 2026-12-05 from UTC-3 to UTC+14. Whatever the host's zone, one of the
+    // two would go the other way if its day were taken.
+    expect(at("Pacific/Kiritimati", new Date("2026-12-05T12:00:00.000Z"), "2026-12-06").ok).toBe(
+      true,
+    );
+    const behind = at("Pacific/Pago_Pago", new Date("2026-12-05T03:00:00.000Z"), "2026-12-05");
+    if (behind.ok) throw new Error("accepted");
+    expect(behind.errors).toEqual([
+      "course[0].closed_on: 2026-12-05 is after the day of the record (2026-12-04) in the board's time zone",
+    ]);
+  });
+
   it("does not hold the day it ended on against the day of the record where no time zone can be named", () => {
     const spy = vi
       .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")

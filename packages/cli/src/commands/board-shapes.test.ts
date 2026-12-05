@@ -414,7 +414,7 @@ const MEASURE_JSON_SHAPE: string[] = [
   "trail: {decisions_all, decisions_live, tracks_open}",
 ];
 
-// What basou board record --json prints (board.md, 3.6).
+// What basou board record --json prints (board.md, 3.7).
 const RECORD_JSON_SHAPE: string[] = [
   "(top): {complete, diff, dry_run, not_found, order_anomalies, record}",
   "diff.cells[]: {after, before, lane, stage}",

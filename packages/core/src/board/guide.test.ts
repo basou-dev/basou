@@ -2510,9 +2510,11 @@ describe("boardGuide: the course", () => {
 
   it("says when no record holds milestones, when one could not be read, and when one is in a shape it does not read", () => {
     expect(guideWith(withCourse({ status: "none" }))).toContain(
-      "- Course: no record holds milestones yet",
+      "- Course: none to carry over: no record holds milestones, or a record written by basou 1.6.0 or later left them out after the last that held them",
     );
-    expect(guideWith(withCourse(undefined))).toContain("- Course: no record holds milestones yet");
+    expect(guideWith(withCourse(undefined))).toContain(
+      "- Course: none to carry over: no record holds milestones, or a record written by basou 1.6.0 or later left them out after the last that held them",
+    );
     expect(
       guideWith(
         withCourse({ status: "unreadable", reason: "the record X could not be read as JSON" }),

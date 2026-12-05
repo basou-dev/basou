@@ -1677,11 +1677,14 @@ describe("basou board record", () => {
 
   it("records a course as given, and refuses a milestone that ended after the day it is recorded on", async () => {
     const { repo, input } = await judged();
+    // The board declares no time zone, so the day of the record is the host's:
+    // 2026-10-04 or 2026-10-05 at NOW, in any zone. Each date below is on the
+    // same side of it in all of them.
     const milestone = {
       id: "n1",
       name: "First",
       state: "closed",
-      closed_on: "2026-10-05",
+      closed_on: "2026-10-04",
       result: "Reached",
       source: "a decision",
     };
@@ -1697,8 +1700,8 @@ describe("basou board record", () => {
       { dryRun: true },
       fed(repo, { ...input, course: [{ ...milestone, closed_on: "2026-10-06" }] }),
     );
-    expect(err.join("\n")).toContain(
-      "course[0].closed_on: 2026-10-06 is after the day of the record (2026-10-05) in the board's time zone",
+    expect(err.join("\n")).toMatch(
+      /course\[0\]\.closed_on: 2026-10-06 is after the day of the record \(2026-10-0[45]\) in the board's time zone/,
     );
     expect(process.exitCode).toBe(1);
     process.exitCode = undefined;

@@ -1910,6 +1910,22 @@ describe("boardPage: the course", () => {
     expect(await drawn()).toEqual({ status: "none" });
   });
 
+  it("looks back from a record a basou before 1.6.0 wrote no further than a record that could hold a course, nor than 50 records", async () => {
+    // The last record that could hold a course left it out: the one before it
+    // was not dropped by the release that recorded the one drawn.
+    await place(nth(1), by("1.6.0", { course: [current] }));
+    await place(nth(2), by("1.6.0"));
+    await place(nth(3), by("1.5.0"));
+    expect(await drawn()).toEqual({ status: "none" });
+    // A course 51 records back is not looked for; 50 records back, it is.
+    await rm(join(records, `${nth(2)}.json`));
+    await rm(join(records, `${nth(3)}.json`));
+    for (let n = 2; n <= 52; n++) await place(nth(n), by("1.5.0"));
+    expect(await drawn()).toEqual({ status: "none" });
+    await rm(join(records, `${nth(2)}.json`));
+    expect(await drawn()).toEqual({ status: "not_held", basou: "1.5.0" });
+  });
+
   it("draws the course when a milestone holds a state, a condition's state or a key it does not know, those as written", async () => {
     await place(
       A,

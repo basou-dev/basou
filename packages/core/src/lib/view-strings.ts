@@ -1171,6 +1171,8 @@ export type BoardPageStrings = {
     source: string;
     closedOn: string;
     droppedOn: string;
+    /** The day a milestone of a state this basou does not know ended. */
+    endedOn: string;
     result: string;
     droppedResult: string;
     /** A condition judged another way than in the previous record: `{before}`. */
@@ -1448,6 +1450,7 @@ const BOARD_PAGE_EN: BoardPageStrings = {
     source: "Source: {source}",
     closedOn: "Closed {date}",
     droppedOn: "Dropped {date}",
+    endedOn: "Ended {date}",
     result: "Result: ",
     droppedResult: "How it was dropped (why, and what replaced it): ",
     movedFrom: "was {before}",
@@ -1718,6 +1721,7 @@ const BOARD_PAGE_JA: BoardPageStrings = {
     source: "出所: {source}",
     closedOn: "{date} に閉じた",
     droppedOn: "{date} に外れた",
+    endedOn: "{date} に終わった",
     result: "結果: ",
     droppedResult: "どう外れたか（理由と、置き換わった先）: ",
     movedFrom: "前は{before}",

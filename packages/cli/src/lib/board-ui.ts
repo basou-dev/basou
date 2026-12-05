@@ -1195,7 +1195,10 @@ export const BOARD_HTML = `<!doctype html>
       prose(m.name, 'span')
     ])];
     if (m.closed_on !== null) {
-      parts.push(el('p', { class: 'muted', text: fill(m.state === 'dropped' ? S.course.droppedOn : S.course.closedOn, { date: m.closed_on }) }));
+      // Reached or not is read from the state: a state this basou does not
+      // know says only that the milestone ended.
+      var on = m.state === 'closed' ? S.course.closedOn : m.state === 'dropped' ? S.course.droppedOn : S.course.endedOn;
+      parts.push(el('p', { class: 'muted', text: fill(on, { date: m.closed_on }) }));
     }
     if (m.why !== null) parts.push(el('p', null, [S.course.why, prose(m.why, 'span')]));
     if (m.done_when !== null) {

@@ -1740,7 +1740,7 @@ describe("basou view: the board page", () => {
                 closed_on: "2026-09-30",
                 result: "Done",
               }),
-              m({ id: "n6", name: "Waiting", state: "paused" }),
+              m({ id: "n6", name: "Waiting", state: "paused", closed_on: "2026-09-25" }),
             ],
           },
           {
@@ -1787,6 +1787,9 @@ describe("basou view: the board page", () => {
     expect(text).toContain(S.course.progress.replace("{n}", "2").replace("{met}", "1"));
     expect(text).toContain(S.course.movedFrom.replace("{before}", S.course.conditions.met));
     expect(text).toContain(S.course.droppedOn.replace("{date}", "2026-08-01"));
+    // A state it does not know says only that the milestone ended, not that it was reached.
+    expect(text).toContain(S.course.endedOn.replace("{date}", "2026-09-25"));
+    expect(text).not.toContain(S.course.closedOn.replace("{date}", "2026-09-25"));
     expect(text).toContain(S.course.droppedResult);
     // A state it does not know is drawn as written.
     expect(node.find((n) => n.className === "chip state paused").map((n) => n.textContent)).toEqual(

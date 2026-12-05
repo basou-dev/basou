@@ -108,7 +108,11 @@ export type BoardPageCourse =
     }
   | { status: "none" };
 
-/** How many records before the one drawn the page reads, at most, to find where the course changed. */
+/**
+ * How many records before the one drawn the page compares, at most, to find
+ * where the current and next milestones changed, or whether a record before
+ * 1.6.0 dropped a course. It reads one more, to tell whether there is one.
+ */
 export const COURSE_LOOKBACK = 50;
 
 /** The release from which a record can hold a course. */
@@ -116,8 +120,8 @@ const COURSE_SINCE = { major: 1, minor: 6 };
 
 /**
  * Whether a basou of this version can hold a course in the records it
- * writes: false for one before 1.6.0, and for a version not written as
- * `major.minor`.
+ * writes: false for one before 1.6.0, and for a version that does not begin
+ * with `major.minor.` (`1.6` alone is false).
  */
 export function holdsCourse(version: string | undefined): boolean {
   const m = /^(\d+)\.(\d+)\./.exec(version ?? "");

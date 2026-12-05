@@ -1179,8 +1179,8 @@ later one is added.
 | `observed` | as the input, with its default |
 | `cells` | as the input |
 | `prose` | as the input, with its defaults |
-| `judged_by` | as the input |
 | `course` | as the input, when it gives one (Since basou 1.6.0); absent otherwise |
+| `judged_by` | as the input |
 | `axis_review` | as the input, with its default |
 | `order_anomalies` | the stages left behind ([4.5](#45-order_anomalies)) |
 

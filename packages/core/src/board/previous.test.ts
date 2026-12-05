@@ -271,6 +271,22 @@ describe("readPreviousRecords: the last record that holds a course", () => {
     });
   });
 
+  it("keeps the last review it found while it reads back for the course, up to a record it cannot read too", async () => {
+    await place(`${A}.json`, record({ ...by("1.6.0"), course: COURSE }));
+    await place(`${B}.json`, record({ ...by("1.5.0"), axis_review: REVIEW }));
+    await place(`${C}.json`, record({ ...by("1.5.0"), axis_review: REVIEW }));
+    const read = await readPreviousRecords(records, { course: true });
+    expect(read.lastReview).toMatchObject({ status: "found", id: C });
+    expect(read.lastCourse).toMatchObject({ status: "found", id: A });
+    await place(`${B}.json`, "{ not json");
+    const past = await readPreviousRecords(records, { course: true });
+    expect(past.lastReview).toMatchObject({ status: "found", id: C });
+    expect(past.lastCourse).toEqual({
+      status: "unreadable",
+      reason: `the record ${B} could not be read as JSON`,
+    });
+  });
+
   it("never takes a record it cannot read as no course, nor reads past it", async () => {
     await place(`${A}.json`, record({ ...by("1.6.0"), course: COURSE }));
     await place(`${B}.json`, "{ not json");

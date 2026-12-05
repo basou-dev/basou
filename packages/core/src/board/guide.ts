@@ -462,7 +462,9 @@ function recordsLine(input: BoardGuideInput, recordCount: number): string {
 // them: the current and the next, by stream when one is named.
 function courseLine(previous: BoardPreviousRecords): string {
   const last = previous.lastCourse;
-  if (last === undefined || last.status === "none") return "no record holds milestones yet";
+  if (last === undefined || last.status === "none") {
+    return "none to carry over: no record holds milestones, or a record written by basou 1.6.0 or later left them out after the last that held them";
+  }
   if (last.status === "unreadable") {
     return `the records could not be read back to the last that holds milestones (${shown(last.reason)})`;
   }
