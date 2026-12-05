@@ -278,6 +278,30 @@ function input(digest: string, first: boolean): Record<string, unknown> {
       operator_turns: [{ text: "Decide", source: "decision_01HXABCDEF1234567890ABCD01" }],
       footnotes: ["measured"],
     },
+    // Every key a milestone and a condition take, in the second record.
+    ...(first
+      ? {}
+      : {
+          course: [
+            {
+              id: "n1",
+              name: "First",
+              state: "closed",
+              stream: "Main",
+              closed_on: "2026-05-01",
+              result: "Reached",
+              source: "a decision",
+            },
+            {
+              id: "n2",
+              name: "Second",
+              state: "current",
+              why: "Because",
+              done_when: [{ text: "It runs", state: "unverified", note: "the operator" }],
+              source: "a task",
+            },
+          ],
+        }),
     judged_by: { model: "New Model", self_reported: true },
     axis_review: first ? { triggers: ["b", "d"], summary: "the first review" } : null,
   };
@@ -390,7 +414,7 @@ const MEASURE_JSON_SHAPE: string[] = [
   "trail: {decisions_all, decisions_live, tracks_open}",
 ];
 
-// What basou board record --json prints (board.md, 3.6).
+// What basou board record --json prints (board.md, 3.7).
 const RECORD_JSON_SHAPE: string[] = [
   "(top): {complete, diff, dry_run, not_found, order_anomalies, record}",
   "diff.cells[]: {after, before, lane, stage}",
@@ -409,9 +433,11 @@ const RECORD_JSON_SHAPE: string[] = [
 
 // What a record holds (board.md, 4).
 const RECORD_FILE_SHAPE: string[] = [
-  "(top): {axis_review, cells, declaration, judged_by, measure, observed, order_anomalies, prose, record_version, recorded_at, recorded_with}",
+  "(top): {axis_review, cells, course, declaration, judged_by, measure, observed, order_anomalies, prose, record_version, recorded_at, recorded_with}",
   "axis_review: {summary, triggers}",
   "cells[]: {lane, reason, stage, state, unconfirmed}",
+  "course[].done_when[]: {note, state, text}",
+  "course[]: {closed_on, done_when, id, name, result, source, state, stream, why}",
   "declaration.axis.seed_review: {date, model}",
   "declaration.axis: {review_due_days, seed_review, version}",
   "declaration.components.*: {lane, marker, note}",

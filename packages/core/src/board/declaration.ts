@@ -49,7 +49,9 @@ export const BOARD_DEFAULT_AT = "worktree";
  */
 export const BOARD_DEFAULT_CAPTURE_GROUP = 1;
 
-const ID_PATTERN = /^[a-z][a-z0-9_-]*$/;
+/** An id of a board: a lowercase letter, then only a-z, 0-9, '_' and '-'. */
+export const BOARD_ID_PATTERN = /^[a-z][a-z0-9_-]*$/;
+const ID_PATTERN = BOARD_ID_PATTERN;
 // From version 3, a measure's id, and an observation's key, may be words of
 // that shape joined by '.'. Not ':' or '/': the guide names working files by
 // a key.

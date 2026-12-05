@@ -385,11 +385,15 @@ const BOARD_YAML_SHAPES: Record<string, string[]> = {
 
 // What basou board record takes (board.md, 3).
 const RECORD_INPUT_SHAPE: string[] = [
-  "(top): {axis_review?, cells, judged_by, measure_digest, observed?, prose}",
+  "(top): {axis_review?, cells, course?, judged_by, measure_digest, observed?, prose}",
   "axis_review.triggers[] = a | b | c | d | e",
   "axis_review: {summary, triggers}",
   "cells[].state = done | part | blocked | shelved | none | unverified",
   "cells[]: {lane, reason?, stage, state, unconfirmed?}",
+  "course[].done_when[].state = met | not_met | unverified",
+  "course[].done_when[]: {note?, state, text}",
+  "course[].state = closed | dropped | current | next",
+  "course[]: {closed_on?, done_when?, id, name, result?, source, state, stream?, why?}",
   "judged_by.self_reported = true",
   "judged_by: {model, self_reported}",
   "observed.*: {error?, observed_at, source, value}",

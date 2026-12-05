@@ -15,7 +15,7 @@
 > limits, how the digest is computed from what it covers, the board page of
 > `basou view`, and what `@basou/core` exports for the board.
 >
-> This page describes the shapes of basou 1.2.0: `board_version` 4 and
+> This page describes the shapes of basou 1.6.0: `board_version` 4 and
 > `record_version` 3. A later release adds to them only as compatibility.md
 > allows: a new key or kind of `board.yaml`, or a new value of `kind`,
 > `pick`, `of`, `on_missing` or `status`, comes with a new `board_version`;
@@ -48,7 +48,7 @@ Conventions on this page:
   a component's kind, or a key of `integrity.by_status` or
   `review_gaps.by_verdict`; [What may grow](#7-what-may-grow)), or a key of
   the record's input, which is not `board.yaml` and so has no
-  `board_version` (a cell's `unconfirmed`). A basou before that release does
+  `board_version` (a cell's `unconfirmed`, `course`). A basou before that release does
   not know it: it refuses it in the record's input, where the input can hold
   it, and reads a record that holds it. **Until basou x.y** names the
   first release that no longer gives a key of `review_gaps.by_verdict`,
@@ -913,6 +913,10 @@ last, as `JSON.parse` reads it.
     "operator_turns": [{ "text": "Register the package name", "source": "task_<26 characters>" }],
     "footnotes": []
   },
+  "course": [
+    { "id": "n3", "name": "Sort the planned tasks", "state": "closed", "closed_on": "2026-10-16", "result": "Every task has a place", "source": "docs/plan.md, section 4" },
+    { "id": "n4", "name": "Records that are right", "state": "current", "done_when": [{ "text": "A release carries the fixes", "state": "not_met" }], "source": "decision_<26 characters>" }
+  ],
   "judged_by": { "model": "<the model's name>", "self_reported": true },
   "axis_review": null
 }
@@ -924,6 +928,7 @@ last, as `JSON.parse` reads it.
 | `observed` | no | `{}` | the observations, by key ([3.2](#32-observed)) |
 | `cells` | yes | | every lane at every stage ([3.3](#33-cells)) |
 | `prose` | yes | | the words of the record ([3.4](#34-prose)) |
+| `course` | no (Since basou 1.6.0) | none: a record of an input that leaves it out holds none | the milestones the operator decided ([3.6](#36-course)) |
 | `judged_by` | yes | | `{ model, self_reported }` ([3.5](#35-judged_by-and-axis_review)) |
 | `axis_review` | no | `null` | `null`, or the axis review this record holds ([3.5](#35-judged_by-and-axis_review)) |
 
@@ -942,14 +947,16 @@ In this order, and nothing is written when any step refuses:
    `prose.lanes`, or one the input should not have), is held against the
    names of the other workspaces `~/.basou/portfolio.yaml` registers, and an
    input that names one is refused, saying where and never which. The values
-   at `measure_digest`, each `observed_at`, each cell's `state` and the axis
-   review's `triggers`, held to shapes of their own, are not looked at. (With no portfolio there is nothing
+   at `measure_digest`, each `observed_at`, each cell's `state`, the axis
+   review's `triggers`, and each milestone's `state` and each condition's
+   `state` in `course`, held to shapes of their own, are not looked at. (With no portfolio there is nothing
    to check against; one that cannot be read is said to be so on stderr, and
    the input goes on unchecked.)
 4. **Its shape, and the declaration.** An unknown key is refused at every
    level but the keys of `observed` and of `prose.lanes`, each observation's
    value is held against its kind's shape ([2.7](#27-observe), from basou
-   0.72.0), and every problem found is listed at once.
+   0.72.0), `course` is held to what [3.6](#36-course) says (from basou
+   1.6.0), and every problem found is listed at once.
 5. **The digest.** The board is measured again, as the model of
    `judged_by.model`, and the record is refused unless the digest is
    `measure_digest`: something measured, or `board.yaml`, changed since the
@@ -1074,7 +1081,66 @@ A record with an `axis_review` is the last review that the triggers (b) and
 (c) count from. A later release may add a trigger ([What may
 grow](#7-what-may-grow)).
 
-### 3.6 What `basou board record --json` prints
+### 3.6 `course`
+
+Since basou 1.6.0. The milestones the operator decided, as they stand on the
+day of the record: a copy of the operator's rulings, which each milestone's
+`source` names. basou keeps them in the order written and checks no order
+among them. The order means something only among the milestones of one
+stream (it says which comes after which there); across streams basou gives
+it no meaning.
+
+| Key of a milestone | Required | Holds |
+|---|---|---|
+| `id` | yes | an id, given once in the list. Within one board, the same id names the same milestone in every record: basou does not check this across records, and the board page relies on it to mark what moved |
+| `name` | yes | a non-empty string |
+| `state` | yes | `closed`, `dropped`, `current` or `next` |
+| `stream` | no | the name of the stream the milestone is of: a non-empty string with no white space at either end or twice in a row, no control character, no character that does not show (the zero-width and direction marks, the line and paragraph separators, the bidirectional controls, the word joiner and the invisible operators, the Arabic letter mark, and the byte order mark), and in Unicode normalization form C. Milestones are of one stream when their names are the same string; basou does not normalize them, and a difference that shows (letter case, a full-width letter, other words) makes another stream. A milestone without one is of no named stream; a milestone is of at most one stream |
+| `why` | no | a non-empty string |
+| `done_when` | no | a non-empty list of the conditions of its end, each `{ text, state, note }` (an empty list is refused: leave it out when there is none) |
+| `done_when[].text` | yes | a non-empty string |
+| `done_when[].state` | yes | `met`, `not_met` or `unverified` |
+| `done_when[].note` | for `unverified` | a non-empty string; for `unverified`, who or what could confirm the condition |
+| `closed_on` | for `closed` and `dropped`, and refused for any other state | a date: the day the milestone ended (the day it was reached, or the day it was dropped), in the board's time zone. A day after the day of the record, in the board's time zone, is refused; where no time zone can be named (the board declares none, and the host's has no name) the day is not checked. A board that declares no `effort.time_zone` counts the day in the host's, which differs from host to host |
+| `result` | for `closed` and `dropped`, and refused for any other state | a non-empty string: what came of it; for `dropped`, why, and what replaced it |
+| `source` | yes | a non-empty string: where the milestone was decided |
+
+What each state of a milestone means:
+
+| State | Means |
+|---|---|
+| `closed` | the operator closed it as reached; a condition may be left not met |
+| `dropped` | it stopped being current or next without being reached: given up, replaced by another, split, or put back for later. `result` says which |
+| `current` | a milestone being worked toward now |
+| `next` | a milestone to come after the current ones |
+
+Whether a milestone was reached is read from `state`, never from whether
+it has a `closed_on`. A later release may give a state that ends a
+milestone, and it may take `closed_on` and `result` too. basou holds no
+order of moves among the states: a milestone dropped in one record may be
+next in a later one. basou does not hold a condition's state against its
+milestone's: a `dropped` milestone may have every condition met, and a
+`closed` one a condition not met. Nor does it hold a number: none, one or
+more milestones may be current or next, in each stream.
+
+What each state of a condition means: `met`, the condition is met;
+`not_met`, it is not; `unverified`, it cannot be confirmed from where the
+board is judged, and the `note` says who or what could confirm it.
+
+An empty `course` is refused: leave it out when there is no milestone. A
+record of an input that leaves it out holds no `course`, and no default is
+filled in. A basou before 1.6.0 refuses `course` in the input, and reads a
+record that holds it without drawing it. `course` is not covered by the
+digest, and the `diff` of `basou board record --json` does not list it.
+
+A later release may give a state of a milestone, or of a condition, of its
+own ([What may grow](#7-what-may-grow)). The board page groups milestones
+as current, next, closed and dropped; a milestone of a state it does not
+know is drawn with the state as written, in none of these four groups, and
+a condition of a state it does not know is drawn as written and counted
+neither as met nor as not met.
+
+### 3.7 What `basou board record --json` prints
 
 | Key | Holds |
 |---|---|
@@ -1113,6 +1179,7 @@ later one is added.
 | `observed` | as the input, with its default |
 | `cells` | as the input |
 | `prose` | as the input, with its defaults |
+| `course` | as the input, when it gives one (Since basou 1.6.0); absent otherwise |
 | `judged_by` | as the input |
 | `axis_review` | as the input, with its default |
 | `order_anomalies` | the stages left behind ([4.5](#45-order_anomalies)) |
@@ -1146,10 +1213,10 @@ record.declaration)` (exported from `@basou/core`, which is not a guaranteed
 surface either), for a record written by basou 0.68.2 or later; an earlier
 basou's digest did not cover the declaration.
 
-### 4.4 `observed`, `cells`, `prose`, `judged_by` and `axis_review`
+### 4.4 `observed`, `cells`, `prose`, `course`, `judged_by` and `axis_review`
 
 As the input gave them ([3](#3-the-records-input)), with their defaults
-filled in.
+filled in. `course` is held only when the input gives it ([3.6](#36-course)).
 
 ### 4.5 `order_anomalies`
 
@@ -1593,6 +1660,9 @@ in compatibility.md allows:
   - an axis review's `triggers` ([3.5](#35-judged_by-and-axis_review)), and
     the `trigger` under `axis.reasons` and `axis.unjudged`
     ([5.11](#511-axis));
+  - a milestone's `state` and a condition's `state` in `course`
+    ([3.6](#36-course)), each Since basou 1.6.0: in the record's input and
+    in a record's `course`;
   - a component's `kinds` ([2.8](#28-components)), under
     `components.found`;
   - what a later `board_version` adds: its number, the values of its keys,

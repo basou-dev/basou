@@ -531,7 +531,9 @@ Within `1.x`:
    refuse a judgement only because of what was added.
 4. **Some values may grow:** a cell's `state`; an axis review's `triggers`,
    and the `trigger` under `axis.reasons` and `axis.unjudged`; a
-   component's `kinds`; and what a later `board_version` adds (2) — its
+   component's `kinds`; a milestone's `state` and a condition's `state` in
+   the record's `course` (from basou 1.6.0); and what a later
+   `board_version` adds (2) — its
    number, the values of its keys, and the values a new kind gives, which a
    record's `declaration` and `measure` then hold. A value never changes
    meaning: board.md says what each one means, and from which release.

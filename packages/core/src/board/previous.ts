@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { isUlidBody } from "../ids/ulid.js";
 import { findErrorCode } from "../lib/error-codes.js";
+import { holdsCourse } from "./course.js";
 import { BOARD_RECORD_VERSIONS } from "./record.js";
 
 // The record versions this reader reads: every version a record has had
@@ -58,6 +59,14 @@ export type BoardPreviousRecords = {
   /** The last record with an axis review, the previous one or one before it. */
   lastReview: PreviousOutcome<{ id: string; record: ReadBoardRecord }>;
   /**
+   * The last record that holds a `course`, the previous one or one before it:
+   * a record written by a basou before 1.6.0, which cannot hold one, does not
+   * end the course the records before it hold, while one written by a basou
+   * that can and leaves it out does (none is found). Only when asked for
+   * ({@link readPreviousRecords}): finding it may read every record.
+   */
+  lastCourse?: PreviousOutcome<{ id: string; record: ReadBoardRecord }>;
+  /**
    * The entries named as a record that are not a regular file (a symlink, a
    * directory), passed over, by name. Absent or empty when there is none.
    */
@@ -99,6 +108,7 @@ export function recordEntries(entries: readonly RecordDirEntry[]): {
 export const NO_PREVIOUS_RECORDS: BoardPreviousRecords = {
   last: { status: "none" },
   lastReview: { status: "none" },
+  lastCourse: { status: "none" },
 };
 
 /**
@@ -107,9 +117,20 @@ export const NO_PREVIOUS_RECORDS: BoardPreviousRecords = {
  * temporary one, a copy) is passed over, and so is an entry named as a record
  * that is not a regular file, which is listed in `passedOver`. A record that
  * cannot be read is never taken as no record: what it alone would tell is
- * then unknown, and so is anything before it.
+ * then unknown, and so is anything before it. With `course`, it also looks
+ * for the last record that holds a course, which may read every record.
  */
-export async function readPreviousRecords(recordsDir: string): Promise<BoardPreviousRecords> {
+export async function readPreviousRecords(
+  recordsDir: string,
+  options: { course?: boolean } = {},
+): Promise<BoardPreviousRecords> {
+  const read = await readRecords(recordsDir, options.course === true);
+  if (options.course === true) return read;
+  const { lastCourse: _lastCourse, ...rest } = read;
+  return rest;
+}
+
+async function readRecords(recordsDir: string, withCourse: boolean): Promise<BoardPreviousRecords> {
   let entries: RecordDirEntry[];
   try {
     const entry = await lstat(recordsDir);
@@ -118,31 +139,63 @@ export async function readPreviousRecords(recordsDir: string): Promise<BoardPrev
       return {
         last: { status: "unreadable", reason },
         lastReview: { status: "unreadable", reason },
+        lastCourse: { status: "unreadable", reason },
       };
     }
     entries = await readdir(recordsDir, { withFileTypes: true });
   } catch (error: unknown) {
     if (findErrorCode(error, "ENOENT")) return NO_PREVIOUS_RECORDS;
     const reason = "the records/ beside the board could not be read";
-    return { last: { status: "unreadable", reason }, lastReview: { status: "unreadable", reason } };
+    return {
+      last: { status: "unreadable", reason },
+      lastReview: { status: "unreadable", reason },
+      lastCourse: { status: "unreadable", reason },
+    };
   }
   const { ids, passedOver } = recordEntries(entries);
   const said = passedOver.length === 0 ? {} : { passedOver };
 
-  let last: BoardPreviousRecords["last"] = { status: "none" };
+  type Found = BoardPreviousRecords["last"];
+  let last: Found = { status: "none" };
+  let lastReview: Found = { status: "none" };
+  let lastCourse: Found = { status: "none" };
+  // A record that leaves the course out, written by a basou that can hold
+  // one: no course holds from it on, so none before it is looked for.
+  let courseLeftOut = false;
   for (let i = ids.length - 1; i >= 0; i--) {
     const id = ids[i] as string;
     const read = await readBoardRecordFile(recordsDir, id);
     if (!read.ok) {
       const unreadable = { status: "unreadable" as const, reason: read.reason };
-      return { last: last.status === "none" ? unreadable : last, lastReview: unreadable, ...said };
+      return {
+        last: last.status === "none" ? unreadable : last,
+        lastReview: lastReview.status === "none" ? unreadable : lastReview,
+        lastCourse: lastCourse.status === "none" && !courseLeftOut ? unreadable : lastCourse,
+        ...said,
+      };
     }
     if (last.status === "none") last = { status: "found", id, record: read.record };
-    if (read.record.axis_review !== null) {
-      return { last, lastReview: { status: "found", id, record: read.record }, ...said };
+    if (lastReview.status === "none" && read.record.axis_review !== null) {
+      lastReview = { status: "found", id, record: read.record };
     }
+    if (lastCourse.status === "none" && !courseLeftOut) {
+      if (Object.hasOwn(read.record, "course")) {
+        lastCourse = { status: "found", id, record: read.record };
+      } else if (holdsCourse(basouOf(read.record))) {
+        courseLeftOut = true;
+      }
+    }
+    const courseDone = !withCourse || lastCourse.status === "found" || courseLeftOut;
+    if (lastReview.status === "found" && courseDone) break;
   }
-  return { last, lastReview: { status: "none" }, ...said };
+  return { last, lastReview, lastCourse, ...said };
+}
+
+// The version of basou that wrote a record, as it says.
+function basouOf(record: ReadBoardRecord): string | undefined {
+  const by = (record as { recorded_with?: unknown }).recorded_with;
+  const basou = isRecord(by) ? by.basou : undefined;
+  return typeof basou === "string" ? basou : undefined;
 }
 
 /** Read the record named `id` in a records directory, or say why it cannot be read. */

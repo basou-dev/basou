@@ -1179,3 +1179,214 @@ describe("parseRecordInput: a part cell's unconfirmed", () => {
     ]);
   });
 });
+
+describe("parseRecordInput: the course", () => {
+  const NOW = new Date("2026-12-05T03:00:00.000Z");
+  const closed = {
+    id: "n3",
+    name: "Sort the planned tasks",
+    state: "closed",
+    closed_on: "2026-12-04",
+    result: "Every task has a place",
+    source: "the plan, section 4",
+  };
+  const current = {
+    id: "n4",
+    name: "Records that are right",
+    state: "current",
+    stream: "Product",
+    why: "A wrong record breaks trust",
+    done_when: [
+      { text: "Each item has a place", state: "met", note: "eight shipped" },
+      { text: "A release carries them", state: "not_met" },
+      { text: "Every host runs it", state: "unverified", note: "only the operator can check" },
+    ],
+    source: "a decision",
+  };
+  // null: parsed with no time of the record.
+  const parse = (course: unknown, now: Date | null = NOW) =>
+    parseRecordInput(input({ course }), declaration(), now === null ? {} : { now });
+  const refusedCourse = (course: unknown, now: Date | null = NOW) => {
+    const result = parse(course, now);
+    if (result.ok) throw new Error("accepted");
+    return result.errors;
+  };
+
+  it("takes a course of every state as written, in its order, and keeps it in the record after the prose", () => {
+    const course = [
+      closed,
+      { ...closed, id: "n2", state: "dropped", result: "Split into two others" },
+      current,
+      { id: "n5", name: "Now and next", state: "next", source: "a task" },
+    ];
+    const parsed = parse(course);
+    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+    expect(parsed.input.course).toEqual(course);
+    const r = buildRecord({
+      declaration: declaration(),
+      measurement: { digest: DIGEST } as BoardMeasurement,
+      recordInput: parsed.input,
+      recordedAt: NOW,
+      recordedWith: { basou: "0.0.0-test", build: null },
+    });
+    expect(Object.keys(r).slice(Object.keys(r).indexOf("prose"))).toEqual([
+      "prose",
+      "course",
+      "judged_by",
+      "axis_review",
+      "order_anomalies",
+    ]);
+    expect(r.course).toEqual(course);
+  });
+
+  it("leaves the course out of the record when the input gives none, and fills in no default", () => {
+    const parsed = parseRecordInput(input(), declaration(), { now: NOW });
+    if (!parsed.ok) throw new Error(parsed.errors.join("\n"));
+    expect(Object.hasOwn(parsed.input, "course")).toBe(false);
+    const r = buildRecord({
+      declaration: declaration(),
+      measurement: { digest: DIGEST } as BoardMeasurement,
+      recordInput: parsed.input,
+      recordedAt: NOW,
+      recordedWith: { basou: "0.0.0-test", build: null },
+    });
+    expect(Object.hasOwn(r, "course")).toBe(false);
+  });
+
+  it("refuses an empty course, an empty list of conditions and a key it does not know, a previous among them", () => {
+    expect(refusedCourse([])).toEqual([
+      "course: must hold at least one milestone: leave course out when there is none",
+    ]);
+    expect(refusedCourse([{ ...current, done_when: [] }])).toEqual([
+      "course[0].done_when: must hold at least one condition: leave done_when out when there is none",
+    ]);
+    expect(refusedCourse([{ ...current, previous: { id: "n4" } }])).toEqual([
+      "course[0]: unknown key 'previous'",
+    ]);
+    expect(
+      refusedCourse([{ ...current, done_when: [{ text: "x", state: "met", why: "y" }] }]),
+    ).toEqual(["course[0].done_when[0]: unknown key 'why'"]);
+  });
+
+  it("refuses a state or a condition's state it does not know, an id out of the board's rule, and a name or a source left out", () => {
+    expect(refusedCourse([{ ...current, state: "done" }])).toEqual([
+      "course[0].state: must be one of closed, dropped, current, next",
+    ]);
+    expect(refusedCourse([{ ...current, done_when: [{ text: "x", state: "part" }] }])).toEqual([
+      "course[0].done_when[0].state: must be one of met, not_met, unverified",
+    ]);
+    expect(refusedCourse([{ ...current, id: "N4" }])).toEqual([
+      "course[0].id: must start with a lowercase letter and use only a-z, 0-9, '_' and '-'",
+    ]);
+    const { name: _name, source: _source, ...bare } = current;
+    expect(refusedCourse([bare])).toEqual([
+      "course[0].name: Invalid input: expected string, received undefined",
+      "course[0].source: Invalid input: expected string, received undefined",
+    ]);
+  });
+
+  it("refuses an id given twice, an ended milestone without its day or result, and either on one not ended", () => {
+    expect(refusedCourse([current, { ...current, state: "next" }])).toEqual([
+      "course[1].id: 'n4' is given more than once",
+    ]);
+    const { closed_on: _on, result: _result, ...open } = closed;
+    expect(refusedCourse([{ ...open, state: "dropped" }])).toEqual([
+      "course[0].closed_on: a milestone that is dropped needs one",
+      "course[0].result: a milestone that is dropped needs one",
+    ]);
+    expect(refusedCourse([{ ...current, closed_on: "2026-12-01", result: "early" }])).toEqual([
+      "course[0].closed_on: only a closed or dropped milestone takes one",
+      "course[0].result: only a closed or dropped milestone takes one",
+    ]);
+  });
+
+  it("refuses an unverified condition without a note, and takes a note on a condition of any state", () => {
+    expect(
+      refusedCourse([{ ...current, done_when: [{ text: "x", state: "unverified" }] }]),
+    ).toEqual([
+      "course[0].done_when[0].note: a condition that is unverified needs a note saying who or what could confirm it",
+    ]);
+    const parsed = parse([
+      { ...current, done_when: [{ text: "x", state: "not_met", note: "two of three" }] },
+    ]);
+    expect(parsed.ok).toBe(true);
+  });
+
+  it("refuses a day it ended on that is not a date or is after the day of the record in the board's time zone", () => {
+    expect(refusedCourse([{ ...closed, closed_on: "2026-02-30" }])).toEqual([
+      "course[0].closed_on: must be a calendar date written as YYYY-MM-DD",
+    ]);
+    expect(refusedCourse([{ ...closed, closed_on: "2026-12-06" }])).toEqual([
+      "course[0].closed_on: 2026-12-06 is after the day of the record (2026-12-05) in the board's time zone",
+    ]);
+    expect(parse([{ ...closed, closed_on: "2026-12-05" }]).ok).toBe(true);
+    // Without the time of the record, no day is held against it.
+    expect(parse([{ ...closed, closed_on: "2026-12-06" }], null).ok).toBe(true);
+  });
+
+  it("holds the day it ended on against the day of the record in the zone the board declares, not the host's or UTC", () => {
+    const zoned = (time_zone: string): BoardDeclaration => {
+      const d = declaration();
+      return { ...d, effort: { ...d.effort, time_zone } };
+    };
+    const at = (time_zone: string, now: Date, closed_on: string) =>
+      parseRecordInput(input({ course: [{ ...closed, closed_on }] }), zoned(time_zone), { now });
+    // 12:00 UTC is already 2026-12-06 at UTC+14, and still 2026-12-05 from
+    // UTC-12 to UTC+11; 03:00 UTC is still 2026-12-04 at UTC-11, and already
+    // 2026-12-05 from UTC-3 to UTC+14. Whatever the host's zone, one of the
+    // two would go the other way if its day were taken.
+    expect(at("Pacific/Kiritimati", new Date("2026-12-05T12:00:00.000Z"), "2026-12-06").ok).toBe(
+      true,
+    );
+    const behind = at("Pacific/Pago_Pago", new Date("2026-12-05T03:00:00.000Z"), "2026-12-05");
+    if (behind.ok) throw new Error("accepted");
+    expect(behind.errors).toEqual([
+      "course[0].closed_on: 2026-12-05 is after the day of the record (2026-12-04) in the board's time zone",
+    ]);
+  });
+
+  it("does not hold the day it ended on against the day of the record where no time zone can be named", () => {
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+      .mockReturnValue({ timeZone: undefined } as unknown as Intl.ResolvedDateTimeFormatOptions);
+    try {
+      expect(parse([{ ...closed, closed_on: "2026-12-06" }]).ok).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // Characters written by their code, so that the source stays ASCII.
+  const ch = (...codes: number[]) => String.fromCharCode(...codes);
+
+  it("takes a stream's name as written, a difference that shows included", () => {
+    const fullWidthP = `${ch(0xff30)}roduct`;
+    const japanese = ch(0x88fd, 0x54c1, 0x306e, 0x6d41, 0x308c);
+    for (const stream of ["Product", "Two words", fullWidthP, "product", japanese]) {
+      const parsed = parse([{ ...current, stream }]);
+      if (!parsed.ok) throw new Error(`${stream}: ${parsed.errors.join("\n")}`);
+      expect(parsed.input.course?.[0]?.stream).toBe(stream);
+    }
+  });
+
+  it("refuses a stream's name that would differ unseen from one that looks the same", () => {
+    const hidden = "must not contain a control character or a character that does not show";
+    const cases: [string, string][] = [
+      [" ", "must be a non-empty string"],
+      [" Product", "must not start or end with white space"],
+      [`Product${ch(0x3000)}`, "must not start or end with white space"],
+      ["Two  words", "must not hold white space twice in a row"],
+      [`Two${ch(0x3000)} words`, "must not hold white space twice in a row"],
+      [`Two${ch(0x09)}words`, hidden],
+      [`Two${ch(0x0a)}words`, hidden],
+      [`Pro${ch(0x200b)}duct`, hidden],
+      [`Pro${ch(0x85)}duct`, hidden],
+      [`Caf${ch(0x65, 0x301)}`, "must be in Unicode normalization form C (NFC)"],
+    ];
+    for (const [stream, why] of cases) {
+      expect(refusedCourse([{ ...current, stream }]), JSON.stringify(stream)).toEqual([
+        `course[0].stream: ${why}`,
+      ]);
+    }
+  });
+});
