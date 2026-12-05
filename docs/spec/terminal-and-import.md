@@ -147,17 +147,36 @@ transcript was not there yet) is re-derived in place on the next import even
 though its transcript did not change. Two such sessions are left as they are,
 copies included: one whose transcript added no command, file change or
 decision of its own, and one imported before basou recorded the source's byte
-size, which waits for `--force` as above. This is the one case in which an
-in-place re-import drops events it derived before: the events from before the
-session's new start go, the session id and the ids of its other events are
-kept, and an event from the session's own time that the re-derivation does not
-reproduce still refuses the re-import. The import counts these sessions among
-the re-imported ones and says how many of them dropped copies, and so does
-`basou refresh`. A re-import, with `--force` too, does not take back records
+size, which waits for `--force` as above. This is one of the two cases in
+which an in-place re-import drops events it derived before: the events from
+before the session's new start go, the session id and the ids of its other
+events are kept, and an event from the session's own time that the
+re-derivation does not reproduce still refuses the re-import, unless it is a
+file change of the kind the next paragraph describes. The import counts these
+sessions among the re-imported ones and says how many of them dropped copies,
+and so does `basou refresh`. A re-import, with `--force` too, does not take back records
 from before the start of the session an earlier import made from the same
 transcript, so a fork's copies stay out after the older transcript is deleted.
 A fork imported with its copies whose older transcript was deleted before it
 could be re-derived cannot be told apart from an original, and keeps them.
+
+The other case is a file change from an editing call that did not write the
+file as far as the transcript shows. Since 1.5.0 a `file_changed` event is
+derived only from a call whose result arrived without an error
+([`file_changed.change_type`](schemas.md#file_changedchange_type)); an earlier
+basou derived one from every call, including one that failed and one whose
+result had not arrived yet. When such a session is re-derived in place (its
+transcript grew, or it held copies), a prior file change the re-derivation
+leaves out for this reason goes: one for each call it left out with the same
+time, path and change type. Any other derived event it does not reproduce
+still refuses the re-import. The import and `basou refresh` say how many file
+changes went, counting events rather than sessions as the copies' count does:
+`basou import claude-code --json` carries it as `dropped_file_changes_count`,
+and `basou refresh --json` as `droppedFileChangesCount` on the import's result.
+Two such sessions keep them: one whose transcript does not change, which is not
+re-derived, and one with no command or decision whose every file change came
+from such a call, which now derives nothing and is left as it is, like a fork
+that added no action of its own.
 
 The birth times are read from the files on every import, and they can change
 after one (the transcripts are restored from a backup, or copied to another

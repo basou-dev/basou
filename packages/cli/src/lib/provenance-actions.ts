@@ -48,6 +48,12 @@ export type ImportOutcome =
        * from an older one, and no longer do.
        */
       droppedCopiesCount: number;
+      /**
+       * Summed over `reimportedCount`: the file changes an earlier import
+       * recorded from an editing call whose result was an error or had not
+       * arrived, which the re-import no longer records.
+       */
+      droppedFileChangesCount: number;
       /** Discovered but derived nothing importable (e.g. a source shape the adapter cannot read). */
       skippedNoAction: number;
       skippedAlreadyImported: number;
@@ -214,6 +220,7 @@ async function runImport(
       replacedCount: readCount(json.replaced_count),
       reimportedCount: readCount(json.reimported_count),
       droppedCopiesCount: readCount(json.dropped_copies_count),
+      droppedFileChangesCount: readCount(json.dropped_file_changes_count),
       skippedNoAction: readCount(json.skipped_no_action),
       skippedAlreadyImported: readCount(json.skipped_already_imported),
       skippedLegacyUntracked: readCount(json.skipped_legacy_untracked),

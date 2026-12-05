@@ -354,6 +354,15 @@ export type ReimportOptions = {
    * reproduced still refuses the re-import, as without this option.
    */
   dropDerivedBefore?: string;
+  /**
+   * Events the fresh derivation leaves out on purpose although an earlier
+   * basou derived them (an editing call whose result reported an error or has
+   * not arrived). A prior derived event the fresh derivation does not reproduce
+   * may be dropped, instead of refusing the re-import, when it matches one of
+   * these by the content key the id reuse matches on: each entry allows one
+   * such event. The rest still refuse the re-import.
+   */
+  withheldDerived?: ReadonlyArray<Event>;
 };
 
 /** Result of {@link reimportPreservingId}. */
@@ -369,6 +378,8 @@ export type ReimportResult =
       reusedIdCount: number;
       /** Prior derived events dropped under {@link ReimportOptions.dropDerivedBefore}. */
       droppedCount: number;
+      /** Prior derived events dropped under {@link ReimportOptions.withheldDerived}. */
+      droppedWithheldCount: number;
       /**
        * What the rewrite holds minus what the prior session held: its
        * `decision_recorded` events and its `metrics.output_tokens`. Negative
@@ -383,8 +394,10 @@ export type ReimportResult =
       //   not be preserved, so the re-import was aborted to avoid dropping data
       //   on the atomic rewrite.
       // `prior_derived_dropped`: re-deriving the (grown) source would NOT
-      //   reproduce some prior derived event, so its id would vanish — only
-      //   possible on a non-append-only source change, which is out of scope.
+      //   reproduce some prior derived event, so its id would vanish — possible
+      //   on a non-append-only source change, which is out of scope, or where
+      //   the derivation now leaves out what an earlier one derived and the
+      //   caller did not list it in `withheldDerived`.
       //   Aborted so an id a cross-session `linked_events` may reference is
       //   never silently dropped; `--force` rebuilds from scratch.
       // `prior_chain_broken`: the prior events.jsonl failed hash-chain
@@ -460,21 +473,26 @@ function derivedEventContentKey(event: Event): string {
  *
  * `droppedPriorDerived` is true when a prior derived event was NOT reproduced by
  * the fresh derivation — its id would be dropped. That cannot happen for an
- * append-only growth (the prior derivations all recur); it signals a non-append
- * source change, which the caller treats as out of scope and skips. A middle
- * event that occurred before `dropBeforeMs` is the exception: it is counted in
- * `droppedCount` and does not set the flag (see `dropDerivedBefore`).
+ * append-only growth derived as before (the prior derivations all recur); it
+ * signals a non-append source change, which the caller treats as out of scope
+ * and skips. Two kinds of middle event are the exception, counted rather than
+ * refused: one that occurred before `dropBeforeMs`, in `droppedCount` (see
+ * `dropDerivedBefore`), and one whose content key a `withheld` event carries,
+ * in `droppedWithheldCount`, once per such event (see `withheldDerived`). One
+ * that is both counts in `droppedCount` and uses up no `withheld` event.
  */
 function reuseDerivedIds(
   priorDerived: ReadonlyArray<Event>,
   freshDerived: ReadonlyArray<Event>,
   sessionId: PrefixedId<"ses">,
   dropBeforeMs?: number,
+  withheld: ReadonlyArray<Event> = [],
 ): {
   events: Event[];
   reusedIdCount: number;
   droppedPriorDerived: boolean;
   droppedCount: number;
+  droppedWithheldCount: number;
 } {
   const priorStarted = priorDerived.find((e) => e.type === "session_started");
   const priorEnded = priorDerived.find((e) => e.type === "session_ended");
@@ -520,20 +538,32 @@ function reuseDerivedIds(
     return { ...fresh, id: prefixedUlid("evt"), session_id: sessionId };
   });
   // A prior derived event not consumed above would be DROPPED on the rewrite.
-  // One from before `dropBeforeMs` may go; it is counted, not refused.
+  // One from before `dropBeforeMs` may go, and so may one the fresh derivation
+  // withheld, as many times as it withheld that key; each is counted, not
+  // refused.
+  const withheldByKey = new Map<string, number>();
+  for (const e of withheld) {
+    const key = derivedEventContentKey(e);
+    withheldByKey.set(key, (withheldByKey.get(key) ?? 0) + 1);
+  }
   let droppedCount = 0;
+  let droppedWithheldCount = 0;
   let droppedUnallowed = false;
-  for (const queue of middleByKey.values()) {
+  for (const [key, queue] of middleByKey) {
     for (const e of queue) {
+      const allowance = withheldByKey.get(key) ?? 0;
       if (dropBeforeMs !== undefined && Date.parse(e.occurred_at) < dropBeforeMs) droppedCount++;
-      else droppedUnallowed = true;
+      else if (allowance > 0) {
+        withheldByKey.set(key, allowance - 1);
+        droppedWithheldCount++;
+      } else droppedUnallowed = true;
     }
   }
   const droppedPriorDerived =
     (priorStarted !== undefined && !startedUsed) ||
     (priorEnded !== undefined && !endedUsed) ||
     droppedUnallowed;
-  return { events, reusedIdCount, droppedPriorDerived, droppedCount };
+  return { events, reusedIdCount, droppedPriorDerived, droppedCount, droppedWithheldCount };
 }
 
 /**
@@ -607,11 +637,13 @@ export async function reimportPreservingId(
       reusedIdCount,
       droppedPriorDerived,
       droppedCount,
+      droppedWithheldCount,
     } = reuseDerivedIds(
       priorDerived,
       freshPayload.events,
       sessionId,
       dropBeforeMs === undefined || Number.isNaN(dropBeforeMs) ? undefined : dropBeforeMs,
+      options.withheldDerived,
     );
     if (droppedPriorDerived) {
       // The grown source no longer reproduces some prior derived event, so its
@@ -686,6 +718,7 @@ export async function reimportPreservingId(
       preservedCount: preserved.length,
       reusedIdCount,
       droppedCount,
+      droppedWithheldCount,
       change: {
         decisions: decisions(mergedEvents) - decisions(priorEvents),
         outputTokens:

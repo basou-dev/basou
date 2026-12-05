@@ -7,6 +7,7 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -15,8 +16,12 @@ import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
   basouPaths,
+  type ClaudeTranscriptRecord,
+  claudeTranscriptToImportDerivation,
   createManifest,
   ensureBasouDirectory,
+  importSessionFromJson,
+  readManifest,
   readYamlFile,
   SESSION_OBSERVATION_SCHEMA_VERSION,
   SessionSchema,
@@ -26,7 +31,7 @@ import {
   writeYamlFile,
 } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { doRunImportClaudeCode, doRunImportCodex } from "./import.js";
+import { doRunImportClaudeCode, doRunImportCodex, droppedFileChangesText } from "./import.js";
 import { doRunRefresh } from "./refresh.js";
 
 const execFileAsync = promisify(execFile);
@@ -105,6 +110,16 @@ async function writeTranscript(
   await writeFile(join(dir, `${sessionId}.jsonl`), body);
 }
 
+/** The record that answers an editing call without an error, as Claude Code writes it. */
+function okResult(cwd: string, toolUseId: string, timestamp: string): Record<string, unknown> {
+  return {
+    type: "user",
+    timestamp,
+    cwd,
+    message: { content: [{ type: "tool_result", tool_use_id: toolUseId, content: "ok" }] },
+  };
+}
+
 function actionTranscript(repo: string): Array<Record<string, unknown>> {
   return [
     {
@@ -127,9 +142,12 @@ function actionTranscript(repo: string): Array<Record<string, unknown>> {
       timestamp: "2026-05-10T00:00:02.000Z",
       cwd: repo,
       message: {
-        content: [{ type: "tool_use", name: "Edit", input: { file_path: `${repo}/a.ts` } }],
+        content: [
+          { type: "tool_use", id: "toolu_a", name: "Edit", input: { file_path: `${repo}/a.ts` } },
+        ],
       },
     },
+    okResult(repo, "toolu_a", "2026-05-10T00:00:02.500Z"),
   ];
 }
 
@@ -1255,9 +1273,12 @@ describe("basou import claude-code — scoped re-import of a grown source", () =
         timestamp: "2026-05-10T00:00:02.000Z",
         cwd: repo,
         message: {
-          content: [{ type: "tool_use", name: "Edit", input: { file_path: `${repo}/a.ts` } }],
+          content: [
+            { type: "tool_use", id: "toolu_a", name: "Edit", input: { file_path: `${repo}/a.ts` } },
+          ],
         },
       },
+      okResult(repo, "toolu_a", "2026-05-10T00:00:02.500Z"),
     ]);
     await doRunImportClaudeCode({ all: true }, { cwd: repo, claudeProjectsDir: getProjectsRoot() });
 
@@ -1806,7 +1827,7 @@ describe("basou import claude-code: forked transcripts", () => {
     );
   });
 
-  it("refresh --json holds no more than before: what a re-import took out is not on its result", async () => {
+  it("refresh --json carries counts only: how a re-import moved the decisions and output tokens is not on its result", async () => {
     const out = await refreshAfterFork(true);
     const json = JSON.parse(out.slice(out.indexOf("{"))) as Record<string, Record<string, unknown>>;
     expect(json.claudeCode?.reimportedCount).toBe(1);
@@ -1818,6 +1839,7 @@ describe("basou import claude-code: forked transcripts", () => {
         "replacedCount",
         "reimportedCount",
         "droppedCopiesCount",
+        "droppedFileChangesCount",
         "skippedNoAction",
         "skippedAlreadyImported",
         "skippedLegacyUntracked",
@@ -2279,19 +2301,33 @@ describe("basou import claude-code (cross-project boundary warning)", () => {
           timestamp: "2026-05-10T00:00:01.000Z",
           cwd: repo,
           message: {
-            content: [{ type: "tool_use", name: "Edit", input: { file_path: `${repo}/in.ts` } }],
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_in",
+                name: "Edit",
+                input: { file_path: `${repo}/in.ts` },
+              },
+            ],
           },
         },
+        okResult(repo, "toolu_in", "2026-05-10T00:00:01.500Z"),
         {
           type: "assistant",
           timestamp: "2026-05-10T00:00:02.000Z",
           cwd: repo,
           message: {
             content: [
-              { type: "tool_use", name: "Edit", input: { file_path: `${outside}/blog.ts` } },
+              {
+                type: "tool_use",
+                id: "toolu_out",
+                name: "Edit",
+                input: { file_path: `${outside}/blog.ts` },
+              },
             ],
           },
         },
+        okResult(repo, "toolu_out", "2026-05-10T00:00:02.500Z"),
       ]);
       const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       await doRunImportClaudeCode(
@@ -2326,9 +2362,12 @@ describe("basou import claude-code (cross-project boundary warning)", () => {
         timestamp: "2026-05-10T00:00:01.000Z",
         cwd: repo,
         message: {
-          content: [{ type: "tool_use", name: "Edit", input: { file_path: forged } }],
+          content: [
+            { type: "tool_use", id: "toolu_f", name: "Edit", input: { file_path: forged } },
+          ],
         },
       },
+      okResult(repo, "toolu_f", "2026-05-10T00:00:01.500Z"),
     ]);
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -2357,10 +2396,16 @@ describe("basou import claude-code (cross-project boundary warning)", () => {
           cwd: repo,
           message: {
             content: [
-              { type: "tool_use", name: "Edit", input: { file_path: `${outside}/blog.ts` } },
+              {
+                type: "tool_use",
+                id: "toolu_out",
+                name: "Edit",
+                input: { file_path: `${outside}/blog.ts` },
+              },
             ],
           },
         },
+        okResult(repo, "toolu_out", "2026-05-10T00:00:02.500Z"),
       ]);
       const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       await doRunImportClaudeCode(
@@ -2387,10 +2432,16 @@ describe("basou import claude-code (cross-project boundary warning)", () => {
           cwd: repo,
           message: {
             content: [
-              { type: "tool_use", name: "Edit", input: { file_path: `${outside}/blog.ts` } },
+              {
+                type: "tool_use",
+                id: "toolu_out",
+                name: "Edit",
+                input: { file_path: `${outside}/blog.ts` },
+              },
             ],
           },
         },
+        okResult(repo, "toolu_out", "2026-05-10T00:00:02.500Z"),
       ]);
       const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       await doRunImportClaudeCode(
@@ -2637,5 +2688,255 @@ describe("basou import claude-code from a workspace view", () => {
     } finally {
       await rm(view, { recursive: true, force: true });
     }
+  });
+});
+
+describe("basou import claude-code: edits that failed or got no result", () => {
+  const EXTERNAL_ID = "sess-edits";
+
+  function assistant(timestamp: string, item: Record<string, unknown>): Record<string, unknown> {
+    return { type: "assistant", timestamp, cwd: "", message: { content: [item] } };
+  }
+
+  function edit(id: string, name: "Edit" | "Write", path: string): Record<string, unknown> {
+    return { type: "tool_use", id, name, input: { file_path: path } };
+  }
+
+  function result(timestamp: string, id: string, isError = false): Record<string, unknown> {
+    return {
+      type: "user",
+      timestamp,
+      cwd: "",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: id,
+            content: isError ? "<tool_use_error>File has not been read yet</tool_use_error>" : "ok",
+            ...(isError ? { is_error: true } : {}),
+          },
+        ],
+      },
+    };
+  }
+
+  function bash(timestamp: string, command: string): Record<string, unknown> {
+    return assistant(timestamp, { type: "tool_use", name: "Bash", input: { command } });
+  }
+
+  /** Stamp every record with the repo as its cwd. */
+  function inRepo(repo: string, records: Array<Record<string, unknown>>) {
+    return records.map((r) => ({ ...r, cwd: repo }));
+  }
+
+  /** A session that succeeded at one edit, failed at one, and stopped while a Write waited. */
+  function transcript(repo: string): Array<Record<string, unknown>> {
+    return inRepo(repo, [
+      {
+        type: "user",
+        timestamp: "2026-12-01T00:00:00.000Z",
+        sessionId: EXTERNAL_ID,
+        message: { role: "user", content: [{ type: "text", text: "go" }] },
+      },
+      bash("2026-12-01T00:00:01.000Z", "npm test"),
+      assistant("2026-12-01T00:00:02.000Z", edit("toolu_ok", "Edit", `${repo}/ok.ts`)),
+      result("2026-12-01T00:00:02.500Z", "toolu_ok"),
+      assistant("2026-12-01T00:00:03.000Z", edit("toolu_bad", "Edit", `${repo}/failed.ts`)),
+      result("2026-12-01T00:00:03.500Z", "toolu_bad", true),
+      assistant("2026-12-01T00:00:04.000Z", edit("toolu_wait", "Write", `${repo}/pending.ts`)),
+    ]);
+  }
+
+  /** The same transcript after the waiting Write was refused and the session went on. */
+  function grown(repo: string): Array<Record<string, unknown>> {
+    return [
+      ...transcript(repo),
+      ...inRepo(repo, [
+        result("2026-12-01T00:00:05.000Z", "toolu_wait", true),
+        bash("2026-12-01T00:00:06.000Z", "npm run lint"),
+      ]),
+    ];
+  }
+
+  /**
+   * Import the transcript as a basou before 1.5.0 did: an event for every
+   * editing call, whatever its result, and every path it named among the files.
+   */
+  async function importAsBefore(repo: string): Promise<string> {
+    const records = transcript(repo);
+    await writeTranscript(repo, EXTERNAL_ID, records);
+    const { size } = await stat(await transcriptPath(repo, EXTERNAL_ID));
+    const paths = basouPaths(repo);
+    const manifest = await readManifest(paths);
+    const derivation = claudeTranscriptToImportDerivation(records as ClaudeTranscriptRecord[], {
+      workspaceId: manifest.workspace.id,
+      externalId: EXTERNAL_ID,
+      sourceSizeBytes: size,
+    });
+    const payload = derivation.payload;
+    if (payload === null) throw new Error("expected a payload");
+    expect(derivation.withheldFileChanges).toHaveLength(2);
+    const events = [...payload.events, ...derivation.withheldFileChanges].sort(
+      (a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at),
+    );
+    const withheldPaths = derivation.withheldFileChanges.flatMap((e) =>
+      e.type === "file_changed" ? [e.path] : [],
+    );
+    const result = await importSessionFromJson(
+      paths,
+      manifest,
+      {
+        ...payload,
+        session: {
+          ...payload.session,
+          related_files: [...payload.session.related_files, ...withheldPaths],
+        },
+        events,
+      },
+      {},
+    );
+    return result.sessionId;
+  }
+
+  async function fileChangesOf(repo: string, sid: string): Promise<string[]> {
+    return (await readEvents(repo, sid))
+      .filter((e) => e.type === "file_changed")
+      .map((e) => basename(String((e as { path?: unknown }).path)));
+  }
+
+  const ctx = (repo: string) => ({ cwd: repo, claudeProjectsDir: getProjectsRoot() });
+
+  it("drops what an earlier import made from them once the transcript grows, counts it, and keeps the rest", async () => {
+    const repo = await setupInitedRepo();
+    const sid = await importAsBefore(repo);
+    expect(await fileChangesOf(repo, sid)).toEqual(["ok.ts", "failed.ts", "pending.ts"]);
+    const before = await readEvents(repo, sid);
+
+    await writeTranscript(repo, EXTERNAL_ID, grown(repo));
+    const out = await importJson(repo, { all: true }, ctx(repo));
+    expect(out?.reimported_count).toBe(1);
+    expect(out?.dropped_file_changes_count).toBe(2);
+    expect(out?.skipped_unverifiable).toBe(0);
+
+    const after = await readEvents(repo, sid);
+    expect(await fileChangesOf(repo, sid)).toEqual(["ok.ts"]);
+    expect(await commandsOf(repo, sid)).toEqual(["npm test", "npm run lint"]);
+    // What recurs keeps its id.
+    const idOf = (events: StoredEvent[], match: (e: StoredEvent) => boolean) =>
+      events.find(match)?.id;
+    const isOk = (e: StoredEvent) =>
+      e.type === "file_changed" && String((e as { path?: unknown }).path).endsWith("/ok.ts");
+    expect(idOf(after, isOk)).toBe(idOf(before, isOk));
+    expect(idOf(after, (e) => commandLine(e) === "npm test")).toBe(
+      idOf(before, (e) => commandLine(e) === "npm test"),
+    );
+    const files = (await readSession(repo, sid)).session.related_files.map((f) => basename(f));
+    expect(files).toEqual(["ok.ts"]);
+    expect(await verifyEventsChain(basouPaths(repo), sid)).toMatchObject({ status: "verified" });
+  });
+
+  it("says how many it dropped", async () => {
+    const repo = await setupInitedRepo();
+    await importAsBefore(repo);
+    await writeTranscript(repo, EXTERNAL_ID, grown(repo));
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      await doRunImportClaudeCode({ all: true }, ctx(repo));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lines.join("\n")).toContain(
+      "1 changed session(s) (2 fewer file changes from edits that failed or got no result)",
+    );
+  });
+
+  it("says one in the singular, and nothing for none", () => {
+    expect(droppedFileChangesText(1)).toBe(
+      "1 fewer file change from edits that failed or got no result",
+    );
+    expect(droppedFileChangesText(1234)).toBe(
+      "1,234 fewer file changes from edits that failed or got no result",
+    );
+    expect(droppedFileChangesText(0)).toBeNull();
+  });
+
+  it("--dry-run counts what it would drop and writes nothing", async () => {
+    const repo = await setupInitedRepo();
+    const sid = await importAsBefore(repo);
+    const eventsPath = join(basouPaths(repo).sessions, sid, "events.jsonl");
+    const bytes = await readFile(eventsPath, "utf8");
+    await writeTranscript(repo, EXTERNAL_ID, grown(repo));
+    const out = await importJson(repo, { all: true, dryRun: true }, ctx(repo));
+    expect(out?.reimported_count).toBe(1);
+    expect(out?.dropped_file_changes_count).toBe(2);
+    expect(await readFile(eventsPath, "utf8")).toBe(bytes);
+  });
+
+  it("re-imports a session it imported while a call waited, once the call is refused", async () => {
+    const repo = await setupInitedRepo();
+    await writeTranscript(repo, EXTERNAL_ID, transcript(repo));
+    const first = await importJson(repo, { all: true }, ctx(repo));
+    expect(first?.imported_count).toBe(1);
+    const sid = (await listSessionDirs(repo))[0] as string;
+    expect(await fileChangesOf(repo, sid)).toEqual(["ok.ts"]);
+
+    await writeTranscript(repo, EXTERNAL_ID, grown(repo));
+    const out = await importJson(repo, { all: true }, ctx(repo));
+    expect(out?.reimported_count).toBe(1);
+    expect(out?.skipped_unverifiable).toBe(0);
+    expect(out?.dropped_file_changes_count).toBe(0);
+    expect(await fileChangesOf(repo, sid)).toEqual(["ok.ts"]);
+    expect(await commandsOf(repo, sid)).toEqual(["npm test", "npm run lint"]);
+  });
+
+  async function refreshAfterGrowth(json: boolean): Promise<string> {
+    const repo = await setupInitedRepo();
+    await importAsBefore(repo);
+    await writeTranscript(repo, EXTERNAL_ID, grown(repo));
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      await doRunRefresh(json ? { json: true } : {}, {
+        ...ctx(repo),
+        codexSessionsDir: join(repo, "no-codex-sessions"),
+        portfolioConfigPath: join(repo, "no-portfolio.yaml"),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    return lines.join("\n");
+  }
+
+  it("refresh says the count the import gave on its line", async () => {
+    expect(await refreshAfterGrowth(false)).toContain(
+      "1 re-imported (2 fewer file changes from edits that failed or got no result)",
+    );
+  });
+
+  it("refresh --json carries the count the import gave", async () => {
+    const out = await refreshAfterGrowth(true);
+    const json = JSON.parse(out.slice(out.indexOf("{"))) as Record<string, Record<string, unknown>>;
+    expect(json.claudeCode?.droppedFileChangesCount).toBe(2);
+  });
+
+  it("adds the file change once a waiting call's result arrives without an error", async () => {
+    const repo = await setupInitedRepo();
+    await writeTranscript(repo, EXTERNAL_ID, transcript(repo));
+    await importJson(repo, { all: true }, ctx(repo));
+    const sid = (await listSessionDirs(repo))[0] as string;
+
+    await writeTranscript(repo, EXTERNAL_ID, [
+      ...transcript(repo),
+      ...inRepo(repo, [result("2026-12-01T00:00:05.000Z", "toolu_wait")]),
+    ]);
+    const out = await importJson(repo, { all: true }, ctx(repo));
+    expect(out?.reimported_count).toBe(1);
+    expect(out?.dropped_file_changes_count).toBe(0);
+    expect(await fileChangesOf(repo, sid)).toEqual(["ok.ts", "pending.ts"]);
   });
 });

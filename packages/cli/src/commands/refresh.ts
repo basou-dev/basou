@@ -17,7 +17,7 @@ import {
   reimportChangeOf,
 } from "../lib/provenance-actions.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
-import { type ImportContext, reimportFallText } from "./import.js";
+import { droppedFileChangesText, type ImportContext, reimportFallText } from "./import.js";
 import {
   DEFAULT_WATCH_INTERVAL_SEC,
   MAX_WATCH_INTERVAL_SEC,
@@ -369,6 +369,7 @@ function describeImport(outcome: ImportOutcome): string {
       outcome.droppedCopiesCount > 0
         ? `${outcome.droppedCopiesCount} without records copied from an older transcript`
         : null,
+      droppedFileChangesText(outcome.droppedFileChangesCount),
       reimportFallText(reimportChangeOf(outcome) ?? { decisions: 0, outputTokens: 0 }),
     ].filter((n) => n !== null);
     parts.push(
