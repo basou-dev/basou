@@ -3,6 +3,21 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Changed
+
+- **The words at the top of the board page say when the board was recorded
+  and how to make a new one.** On a record's page they read "This board is
+  the record of <time>. To make a new one, send this to the AI working on
+  this project:", and the request to copy stands apart from them, with its
+  button. On the board measured now they name the time of the latest
+  record. Beside "Measure now", the page says what it counts before it is
+  followed: commits, sessions and the like, now, without waiting for a
+  record, with no AI judging anything and nothing recorded; the footnote of
+  the board measured now says the same. Before, the top began with "This
+  page records nothing".
+
 ## 1.5.0 — 2026-12-05
 
 ### Changed

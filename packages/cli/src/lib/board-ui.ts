@@ -9,9 +9,11 @@
  * With no record to draw, or with `?live=1`, it draws what basou measures of
  * the workspace now (`GET /api/board/live`): the period and effort, the
  * repositories, the trail and the components, with nothing judged.
- * The page records nothing: where the workspace has records, it says that an
- * agent records the board again and gives the request, in the workspace's
- * language, to copy into a session of the workspace.
+ * The page records nothing: where the workspace has records, it says when the
+ * board was recorded and gives the request that has an agent record it anew,
+ * in the workspace's language and apart from those words, to copy into a
+ * session of the workspace. Beside the link to measure now, it says what
+ * measuring now counts.
  * Everything is put in with createElement / textContent (never innerHTML): a
  * record's prose is the judge's text, and a script running on this origin
  * could call the view's POST routes. Only a span between backticks in prose
@@ -173,10 +175,13 @@ export const BOARD_HTML = `<!doctype html>
   ol.turns li { margin-bottom: 8px; }
   .foot { font-size: 13px; }
   #status.err { color: var(--err); }
-  /* The request to copy breaks anywhere, so that a narrow screen keeps all of it in view. */
+  /* The request to copy stands apart from the words before it, and breaks
+     anywhere, so that a narrow screen keeps all of it in view. */
   .ask { font-size: 13px; color: var(--fg-2); margin-bottom: 8px; }
-  .ask code { color: var(--fg); overflow-wrap: anywhere; padding: 0 3px; border-radius: 4px; background: var(--fill); }
-  .ask button { font: inherit; margin: 0 6px; }
+  .ask p { margin: 0 0 4px; }
+  .ask .request { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .ask code { color: var(--fg); overflow-wrap: anywhere; padding: 4px 8px; border-radius: 4px; background: var(--fill); }
+  .ask button { font: inherit; }
 </style>
 </head>
 <body>
@@ -431,22 +436,30 @@ export const BOARD_HTML = `<!doctype html>
     var page = d.page;
     var list = page.records || [];
     if (list.length > 0) recordLinks(nav, page, list);
+    // What measuring now counts, said before it is followed.
     nav.appendChild(el('a', { href: boardHref('live=1'), text: S.live.measureNow }));
-    askToRecord(list.length > 0);
+    nav.appendChild(el('span', { class: 'muted', text: S.live.measureNowNote }));
+    askToRecord(list.length > 0 ? recordLead(list, page.id) : null);
+  }
+  // The words before the request on a record's page: when the record asked
+  // for was recorded, where it is one of the records.
+  function recordLead(list, id) {
+    var asked = list.filter(function (r) { return r.id === id; })[0];
+    return asked ? fill(S.ask.lead, { at: when(asked.at) }) : S.ask.leadUndated;
   }
 
   // The page records nothing, measuring now included: an agent judges the
-  // board and records it. show: whether the workspace has records, where the
-  // page says so with the request to copy into a session of the workspace.
-  function askToRecord(show) {
+  // board and records it. lead: the words before the request to copy into a
+  // session of the workspace, or null where the workspace has no record and
+  // nothing is said. The request stands apart from them.
+  function askToRecord(lead) {
     var box = $('ask');
     clear(box);
-    if (!show) return;
+    if (lead === null) return;
     var result = el('span', { role: 'status' });
     var copy = el('button', { type: 'button', text: S.ask.copy, onclick: function () { copyRequest(result); } });
-    var lead = fill(S.ask.lead, { measureNow: S.live.measureNow }) + ' ';
-    [document.createTextNode(lead), el('code', { text: S.ask.request }), copy, result]
-      .forEach(function (node) { box.appendChild(node); });
+    box.appendChild(el('p', { text: lead }));
+    box.appendChild(el('div', { class: 'request' }, [el('code', { text: S.ask.request }), copy, result]));
   }
   // A browser gives the clipboard to a page of 127.0.0.1, which it counts as
   // secure, but it can refuse the permission to write to it, as a browser
@@ -1396,7 +1409,7 @@ export const BOARD_HTML = `<!doctype html>
     var drawn = ++liveDrawn;
     var nav = $('records');
     clear(nav);
-    askToRecord(false);
+    askToRecord(null);
     var root = $('board');
     clear(root);
     setStatus('', false);
@@ -1413,7 +1426,7 @@ export const BOARD_HTML = `<!doctype html>
         if (drawn !== liveDrawn) return;
         if (list.length > 0) {
           nav.appendChild(el('a', { href: boardHref(''), text: S.live.toRecords }));
-          askToRecord(true);
+          askToRecord(fill(S.ask.leadLatest, { at: when(list[list.length - 1].at) }));
         } else {
           root.removeChild(foot);
           root.appendChild(liveFootnotes(l, why, true));
