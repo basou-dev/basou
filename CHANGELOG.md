@@ -12,11 +12,12 @@ All notable changes to **basou** are recorded here. The project follows
   the record of <time>. To make a new one, send this to the AI working on
   this project:", and the request to copy stands apart from them, with its
   button. On the board measured now they name the time of the latest
-  record. Beside "Measure now", the page says what it counts before it is
-  followed: commits, sessions and the like, now, without waiting for a
-  record, with no AI judging anything and nothing recorded; the footnote of
-  the board measured now says the same. Before, the top began with "This
-  page records nothing".
+  record. The time is the one the record holds, and none is named where the
+  record could not be read. Beside "Measure now", the page says what it
+  counts before it is followed: commits, sessions and the like, now,
+  without waiting for a record, with no AI judging anything and nothing
+  recorded; the footnote of the board measured now says the same. Before,
+  the top began with "This page records nothing".
 
 ## 1.5.0 — 2026-12-05
 
