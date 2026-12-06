@@ -91,22 +91,48 @@ async function backupOnce(target: string, existing: string | null): Promise<void
 }
 
 /**
+ * What a caller that judged the target before writing hands the writer: the
+ * content it read, and a step to run once that content is verified.
+ *
+ * `existing` is the target's content as the caller read it (`null` for an
+ * absent file). When given, the writer does not read the target again: it
+ * computes the new body from this content, and its optimistic re-read before
+ * writing is checked against it, so whatever the caller derived from it -- a
+ * stamp, a judgement, a copy -- is derived from the content the write replaces.
+ *
+ * `beforeWrite` runs after that re-read check passes and before anything is
+ * written (the one-time backup included). If it throws, nothing is written.
+ * It does not run under a dry run.
+ */
+export type VerifiedWriteOptions = {
+  existing?: string | null;
+  beforeWrite?: () => Promise<void>;
+};
+
+/** The caller's read when it handed one, or a fresh read of `target`. */
+async function readExisting(target: string, opts: VerifiedWriteOptions): Promise<string | null> {
+  return opts.existing !== undefined ? opts.existing : await readMarkdownFile(target);
+}
+
+/**
  * Render a marker-delimited managed block into a foreign auto-load file,
  * touching only the bytes between `markers`. Append-if-absent / replace-if-
  * present / refuse-if-malformed, with a one-time `<target>.basou-bak` of the
  * pre-basou original and an optimistic-concurrency recheck before writing.
  * Used by the protocol channel; the retired orientation channel used it too.
  */
-export async function syncMarkerBlock(opts: {
-  target: string;
-  markers: Markers;
-  /** Inner block body WITHOUT the marker lines. */
-  block: string;
-  dryRun?: boolean;
-}): Promise<BlockSyncResult> {
+export async function syncMarkerBlock(
+  opts: {
+    target: string;
+    markers: Markers;
+    /** Inner block body WITHOUT the marker lines. */
+    block: string;
+    dryRun?: boolean;
+  } & VerifiedWriteOptions,
+): Promise<BlockSyncResult> {
   const { target, markers, block } = opts;
   await assertNotSymlink(target);
-  const existing = await readMarkdownFile(target);
+  const existing = await readExisting(target, opts);
   const newBody = buildTargetBody(existing, block, markers);
   if (newBody === existing) return { action: "unchanged" };
 
@@ -123,8 +149,9 @@ export async function syncMarkerBlock(opts: {
       "The target changed during sync; aborting so a concurrent edit is not overwritten. Re-run the command.",
     );
   }
-  // Back up only after the CAS check passes, so an aborted run never leaves a
-  // backup of a file it did not modify.
+  // Only after the CAS check passes, so an aborted run never leaves a backup
+  // (or the caller's copy) of a file it did not modify.
+  if (opts.beforeWrite !== undefined) await opts.beforeWrite();
   await backupOnce(target, existing);
   await writeFileDurable(target, newBody);
   return { action };
@@ -151,16 +178,18 @@ export function assertNoMarkerLine(body: string, markers: Markers): void {
  * `backup: false` skips the one-time `.basou-bak`: a caller whose purpose is to
  * get a block OFF the machine must not leave a copy of it beside the target.
  */
-export async function removeMarkerBlock(opts: {
-  target: string;
-  markers: Markers;
-  fileLabel: string;
-  dryRun?: boolean;
-  backup?: boolean;
-}): Promise<{ removed: boolean }> {
+export async function removeMarkerBlock(
+  opts: {
+    target: string;
+    markers: Markers;
+    fileLabel: string;
+    dryRun?: boolean;
+    backup?: boolean;
+  } & VerifiedWriteOptions,
+): Promise<{ removed: boolean }> {
   const { target, markers, fileLabel } = opts;
   await assertNotSymlink(target);
-  const existing = await readMarkdownFile(target);
+  const existing = await readExisting(target, opts);
   if (existing === null) return { removed: false };
   const newBody = removeMarkerSection(existing, fileLabel, markers);
   if (newBody === existing) return { removed: false };
@@ -172,6 +201,7 @@ export async function removeMarkerBlock(opts: {
       "The target changed during unsync; aborting so a concurrent edit is not overwritten. Re-run the command.",
     );
   }
+  if (opts.beforeWrite !== undefined) await opts.beforeWrite();
   if (opts.backup !== false) await backupOnce(target, existing);
   await writeFileDurable(target, newBody);
   return { removed: true };

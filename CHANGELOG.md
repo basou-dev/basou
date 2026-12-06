@@ -5,6 +5,55 @@ All notable changes to **basou** are recorded here. The project follows
 
 ## Unreleased
 
+### Added
+
+- **An edit made by hand inside the protocol block is kept, not silently
+  overwritten.** `basou protocol sync` regenerates the block and `basou
+  protocol unsync` removes it, and either used to lose an edit made inside
+  it without a word. When the block's text no longer matches its stamp, or
+  basou cannot tell (the stamp is missing or unreadable, or the block holds
+  lines above the stamp line that basou does not write), and the command
+  would discard that text, it first keeps the block as it was, between the
+  markers, in `<target>.basou-edited-<digest>` beside the file, with the
+  file's permission bits. It then says on stderr where the copy is, and to
+  put the change in the source file and sync again. The same text is kept
+  once and no file is overwritten. The command still writes, and its exit
+  code is unchanged; when the copy cannot be kept, nothing is written and the
+  command fails as on any failed write. `basou protocol sync --dry-run` says
+  when a sync would discard such an edit, and while a copy exists, `basou
+  protocol list` and every `basou protocol sync` name it and when it was
+  kept.
+- **`basou protocol list` says what a delivery to a running session depends
+  on.** Under an installed block it says when the text last changed and the
+  token a delivery of it carries, or, for a block without a readable stamp,
+  that running sessions are handed nothing until the next sync; that an
+  empty block has nothing to hand; whether the text is what basou last wrote,
+  and whether a sync or an unsync would discard it; whether the sources
+  render the same text, and when they do not, that the change reaches no
+  session until a sync; and whether basou's Stop hook is registered, read as
+  `basou hook status` reads it. A source that is missing, unreadable or holds
+  a marker line is reported as not compared, and list exits as it did. What
+  depends on a session (when it started, whether the file changed since,
+  whether it was already handed this text) is not shown.
+
+### Changed
+
+- **The stamp's digest is taken of the protocol text as it reads back from
+  the block**: LF line ends, without the blank lines that open it or the
+  whitespace that ends it. Before, it was taken of the text as written, so
+  with a CRLF source an untouched block did not match its own stamp. For LF
+  sources the digest is unchanged. With CRLF sources (or an untitled first
+  source that opens with a blank line) the first sync after upgrading changes
+  the stamp's digest and dates it now, so running sessions are handed the set
+  once; until then a block an earlier basou stamped is still taken as
+  untouched.
+- **The Stop hook hands no session a protocol block edited by hand.** A block
+  whose text does not match its stamp is unsynced, as an edit to a source
+  file is, and is not delivered until a sync rewrites it. A sync that discards
+  such an edit dates the stamp now, even when the synced text is the stamped
+  one, so a session that read the edited text at its start is handed the
+  synced set once.
+
 ### Fixed
 
 - **Recorded text can no longer act on the terminal, or hide from the reader,
@@ -58,6 +107,9 @@ All notable changes to **basou** are recorded here. The project follows
   `basou view --check --portfolio`, which printed a recorded cwd as it was.
   The stored records and every `--json` output keep the text as it was given.
   The display is still not reversible: a backslash is not escaped.
+
+- **`basou protocol list` says when the block's markers are malformed.**
+  Before, it said the block was not installed.
 
 ## 1.6.0 — 2026-12-06
 

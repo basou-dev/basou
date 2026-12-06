@@ -115,12 +115,74 @@ that moment.
 
 It reads the rendered block and nothing else — not the protocols config, not
 the source files. So an edit the operator has NOT synced cannot reach a
-session: unpublished text is not in the block. A block written by an older
-basou carries no stamp, and nothing is claimed about it until the next sync.
+session: unpublished text is not in the block. Nor can an edit made inside the
+block by hand: the hook hands no session a block whose text does not match its
+stamp (see below). A block written by an older basou carries no stamp, and
+nothing is claimed about it until the next sync.
 Delivery happens once per block STATE, not once per session: the hook finds its
 own earlier delivery in the transcript, where the tool records a hook's output,
 so a second update in one session — usually the correction of the first — still
 lands, and nothing new is written to disk.
+
+**An edit made inside the block.** `protocol sync` regenerates everything
+between the markers and `protocol unsync` removes it, so an edit made inside
+the block by hand is lost by either. The stamp tells such an edit apart. Its
+digest is taken of the protocol text as it reads back from the block -- line
+ends as LF, without the blank lines that open it or the whitespace that ends
+it -- so the text of a block nobody touched always matches it, whatever the
+line ends of the sources. When the text no longer matches, the block differs
+from what basou last wrote. When basou cannot tell -- the stamp is missing or
+unreadable, or the block holds lines above the stamp line that basou does not
+write -- it treats the block as one that may hold such an edit, and says it
+"edited" only when it knows.
+
+A sync or an unsync that would discard such text keeps the block as it was --
+the text between the markers, the markers excluded -- in
+`~/.claude/CLAUDE.md.basou-edited-<digest>` beside the file, where `<digest>`
+is 16 hex digits of the SHA-256 of that text, before it writes anything. The
+same text is kept once; a different text gets a file of its own; no file is
+overwritten, and a different file already at the name stops the command before
+it writes. The copy carries the file's permission bits. A sync that would lose
+nothing (the sources render the edited text, say) keeps nothing. The command
+then says on stderr where the copy is, and to put the change in the source file
+and sync again; it still writes, and its exit code is what it was. `protocol
+sync --dry-run` says when a sync would discard such an edit. While any
+`.basou-edited-*` copy exists, `protocol list` and every `protocol sync` name
+it and when it was kept, until the operator removes it.
+
+A sync that discards an edit dates the stamp now, even when the synced text is
+the text the stamp described. A session that started after the edit read the
+edited text at its start, and this hands it the synced set once.
+
+**What `protocol list` reports.** Besides the declared protocols, read-only and
+exiting as it always has:
+
+- whether the block is installed, not installed, or its markers are malformed
+  (sync and unsync refuse a malformed pair until it is fixed or removed);
+- when its text last changed, and the token a delivery of that text carries
+  (`basou:protocol-updated:<digest>`) -- or, for a block without a readable
+  stamp, that running sessions are not handed an update until the next sync;
+- that an empty block has nothing to hand;
+- whether the text is what basou last wrote, and whether a sync or an unsync
+  would discard it;
+- whether the sources render the block's text. When they do not, a sync would
+  change it, and until then that change reaches no session. A source that does
+  not exist, cannot be read, or holds a marker line is reported as not
+  compared;
+- whether basou's Stop hook is registered in `~/.claude/settings.json`, read as
+  `basou hook status` reads it. Without it, running sessions are never handed
+  an update;
+- each kept copy of an edited block, and when it was kept.
+
+What list cannot show is what depends on a session -- when it started, whether
+the file changed after that, and whether that session was already handed this
+text. The Stop hook judges those on each turn.
+
+A block stamped by a basou before this digest rule took the digest of the text
+as written, which differs from the text as read back for CRLF sources (or an
+untitled first source that opens with a blank line). Such a block is still
+recognized as untouched; the first sync after upgrading moves its digest to
+the new rule and dates it now, so running sessions are handed the set once.
 
 **How a position reaches Codex instead: the SessionStart hook.** `basou hook
 install codex` registers, once, in the user-global `~/.codex/hooks.json`, a
