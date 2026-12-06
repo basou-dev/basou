@@ -2,6 +2,7 @@ import {
   basouPaths,
   type DecisionGap,
   type DecisionGapsSummary,
+  displayProse,
   findDecisionGaps,
 } from "@basou/core";
 import type { Command } from "commander";
@@ -132,7 +133,9 @@ export async function doRunDecisionGaps(
   if (options.json === true) {
     console.log(JSON.stringify(summary));
   } else {
-    console.log(renderDecisionGaps(summary));
+    // The report carries recorded text (titles, reviewers, repository paths);
+    // shown by the display rule, nothing in it can act on the terminal.
+    console.log(displayProse(renderDecisionGaps(summary)));
   }
   return summary;
 }

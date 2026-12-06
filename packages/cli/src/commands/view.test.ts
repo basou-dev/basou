@@ -21,6 +21,7 @@ import {
   boardPageStrings,
   createManifest,
   displayPath,
+  displayProse,
   ensureBasouDirectory,
   type RepoEntry,
   writeManifest,
@@ -1009,22 +1010,44 @@ describe("the view page shows a recorded file name with its control characters e
     `edge${ch(0x1f)}${ch(0x20)}${ch(0x7e)}${ch(0x7f)}${ch(0xa0)}`,
     '\u65e5\u672c\u8a9e "q" back\\slash.md',
     "emoji \ud83d\ude00 ok",
+    `zw${ch(0x200b)}a${ch(0x200c)}b${ch(0x200d)}c${ch(0x200e)}${ch(0x200f)}`,
+    `wj${ch(0x2060)}${ch(0x2065)}${ch(0x2066)}${ch(0x2069)}${ch(0x061c)}${ch(0xfeff)}`,
+    `lone${ch(0xd83d)}x${ch(0xde00)}y${ch(0xd83d)}`,
+    `keep${ch(0x2027)}${ch(0x206a)}${ch(0x200a)}${ch(0xfefe)}`,
+    "two\n\nlines\tand\ttabs\r\n",
   ];
+  const shown = `${lift("showChars")}; ${lift("showPath")}; ${lift("showProse")};`;
 
   it("showPath agrees with @basou/core's displayPath on every input", () => {
-    const showPath = new Function(`${lift("showPath")}; return showPath;`)() as (
-      p: string,
-    ) => string;
+    const showPath = new Function(`${shown} return showPath;`)() as (p: string) => string;
     for (const input of INPUTS) expect(showPath(input)).toBe(displayPath(input));
   });
 
-  it("the timeline's file_changed line uses it", () => {
-    const summary = new Function(
-      `${lift("showPath")}; ${lift("eventSummary")}; return eventSummary;`,
-    )() as (ev: Record<string, unknown>) => string;
+  it("showProse agrees with @basou/core's displayProse on every input", () => {
+    const showProse = new Function(`${shown} return showProse;`)() as (p: string) => string;
+    for (const input of INPUTS) expect(showProse(input)).toBe(displayProse(input));
+  });
+
+  it("the timeline's lines use it", () => {
+    const summary = new Function(`${shown} ${lift("eventSummary")}; return eventSummary;`)() as (
+      ev: Record<string, unknown>,
+    ) => string;
     expect(summary({ type: "file_changed", path: "a\nb\u001b.txt", change_type: "added" })).toBe(
       "a\\nb\\x1b.txt [added]",
     );
+    expect(
+      summary({ type: "command_executed", command: "echo \u001b]0;T\u0007", exit_code: 0 }),
+    ).toBe("echo \\x1b]0;T\\x07 (exit 0)");
+    expect(summary({ type: "decision_recorded", title: `a${ch(0x200b)}b` })).toBe("a\\u200bb");
+    expect(summary({ type: "decision_voided", decision_id: "d1", reason: `r${ch(0x202e)}x` })).toBe(
+      "voided d1: r\\u202ex",
+    );
+  });
+
+  it("the session detail passes the label and the working directory through it", () => {
+    expect(VIEW_HTML).toContain("['workdir', showPath(s.working_directory)]");
+    expect(VIEW_HTML).toContain("el('h3', { text: showPath(s.label || id) })");
+    expect(VIEW_HTML).toContain("el('div', { text: showPath(s.label || s.sessionId) })");
   });
 });
 

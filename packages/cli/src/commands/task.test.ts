@@ -1350,6 +1350,48 @@ describe("doRunTaskReconcile (verbose)", () => {
 // ============================================================================
 // task show extensions// ============================================================================
 
+describe("task: recorded text that carries control characters", () => {
+  const ZWSP = String.fromCharCode(0x200b);
+  const TITLE = `ti\u001b[2Jtle${ZWSP}\nnext`;
+  const BODY = "first\n\tsecond\r\u001b]0;T\u0007";
+
+  it("new, list and show print the title, the label and the body escaped", async () => {
+    const repo = await setupInitedRepo();
+    const created = captureStdout();
+    await doRunTaskNew(
+      { title: TITLE, label: `la\u009bbel`, description: BODY },
+      { cwd: repo, ...FIXED_CTX },
+    );
+    const taskId = await findCreatedTaskId(repo);
+    const list = captureStdout();
+    await doRunTaskList({}, { cwd: repo });
+    const show = captureStdout();
+    await doRunTaskShow(taskId, {}, { cwd: repo });
+    for (const out of [created, list, show]) {
+      const stdout = joinCalls(out);
+      for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP, "\r"]) {
+        expect(stdout).not.toContain(raw);
+      }
+      expect(stdout).toContain("ti\\x1b[2Jtle\\u200b\\nnext");
+    }
+    const shown = joinCalls(show);
+    expect(shown).toContain("la\\x9bbel");
+    // The body keeps its line feed and tab.
+    expect(shown).toContain("first\n\tsecond\\r\\x1b]0;T\\x07");
+  });
+
+  it("--json keeps the title as it was given", async () => {
+    const repo = await setupInitedRepo();
+    captureStdout();
+    await doRunTaskNew({ title: TITLE }, { cwd: repo, ...FIXED_CTX });
+    const taskId = await findCreatedTaskId(repo);
+    const out = captureStdout();
+    await doRunTaskShow(taskId, { json: true }, { cwd: repo });
+    const payload = JSON.parse(joinCalls(out)) as { task: { title: string } };
+    expect(payload.task.title).toBe(TITLE);
+  });
+});
+
 describe("doRunTaskShow with task_reconciled events", () => {
   async function setupReconciledFixture(): Promise<{ repo: string; taskId: string }> {
     const repo = await setupInitedRepo();

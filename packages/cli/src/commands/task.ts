@@ -6,6 +6,8 @@ import {
   basouPaths,
   createTaskWithEvent,
   deleteTask,
+  displayProse,
+  displayText,
   type Event,
   editTask,
   enumerateArchivedTaskIds,
@@ -410,7 +412,7 @@ function printTaskNewResult(options: TaskNewOptions, result: TaskNewPrint): void
       ? `Created ${result.taskId} in ad-hoc session ${shortSes}`
       : `Created ${result.taskId} in session ${shortSes} (${result.sessionStatus})`;
   console.log(created);
-  console.log(`  Title:  ${result.title}`);
+  console.log(`  Title:  ${displayText(result.title)}`);
   // For terminal initial statuses surface both the recording time (= the
   // ad-hoc session timestamp = now) and the supplied completion time so the
   // operator can tell at a glance that the audit trail (events.jsonl)
@@ -422,7 +424,7 @@ function printTaskNewResult(options: TaskNewOptions, result: TaskNewPrint): void
   } else {
     console.log(`  Status: ${result.status}`);
   }
-  console.log(`  Label:  ${result.label ?? "(none)"}`);
+  console.log(`  Label:  ${displayText(result.label ?? "(none)")}`);
 }
 
 // ============================================================================
@@ -514,10 +516,14 @@ function printTaskListText(
     sid: shortTaskId(t.task.task.id),
     status: t.task.task.status,
     createdAt: t.task.task.created_at,
-    label: t.task.task.label ?? "(none)",
+    // A title and a label are recorded text: shown by the display rule, an
+    // ESC in one cannot act on the terminal or misalign the columns.
+    label: displayText(t.task.task.label ?? "(none)"),
     // Mark archived entries with a leading [archived] tag so the operator
     // can distinguish them from live tasks when --include-archived is on.
-    title: archivedIds.has(t.task.task.id) ? `[archived] ${t.task.task.title}` : t.task.task.title,
+    title: displayText(
+      archivedIds.has(t.task.task.id) ? `[archived] ${t.task.task.title}` : t.task.task.title,
+    ),
     linkedCount: String(t.task.task.linked_sessions.length),
   }));
   const widths = {
@@ -651,9 +657,9 @@ function printTaskShowText(
   const t = doc.task.task;
   const archivedTag = archived ? " [archived]" : "";
   console.log(`Task: ${t.id}${archivedTag}`);
-  console.log(`  Title:       ${t.title}`);
+  console.log(`  Title:       ${displayText(t.title)}`);
   console.log(`  Status:      ${t.status}`);
-  console.log(`  Label:       ${t.label ?? "(none)"}`);
+  console.log(`  Label:       ${displayText(t.label ?? "(none)")}`);
   console.log(`  Created at:  ${t.created_at}`);
   console.log(`  Updated at:  ${t.updated_at}`);
   console.log(`  Workspace:   ${t.workspace_id}`);
@@ -671,7 +677,9 @@ function printTaskShowText(
   if (doc.body.length === 0) {
     console.log("(no description)");
   } else {
-    console.log(doc.body);
+    // The description keeps its line breaks; anything else a terminal would act
+    // on or hides is shown as a visible escape.
+    console.log(displayProse(doc.body));
   }
   console.log("");
   console.log(`Events: ${events.length} total`);
@@ -684,7 +692,7 @@ function printTaskShowText(
   console.log(heading);
   const verbose = isVerbose(options);
   for (const ev of slice) {
-    console.log(`  ${formatTaskEvent(ev)}`);
+    console.log(`  ${displayText(formatTaskEvent(ev))}`);
     if (verbose && ev.type === "task_reconciled") {
       for (const line of formatTaskReconciledDetails(ev)) {
         console.log(line);

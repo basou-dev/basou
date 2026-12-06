@@ -6,6 +6,7 @@ import {
   buildReviewRecordedEvent,
   buildReviewRecordLabel,
   createAdHocSessionWithEvent,
+  displayText,
   findErrorCode,
   findUnbindableRepos,
   type PrefixedId,
@@ -319,7 +320,7 @@ function printReviewPreview(options: ReviewRecordOptions, review: ReviewRecordIn
     return;
   }
   console.log(
-    `Would record review by ${review.reviewer} of ${review.target}${reviewSummaryLine(review)} (dry run; nothing written).`,
+    `Would record review by ${displayText(review.reviewer)} of ${displayText(review.target)}${reviewSummaryLine(review)} (dry run; nothing written).`,
   );
 }
 
@@ -341,7 +342,7 @@ function printReviewResult(
     return;
   }
   console.log(
-    `Recorded review by ${result.review.reviewer} of ${result.review.target}${reviewSummaryLine(result.review)} in ad-hoc session ${sid}.`,
+    `Recorded review by ${displayText(result.review.reviewer)} of ${displayText(result.review.target)}${reviewSummaryLine(result.review)} in ad-hoc session ${sid}.`,
   );
 }
 

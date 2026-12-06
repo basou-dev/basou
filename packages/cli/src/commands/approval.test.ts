@@ -497,6 +497,37 @@ describe("doRunApprovalShow", () => {
 
 // === runApprovalApprove ===
 
+describe("approval list and show: recorded text that carries control characters", () => {
+  it("prints the action, the reason, the resolver and the note escaped", async () => {
+    const repo = await setupInitedRepo();
+    const ZWSP = String.fromCharCode(0x200b);
+    const approvalId = APPR("C01");
+    await createApproval(repo, {
+      id: approvalId,
+      sessionId: SES("C01"),
+      action: { kind: "shell_command", command: "rm \u001b[2J-rf" },
+      reason: `why\u0007${ZWSP}\nnext`,
+      status: "approved",
+      resolver: "res\u009bolver",
+      resolvedAt: "2026-05-04T10:01:23+09:00",
+      note: "no\u001b]0;T\u0007te",
+    });
+    const list = captureStdout();
+    await doRunApprovalList({}, { cwd: repo });
+    const show = captureStdout();
+    await doRunApprovalShow(approvalId, {}, { cwd: repo });
+    for (const out of [list, show]) {
+      const body = joinCalls(out);
+      for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP]) expect(body).not.toContain(raw);
+      expect(body).toContain("why\\x07\\u200b\\nnext");
+    }
+    const shown = joinCalls(show);
+    expect(shown).toContain('command="rm \\x1b[2J-rf"');
+    expect(shown).toContain("Resolver:       res\\x9bolver");
+    expect(shown).toContain("Note:           no\\x1b]0;T\\x07te");
+  });
+});
+
 describe("runApprovalApprove", () => {
   it("case 14: approves a pending approval, appending event + writing resolved YAML + unlinking pending", async () => {
     const repo = await setupInitedRepo();

@@ -16,14 +16,12 @@ export const HIDDEN = new RegExp(HIDDEN_CLASS, "gu");
 export const escapeHidden = (c: string) =>
   `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`;
 
-// A surrogate not in a pair, which JSON.stringify writes as an escape.
-const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
-
 /**
- * A text as basou shows a value a board holds: as displayPath shows it, with
- * what a terminal hides escaped too, and a surrogate not in a pair, so that
- * the guide's prose, a source, the template and a refusal show a value alike.
+ * A text as basou shows a value a board holds: as displayPath shows it, which
+ * escapes what a terminal would act on or hides and a surrogate not in a pair,
+ * so that the guide's prose, a source, the template and a refusal show a value
+ * alike, and as every other recorded text is shown.
  */
 export function shownText(text: string): string {
-  return displayPath(text).replace(HIDDEN, escapeHidden).replace(LONE_SURROGATE, escapeHidden);
+  return displayPath(text);
 }

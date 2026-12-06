@@ -1,5 +1,6 @@
 import {
   basouPaths,
+  displayProse,
   findReviewGaps,
   type ReviewGapsSummary,
   type ReviewGapUnit,
@@ -108,7 +109,9 @@ export async function doRunReviewGaps(
   if (options.json === true) {
     console.log(JSON.stringify(summary));
   } else {
-    console.log(renderReviewGaps(summary));
+    // The report carries recorded text (titles, reviewers, repository paths);
+    // shown by the display rule, nothing in it can act on the terminal.
+    console.log(displayProse(renderReviewGaps(summary)));
   }
   return summary;
 }

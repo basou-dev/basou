@@ -797,6 +797,24 @@ describe("doRunDecisionCapture (batch ad-hoc capture)", () => {
     readInput: async () => input,
   });
 
+  it("cap-esc: the preview and the result print a recorded title escaped", async () => {
+    const repo = await setupInitedRepo();
+    const ZWSP = String.fromCharCode(0x200b);
+    const title = `ti\u001b[2Jtle${ZWSP}\u009b`;
+    const input = JSON.stringify([{ title, kind: "decision" }]);
+    const preview = captureStdout();
+    await doRunDecisionCapture({ dryRun: true }, captureCtx(repo, input));
+    const recorded = captureStdout();
+    await doRunDecisionCapture({}, captureCtx(repo, input));
+    for (const out of [preview, recorded]) {
+      const body = joinCalls(out);
+      for (const raw of ["\u001b", "\u009b", ZWSP]) expect(body).not.toContain(raw);
+      expect(body).toContain("ti\\x1b[2Jtle\\u200b\\x9b");
+    }
+    const events = await readAdHocEvents(repo);
+    expect(events.find((e) => e.type === "decision_recorded")?.title).toBe(title);
+  });
+
   it("cap-1: a 2-decision batch lands in ONE ad-hoc session (4 lifecycle + 2 decisions)", async () => {
     const repo = await setupInitedRepo();
     captureStdout();

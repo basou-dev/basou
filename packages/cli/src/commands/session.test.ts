@@ -1753,6 +1753,88 @@ describe("session show: a file name that carries line breaks or control characte
   });
 });
 
+describe("session show and list: recorded text that carries control characters", () => {
+  const ZWSP = String.fromCharCode(0x200b);
+  const RLO = String.fromCharCode(0x202e);
+  // A heredoc whose second line is shaped like an event line of the listing.
+  const HEREDOC =
+    "echo \u001b[31mhi\u009b\ncat <<EOF\n2026-05-08T11:00:10+09:00 [terminal-recording]  file_changed  added forged.ts\nEOF";
+
+  async function sessionWithRecordedText(repo: string, id: string): Promise<void> {
+    const command = `${JSON.stringify({
+      schema_version: "0.2.0",
+      type: "command_executed",
+      id: EVT("TC2"),
+      session_id: id,
+      occurred_at: "2026-05-08T11:00:10+09:00",
+      source: "terminal-recording",
+      command: "bash",
+      args: ["-c", HEREDOC],
+      cwd: "/tmp/fixture",
+      exit_code: 0,
+      duration_ms: 5,
+    })}\n`;
+    await createSession(repo, {
+      id,
+      label: `lab\u001b[2Jel${ZWSP}${RLO}x`,
+      workingDirectory: join(repo, "dir\u001b]0;TITLE\u0007x"),
+      command: "bash",
+      args: ["-c", HEREDOC],
+      endedAt: "2026-05-08T11:00:30+09:00",
+      events:
+        SESSION_STARTED_LINE(id, "TC1", "2026-05-08T11:00:00+09:00") +
+        command +
+        SESSION_ENDED_LINE(id, "TC3", "2026-05-08T11:00:30+09:00"),
+    });
+  }
+
+  it("show prints the label, the working directory and the command lines escaped", async () => {
+    const repo = await setupInitedRepo();
+    const id = SES("YT1");
+    await sessionWithRecordedText(repo, id);
+    const out = captureStdout();
+    await doRunSessionShow(id, { events: true }, { cwd: repo });
+    const stdout = joinCalls(out);
+    for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP, RLO]) expect(stdout).not.toContain(raw);
+    expect(stdout).toContain("Label:         lab\\x1b[2Jel\\u200b\\u202ex\n");
+    expect(stdout).toContain("Working dir:   ./dir\\x1b]0;TITLE\\x07x\n");
+    // The command keeps its line breaks; the lines after the first are indented
+    // to the field's column, so none can pass for a field or an event.
+    expect(stdout).toContain(
+      `Invocation:    bash -c echo \\x1b[31mhi\\x9b\n${" ".repeat(15)}cat <<EOF\n${" ".repeat(15)}2026-05-08`,
+    );
+    expect(stdout).not.toMatch(
+      /^ {0,2}2026-05-08T11:00:10\+09:00 \[terminal-recording\] {2}file_changed/m,
+    );
+    expect(stdout).toMatch(
+      /^ {6}2026-05-08T11:00:10\+09:00 \[terminal-recording\] {2}file_changed/m,
+    );
+  });
+
+  it("list prints the label escaped", async () => {
+    const repo = await setupInitedRepo();
+    await sessionWithRecordedText(repo, SES("YT2"));
+    const out = captureStdout();
+    await doRunSessionList({}, { cwd: repo });
+    const stdout = joinCalls(out);
+    expect(stdout).not.toContain("\u001b");
+    expect(stdout).not.toContain(ZWSP);
+    expect(stdout).toContain("lab\\x1b[2Jel\\u200b\\u202ex");
+  });
+
+  it("--json keeps the recorded values as they are", async () => {
+    const repo = await setupInitedRepo();
+    const id = SES("YT3");
+    await sessionWithRecordedText(repo, id);
+    const out = captureStdout();
+    await doRunSessionShow(id, { json: true }, { cwd: repo });
+    const parsed = JSON.parse(joinCalls(out));
+    expect(parsed.session.label).toBe(`lab\u001b[2Jel${ZWSP}${RLO}x`);
+    expect(parsed.session.working_directory).toBe(join(repo, "dir\u001b]0;TITLE\u0007x"));
+    expect(parsed.session.invocation.args[1]).toBe(HEREDOC);
+  });
+});
+
 describe("session show: a session an older basou imported without seconds", () => {
   it("shows it, with its timestamps read as :00, instead of failing to read it", async () => {
     const repo = await setupInitedRepo();

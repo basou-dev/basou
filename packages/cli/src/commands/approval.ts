@@ -13,6 +13,7 @@ import {
   assertSessionDirSafe,
   type BasouPaths,
   basouPaths,
+  displayText,
   EVENT_SCHEMA_VERSION,
   type Event,
   enumerateApprovals,
@@ -674,9 +675,11 @@ function printApprovalListText(records: ApprovalListRecord[]): void {
     const sid = sliceShort(r.approval.id, shortLen);
     const status = r.lazyExpired ? `${r.approval.status} (expired)` : r.approval.status;
     const risk = r.approval.risk_level;
-    const action = r.approval.action.kind;
+    // The action kind and the reason are recorded text, shown by the display
+    // rule so that an ESC in one cannot act on the terminal.
+    const action = displayText(r.approval.action.kind);
     const createdAt = r.approval.created_at;
-    const reason = truncate(r.approval.reason, REASON_TEXT_MAX_LEN);
+    const reason = displayText(truncate(r.approval.reason, REASON_TEXT_MAX_LEN));
     return { sid, status, risk, action, createdAt, reason };
   });
 
@@ -723,14 +726,14 @@ function printApprovalShowText(
   console.log(`Session:        ${approval.session_id}`);
   console.log(`Created at:     ${approval.created_at}`);
   console.log(`Risk level:     ${approval.risk_level}`);
-  console.log(`Action:         ${formatActionLine(approval.action)}`);
-  console.log(`Reason:         ${approval.reason}`);
+  console.log(`Action:         ${displayText(formatActionLine(approval.action))}`);
+  console.log(`Reason:         ${displayText(approval.reason)}`);
   const expiresLabel = formatExpiresLabel(approval.expires_at, lazyExpired);
   console.log(`Expires at:     ${expiresLabel}`);
-  console.log(`Resolver:       ${approval.resolver ?? "(none)"}`);
+  console.log(`Resolver:       ${displayText(approval.resolver ?? "(none)")}`);
   console.log(`Resolved at:    ${approval.resolved_at ?? "(none)"}`);
-  console.log(`Note:           ${approval.note ?? "(none)"}`);
-  console.log(`Rejection reason: ${approval.rejection_reason ?? "(none)"}`);
+  console.log(`Note:           ${displayText(approval.note ?? "(none)")}`);
+  console.log(`Rejection reason: ${displayText(approval.rejection_reason ?? "(none)")}`);
 
   console.log("");
   console.log(`Related events: ${events.length} total`);
@@ -757,7 +760,7 @@ function formatExpiresLabel(expiresAt: string | null, lazyExpired: boolean): str
 
 function formatApprovalEventLine(ev: Event): string {
   const summary = approvalEventSummary(ev);
-  return `${ev.occurred_at} [${ev.source}]  ${ev.type}  ${summary}`;
+  return displayText(`${ev.occurred_at} [${ev.source}]  ${ev.type}  ${summary}`);
 }
 
 function approvalEventSummary(ev: Event): string {

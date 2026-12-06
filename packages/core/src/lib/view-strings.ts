@@ -11,8 +11,10 @@ import { readManifest } from "../storage/manifest.js";
  * This is deliberately narrower than the manifest's repo `language` axis
  * (`en | ja | en+ja`): a generated view has exactly one chrome language, so
  * `en+ja` resolves to `en`. User data (decision titles, notes, labels, file
- * paths) always passes through verbatim — only the tool-generated strings are
- * localized, which is exactly the split this type exists to keep honest.
+ * paths) is never translated — only the tool-generated strings are localized,
+ * which is exactly the split this type exists to keep honest. (What a reader
+ * cannot see or what would act is still shown as an escape; see
+ * `display-path`.)
  */
 export type ViewLanguage = "en" | "ja";
 

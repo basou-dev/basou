@@ -65,7 +65,10 @@ async function setupWorkspace(): Promise<void> {
   await writeManifest(paths, createManifest({ workspaceName: "ws", now: NOW, workspaceId: WS }));
 }
 
-async function placeDecisionSession(source = LOCAL_CLI_EVENT_SOURCE): Promise<void> {
+async function placeDecisionSession(
+  source = LOCAL_CLI_EVENT_SOURCE,
+  title = "ship the thing",
+): Promise<void> {
   const paths = basouPaths(repo());
   const dir = join(paths.sessions, SES);
   await mkdir(dir, { recursive: true });
@@ -95,7 +98,7 @@ async function placeDecisionSession(source = LOCAL_CLI_EVENT_SOURCE): Promise<vo
       source,
       type: "decision_recorded",
       decision_id: DEC,
-      title: "ship the thing",
+      title,
     })}\n`,
   );
 }
@@ -205,6 +208,25 @@ describe("doRunDecisionGaps", () => {
 
     expect(log.mock.calls[0]?.[0]).toContain("# Decision gaps");
     expect(() => JSON.parse(String(log.mock.calls[1]?.[0]))).not.toThrow();
+  });
+
+  it("prints a recorded title escaped, and --json keeps it as recorded", async () => {
+    await setupWorkspace();
+    const title = `ship\u001b[2J the${String.fromCharCode(0x200b)} thing\u009b`;
+    await placeDecisionSession(LOCAL_CLI_EVENT_SOURCE, title);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await doRunDecisionGaps({}, { cwd: repo(), nowProvider: () => NOW });
+    const summary = await doRunDecisionGaps(
+      { json: true },
+      { cwd: repo(), nowProvider: () => NOW },
+    );
+
+    const text = String(log.mock.calls[0]?.[0]);
+    expect(text).not.toContain("\u001b");
+    expect(text).not.toContain("\u009b");
+    expect(text).toContain("ship\\x1b[2J the\\u200b thing\\x9b");
+    expect(summary.gaps[0]?.title).toBe(title);
   });
 
   it("writes nothing to the workspace", async () => {

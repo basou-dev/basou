@@ -1,7 +1,6 @@
 import { enumerateApprovals } from "../approval/approval-store.js";
 import { type ReplayWarning, replayEvents } from "../events/event-replay.js";
-import { displayPath } from "../lib/display-path.js";
-import { oneLine } from "../lib/one-line.js";
+import { displayLine, displayPath } from "../lib/display-path.js";
 import {
   isDecisionFromAnotherSession,
   isTrailingStale,
@@ -420,7 +419,7 @@ function formatHandoffBody(args: {
     // available, so it becomes the primary text and the bracket is dropped to
     // avoid repeating it.
     if (label !== undefined && label !== "") {
-      lines.push(`- ${t.common.lastSessionLabel}: ${oneLine(label)} (${status}) [${shortId}]`);
+      lines.push(`- ${t.common.lastSessionLabel}: ${displayLine(label)} (${status}) [${shortId}]`);
     } else {
       lines.push(`- ${t.common.lastSessionLabel}: ${shortId} (${status})`);
     }
@@ -446,7 +445,7 @@ function formatHandoffBody(args: {
     // Lead with the task title; the raw id is demoted to a trailing [short id]
     // and linked_sessions rides alongside the status.
     lines.push(
-      `- ${t.handoff.lastTaskLabel}: ${oneLine(args.latestActivityRecord.title)} (${statusLabel}${linkedSuffix}) [${shortIdWithPrefix(args.latestActivityRecord.taskId)}]`,
+      `- ${t.handoff.lastTaskLabel}: ${displayLine(args.latestActivityRecord.title)} (${statusLabel}${linkedSuffix}) [${shortIdWithPrefix(args.latestActivityRecord.taskId)}]`,
     );
   } else {
     lines.push(`- ${t.handoff.lastTaskLabel}: (no tasks recorded yet)`);
@@ -478,7 +477,7 @@ function formatHandoffBody(args: {
     // Same decision id rule as the open-track lines below: a track is
     // routinely also the latest decision, and one document must not spell
     // the same decision two ways.
-    lines.push(`- ${oneLine(last.title)} [${last.decisionId}]`);
+    lines.push(`- ${displayLine(last.title)} [${last.decisionId}]`);
     // Staleness caveat (mirrors orientation): when real work continued well past
     // this decision, it may already be resolved/executed — do not let a resume
     // treat it as the current next step. handoff had no such note before, so a
@@ -534,7 +533,7 @@ function formatHandoffBody(args: {
       // ULIDs increment by one, so ADJACENT ids in a batch differ only in the
       // final character; no usefully short prefix tells them apart. Session and
       // task ids stay short: one is minted per command, so they do not collide.
-      lines.push(`- ${oneLine(track.title)} [${track.decisionId}]`);
+      lines.push(`- ${displayLine(track.title)} [${track.decisionId}]`);
       if (track.rationale !== null && track.rationale.trim() !== "") {
         lines.push(`  - ${t.common.trackWhyLabel}: ${handoffRationale(track.rationale)}`);
       }
@@ -591,7 +590,7 @@ function formatHandoffBody(args: {
     for (const t of args.pendingTasks) {
       // Lead with the task title; the raw id is demoted to a trailing [short id].
       lines.push(
-        `- ${oneLine(t.task.task.title)} (${t.task.task.status}) [${shortIdWithPrefix(t.task.task.id)}]`,
+        `- ${displayLine(t.task.task.title)} (${t.task.task.status}) [${shortIdWithPrefix(t.task.task.id)}]`,
       );
     }
     // The list can be incomplete: an unreadable task file may hold an open task.
@@ -684,15 +683,13 @@ function formatHandoffBody(args: {
 // the decision_recorded event (see decisions.md).
 const HANDOFF_TRACK_RATIONALE_MAX = 240;
 function handoffRationale(rationale: string): string {
-  const collapsed = oneLine(rationale);
-  return collapsed.length > HANDOFF_TRACK_RATIONALE_MAX
-    ? `${collapsed.slice(0, HANDOFF_TRACK_RATIONALE_MAX - 1)}…`
-    : collapsed;
+  return displayLine(rationale, HANDOFF_TRACK_RATIONALE_MAX);
 }
 
 // A label is whatever was recorded for the session, and for an ad-hoc session
 // that is the command line -- which for `basou run codex exec <prompt>` carries
-// the whole prompt. {@link oneLine} keeps it on the line it was rendered into.
+// the whole prompt. {@link displayLine} keeps it on the line it was rendered into
+// and shows what a terminal would act on, or a reader could not see, as an escape.
 //
 // A cell must additionally survive the column delimiter, and the backslash has
 // to be escaped FIRST: a label that already contains `\|` -- a shell-quoted
@@ -701,7 +698,9 @@ function handoffRationale(rationale: string): string {
 // past the header count are dropped when rendered, so the tail of the label
 // would vanish from the displayed table.
 function tableCell(text: string): string {
-  return oneLine(text).replace(/([\\|])/g, "\\$1");
+  // Shown first, then the backslashes doubled: an escape such as `\x1b` then
+  // renders as written instead of escaping the character after it.
+  return displayLine(text).replace(/([\\|])/g, "\\$1");
 }
 
 function suspectLabel(reason: SuspectReason | null): string {

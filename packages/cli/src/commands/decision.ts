@@ -11,6 +11,7 @@ import {
   classifyFilesBySourceRoot,
   createAdHocSessionWithEvent,
   displayPath,
+  displayText,
   EVENT_SCHEMA_VERSION,
   type Event,
   expandTilde,
@@ -1085,7 +1086,7 @@ function printCapturePreview(
     `Would capture ${decisions.length} decision${decisions.length === 1 ? "" : "s"} (dry run; nothing written):`,
   );
   for (const decision of decisions) {
-    console.log(`- ${decision.title}${previewKindMarker(decision.kind)}`);
+    console.log(`- ${displayText(decision.title)}${previewKindMarker(decision.kind)}`);
   }
 }
 
@@ -1110,7 +1111,9 @@ function printCaptureResult(
     `Captured ${result.items.length} decision${result.items.length === 1 ? "" : "s"} in ad-hoc session ${sid}:`,
   );
   for (const item of result.items) {
-    console.log(`- ${item.decisionId}: ${item.input.title}${recordedKindMarker(item.input.kind)}`);
+    console.log(
+      `- ${item.decisionId}: ${displayText(item.input.title)}${recordedKindMarker(item.input.kind)}`,
+    );
   }
 }
 

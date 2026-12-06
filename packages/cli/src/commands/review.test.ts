@@ -123,6 +123,21 @@ const ctx = (repo: string, input: string) => ({
 });
 
 describe("doRunReviewRecord (ad-hoc path)", () => {
+  it("rev-esc: the preview and the result print the reviewer and the target escaped", async () => {
+    const repo = await setupInitedRepo();
+    const input = JSON.stringify({ reviewer: "rev\u001b[2Jiewer", target: "tar\u009bget\nx" });
+    const preview = captureStdout();
+    await doRunReviewRecord({ dryRun: true }, ctx(repo, input));
+    const recorded = captureStdout();
+    await doRunReviewRecord({}, ctx(repo, input));
+    for (const out of [preview, recorded]) {
+      const body = joinCalls(out);
+      expect(body).not.toContain("\u001b");
+      expect(body).not.toContain("\u009b");
+      expect(body).toContain("by rev\\x1b[2Jiewer of tar\\x9bget\\nx");
+    }
+  });
+
   it("rev-1: a minimum record lands in ONE ad-hoc session (4 lifecycle + 1 review)", async () => {
     const repo = await setupInitedRepo();
     captureStdout();

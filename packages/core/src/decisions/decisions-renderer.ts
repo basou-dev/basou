@@ -1,7 +1,6 @@
 import { homedir } from "node:os";
 import { type ReplayWarning, replayEvents } from "../events/event-replay.js";
-import { displayPath } from "../lib/display-path.js";
-import { oneLine } from "../lib/one-line.js";
+import { displayLine, displayPath, displayProse, displayText } from "../lib/display-path.js";
 import {
   resolveViewLanguageFromPaths,
   type ViewLanguage,
@@ -197,17 +196,17 @@ async function formatDecisionsBody(args: {
     if (d.voided !== undefined) {
       // Struck heading + a void line; the decision body is kept for the audit
       // trail but visibly marked no longer in force.
-      lines.push(`## ~~${d.decisionId}: ${oneLine(d.title)}~~ [VOIDED]${trackMark}`);
+      lines.push(`## ~~${d.decisionId}: ${displayLine(d.title)}~~ [VOIDED]${trackMark}`);
       lines.push("");
       const supersededBy =
         d.voided.supersededBy !== undefined ? `, superseded by ${d.voided.supersededBy}` : "";
       const reason =
         typeof d.voided.reason === "string" && d.voided.reason.length > 0
-          ? `: ${d.voided.reason}`
+          ? `: ${displayText(d.voided.reason)}`
           : "";
       lines.push(`- ⚠ VOIDED${reason}${supersededBy}`);
     } else {
-      lines.push(`## ${d.decisionId}: ${oneLine(d.title)}${trackMark}`);
+      lines.push(`## ${d.decisionId}: ${displayLine(d.title)}${trackMark}`);
       lines.push("");
     }
     const occurredDate = d.occurredAt.slice(0, 10); // YYYY-MM-DD
@@ -219,15 +218,18 @@ async function formatDecisionsBody(args: {
       lines.push(t.decisions.trackKindLine);
     }
     lines.push(`- session: ${shortDecisionSessionId(d.sessionId)}`);
-    lines.push(`- ${t.decisions.decisionLabel}: ${oneLine(d.title)}`);
+    lines.push(`- ${t.decisions.decisionLabel}: ${displayLine(d.title)}`);
     if (typeof d.rationale === "string" && d.rationale.length > 0) {
-      lines.push(`- rationale: ${d.rationale}`);
+      // The rationale, the alternatives and the rejected reason keep their line
+      // breaks; anything else a terminal would act on or hides is shown as a
+      // visible escape (see `displayProse`).
+      lines.push(`- rationale: ${displayProse(d.rationale)}`);
     }
     if (d.alternatives !== undefined && d.alternatives.length > 0) {
-      lines.push(`- alternatives: ${d.alternatives.join(", ")}`);
+      lines.push(`- alternatives: ${d.alternatives.map(displayProse).join(", ")}`);
     }
     if (typeof d.rejectedReason === "string" && d.rejectedReason.length > 0) {
-      lines.push(`- rejected_reason: ${d.rejectedReason}`);
+      lines.push(`- rejected_reason: ${displayProse(d.rejectedReason)}`);
     }
     if (d.linkedEvents !== undefined && d.linkedEvents.length > 0) {
       const parts = d.linkedEvents.map((eid) =>
