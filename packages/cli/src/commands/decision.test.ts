@@ -207,6 +207,19 @@ describe("doRunDecisionRecord (ad-hoc path)", () => {
     expect("rationale_saved" in payload).toBe(false);
   });
 
+  it("dec-3-esc: the receipt prints the rationale escaped", async () => {
+    const repo = await setupInitedRepo();
+    const out = captureStdout();
+    await doRunDecisionRecord(
+      { title: "T", rationale: "why\u001b]0;T\u0007\u009b\nFORGED" },
+      { cwd: repo, ...FIXED_CTX },
+    );
+    const stdout = joinCalls(out);
+    for (const raw of ["\u001b", "\u0007", "\u009b"]) expect(stdout).not.toContain(raw);
+    expect(stdout).not.toMatch(/^FORGED/m);
+    expect(stdout).toContain("(rationale: why\\x1b]0;T\\x07\\x9b\\nFORGED)");
+  });
+
   it("dec-3: --rationale echoes the value in the text output and is persisted", async () => {
     const repo = await setupInitedRepo();
     const out = captureStdout();
@@ -795,6 +808,24 @@ describe("doRunDecisionCapture (batch ad-hoc capture)", () => {
     cwd: repo,
     nowProvider: () => FIXED_NOW,
     readInput: async () => input,
+  });
+
+  it("cap-esc: the preview and the result print a recorded title escaped", async () => {
+    const repo = await setupInitedRepo();
+    const ZWSP = String.fromCharCode(0x200b);
+    const title = `ti\u001b[2Jtle${ZWSP}\u009b`;
+    const input = JSON.stringify([{ title, kind: "decision" }]);
+    const preview = captureStdout();
+    await doRunDecisionCapture({ dryRun: true }, captureCtx(repo, input));
+    const recorded = captureStdout();
+    await doRunDecisionCapture({}, captureCtx(repo, input));
+    for (const out of [preview, recorded]) {
+      const body = joinCalls(out);
+      for (const raw of ["\u001b", "\u009b", ZWSP]) expect(body).not.toContain(raw);
+      expect(body).toContain("ti\\x1b[2Jtle\\u200b\\x9b");
+    }
+    const events = await readAdHocEvents(repo);
+    expect(events.find((e) => e.type === "decision_recorded")?.title).toBe(title);
   });
 
   it("cap-1: a 2-decision batch lands in ONE ad-hoc session (4 lifecycle + 2 decisions)", async () => {

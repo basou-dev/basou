@@ -1,5 +1,7 @@
 import {
   basouPaths,
+  displayProse,
+  displayText,
   findReviewGaps,
   type ReviewGapsSummary,
   type ReviewGapUnit,
@@ -108,7 +110,12 @@ export async function doRunReviewGaps(
   if (options.json === true) {
     console.log(JSON.stringify(summary));
   } else {
-    console.log(renderReviewGaps(summary));
+    // The report carries recorded text (titles, reviewers, repository paths);
+    // shown by the display rule, nothing in it can act on the terminal.
+    // The repository label is the last name of a recorded cwd, shown on one line
+    // where the render puts it; the whole render then passes through the rule
+    // for anything else recorded it carries.
+    console.log(displayProse(renderReviewGaps(summary)));
   }
   return summary;
 }
@@ -198,7 +205,7 @@ function unobservedOutcomeSuffix(u: ReviewGapUnit): string {
 
 function unitLine(u: ReviewGapUnit, now: Date): string {
   const when = relAge(u.lastCommitAt, now);
-  const head = `- ${u.repo} ${when} (${u.commitCount} commit${u.commitCount === 1 ? "" : "s"})`;
+  const head = `- ${displayText(u.repo)} ${when} (${u.commitCount} commit${u.commitCount === 1 ? "" : "s"})`;
   if (u.verdict === "near_unbound") {
     const ids = u.reviews.map((r) => r.sessionId.slice(0, 14)).join(", ");
     return `${head} — a nearby review exists, but the diff / changed files were not examined [${ids}]${selfReportSuffix(u, true)}${unobservedOutcomeSuffix(u)}`;
@@ -214,7 +221,7 @@ function candidateLine(u: ReviewGapUnit, now: Date): string {
   // A record bound here counts as attached, so it is absent from the unattached
   // diagnostic; without this suffix it would exist only in --json and the claim
   // would be silently missing from the report the operator actually reads.
-  return `- ${u.repo} ${when} (${u.commitCount} commit${u.commitCount === 1 ? "" : "s"}) — review trace: ${cite}${selfReportSuffix(u, false)}${unobservedOutcomeSuffix(u)}`;
+  return `- ${displayText(u.repo)} ${when} (${u.commitCount} commit${u.commitCount === 1 ? "" : "s"}) — review trace: ${cite}${selfReportSuffix(u, false)}${unobservedOutcomeSuffix(u)}`;
 }
 
 /**
@@ -278,7 +285,7 @@ export function renderReviewGaps(summary: ReviewGapsSummary): string {
   lines.push("## By repository");
   for (const r of summary.repos) {
     lines.push(
-      `- ${r.repo}: ${r.units} unit${r.units === 1 ? "" : "s"} (no trail ${r.omissionUnits} / nearby only ${r.nearUnboundUnits} / to confirm ${r.candidateUnits}${r.unknownUnits > 0 ? ` / unknown ${r.unknownUnits}` : ""}${r.selfReportedGapUnits > 0 ? ` / self-reported ${r.selfReportedGapUnits}` : ""})`,
+      `- ${displayText(r.repo)}: ${r.units} unit${r.units === 1 ? "" : "s"} (no trail ${r.omissionUnits} / nearby only ${r.nearUnboundUnits} / to confirm ${r.candidateUnits}${r.unknownUnits > 0 ? ` / unknown ${r.unknownUnits}` : ""}${r.selfReportedGapUnits > 0 ? ` / self-reported ${r.selfReportedGapUnits}` : ""})`,
     );
   }
   lines.push("");

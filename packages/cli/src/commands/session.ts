@@ -8,6 +8,8 @@ import {
   type BasouPaths,
   basouPaths,
   displayPath,
+  displayProse,
+  displayText,
   EVENT_SCHEMA_VERSION,
   type Event,
   enumerateSessionEntries,
@@ -15,6 +17,7 @@ import {
   type ImportSessionOptions,
   type ImportSessionResult,
   importSessionFromJson,
+  indentContinuation,
   LOCAL_CLI_EVENT_SOURCE,
   loadSessionEntries,
   lstatSessionFile,
@@ -46,10 +49,15 @@ import {
 import { formatDurationMs } from "../lib/format-duration.js";
 import { refuseDashInputFile } from "../lib/input-file.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
+import { sliceWhole } from "../lib/whole-slice.js";
 
 const SES_PREFIX = "ses_";
 const TASK_PREFIX = "task_";
 const SHORT_ID_BASE_LEN = 6;
+/** The column where a `session show` field's value starts (`Invocation:    `). */
+const FIELD_INDENT = " ".repeat(15);
+/** Indent of a command line's continuation lines in the event listing, past the listing's own two. */
+const EVENT_CONTINUATION_INDENT = " ".repeat(6);
 const SHORT_ID_MAX_LEN = 26; // ULID body length
 
 const STATUS_VALUES = SessionStatusSchema.options;
@@ -360,7 +368,8 @@ function printSessionListText(records: SessionListRecord[]): void {
     const startedAt = r.session.session.started_at;
     const fileCount = r.session.session.related_files.length;
     const filesSuffix = fileCount > 0 ? ` (${fileCount} files)` : "";
-    const label = (r.session.session.label ?? "") + filesSuffix;
+    // A label is recorded text; printed to a terminal, an ESC in it would act.
+    const label = displayText(r.session.session.label ?? "") + filesSuffix;
     return { sid, status, source, startedAt, label };
   });
 
@@ -409,14 +418,23 @@ function printSessionShowText(
   if (s.ended_at !== undefined) {
     console.log(`Ended at:      ${s.ended_at}`);
   }
-  console.log(`Working dir:   ${formatWorkingDir(s.working_directory, repositoryRoot, options)}`);
+  // Every value below that came from the record is shown by the display rule:
+  // a working directory, a command line or a label can carry an ESC byte,
+  // which a terminal would take as an instruction rather than a character.
+  console.log(
+    `Working dir:   ${displayText(formatWorkingDir(s.working_directory, repositoryRoot, options))}`,
+  );
   const invocationArgs = s.invocation.args.length > 0 ? ` ${s.invocation.args.join(" ")}` : "";
-  console.log(`Invocation:    ${s.invocation.command}${invocationArgs}`);
+  // A command line keeps its line breaks (a heredoc reads as one), and the
+  // lines after the first are indented so none can pass for a field of its own.
+  console.log(
+    `Invocation:    ${indentContinuation(displayProse(`${s.invocation.command}${invocationArgs}`), FIELD_INDENT)}`,
+  );
   if (s.invocation.exit_code !== null) {
     console.log(`Exit code:     ${s.invocation.exit_code}`);
   }
   if (s.label !== undefined) {
-    console.log(`Label:         ${s.label}`);
+    console.log(`Label:         ${displayText(s.label)}`);
   }
   console.log(`Related files: ${formatRelatedFiles(s.related_files)}`);
 
@@ -537,8 +555,20 @@ function countByType(events: readonly Event[]): Array<[string, number]> {
   return [...map.entries()];
 }
 
+/**
+ * One line of the event listing. The summary carries recorded text, so it is
+ * shown by the display rule: on one line, except a command line, which keeps
+ * its line breaks with the lines after the first indented past the listing's
+ * own, so a recorded command cannot print a line that reads as another event.
+ * Escaping what is already escaped changes nothing: an escape is printable
+ * ASCII, and a backslash is not escaped.
+ */
 function formatEventLine(ev: Event): string {
-  return `${ev.occurred_at} [${ev.source}]  ${ev.type}  ${eventVariantSummary(ev)}`;
+  const summary =
+    ev.type === "command_executed"
+      ? indentContinuation(displayProse(eventVariantSummary(ev)), EVENT_CONTINUATION_INDENT)
+      : displayText(eventVariantSummary(ev));
+  return `${ev.occurred_at} [${displayText(ev.source)}]  ${ev.type}  ${summary}`;
 }
 
 function eventVariantSummary(ev: Event): string {
@@ -602,7 +632,7 @@ function eventVariantSummary(ev: Event): string {
     case "task_archived":
       return `task ${shortTaskId(ev.task_id)}: ${ev.title} (archived)`;
     case "note_added":
-      return ev.body.length > 80 ? `${ev.body.slice(0, 77)}...` : ev.body;
+      return ev.body.length > 80 ? `${sliceWhole(ev.body, 77)}...` : ev.body;
     case "review_recorded": {
       const verdict = ev.verdict !== undefined ? ` (${ev.verdict})` : "";
       const blocked =
@@ -1009,8 +1039,8 @@ function printSessionNoteResult(
     return;
   }
   const preview =
-    body.length > NOTE_BODY_PREVIEW_LIMIT ? `${body.slice(0, NOTE_BODY_PREVIEW_HEAD)}...` : body;
-  console.log(`Added note to session ${sid} (${sessionStatus}): ${preview}`);
+    body.length > NOTE_BODY_PREVIEW_LIMIT ? `${sliceWhole(body, NOTE_BODY_PREVIEW_HEAD)}...` : body;
+  console.log(`Added note to session ${sid} (${sessionStatus}): ${displayText(preview)}`);
 }
 
 /**

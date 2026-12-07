@@ -3,7 +3,7 @@ import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { basouPaths, readManifest } from "@basou/core";
+import { basouPaths, displayPath, readManifest } from "@basou/core";
 import { encodeProjectDir, readRolloutMeta, resolveSourceRoots } from "../commands/import.js";
 import { resolveBasouRootForCommand } from "./repo-root.js";
 import type { WorkspaceEntry } from "./view-server.js";
@@ -34,7 +34,10 @@ export type UnattributedKind = "below_declared_root" | "dir_not_listed" | "no_de
 
 /** Source logs sharing one recorded cwd that no registered workspace imports. */
 export type UnattributedGroup = {
-  /** The cwd the source logs recorded, verbatim (never canonicalized). */
+  /**
+   * The cwd the source logs recorded, verbatim (never canonicalized). The
+   * printed report shows it through the display rule; this value stays raw.
+   */
   cwd: string;
   /** How many source logs recorded this cwd. */
   logs: number;
@@ -464,7 +467,7 @@ const GROUP_LIST_CAP = 10;
  */
 function groupNote(group: UnattributedGroup): string {
   if (group.kind === "below_declared_root") {
-    return ` — inside declared root ${group.declaredRoot}, and the recorded cwd must EQUAL a source root`;
+    return ` — inside declared root ${displayPath(group.declaredRoot ?? "")}, and the recorded cwd must EQUAL a source root`;
   }
   if (group.kind === "dir_not_listed") {
     return " — this cwd IS a declared root, but the transcript's per-project directory is not one import lists";
@@ -512,7 +515,10 @@ export function formatCoverageReport(result: CoverageResult): string[] {
   );
   for (const g of result.groups.slice(0, GROUP_LIST_CAP)) {
     const via = g.sources.join("+");
-    lines.push(`  ${String(g.logs).padStart(4)}  ${g.cwd} (${via})${groupNote(g)}`);
+    // The cwd is kept as recorded (it is what import compares); only the line
+    // printed here passes through the display rule, so an escape sequence in a
+    // recorded directory cannot act on the terminal.
+    lines.push(`  ${String(g.logs).padStart(4)}  ${displayPath(g.cwd)} (${via})${groupNote(g)}`);
   }
   const rest = result.groups.length - GROUP_LIST_CAP;
   if (rest > 0) {
@@ -566,7 +572,7 @@ function inertLines(result: CoverageResult): string[] {
     `Capture coverage: ${n} registered entr${n === 1 ? "y" : "ies"} import cannot run in, so ${n === 1 ? "it declares" : "they declare"} no source roots:`,
   ];
   for (const ws of result.inertWorkspaces) {
-    lines.push(`  ${ws.path} — ${detail[ws.reason]}`);
+    lines.push(`  ${displayPath(ws.path)} — ${detail[ws.reason]}`);
   }
   return lines;
 }

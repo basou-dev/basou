@@ -3,9 +3,8 @@ import { enumerateApprovals, isLazyExpired, loadApproval } from "../approval/app
 import type { BoardGlance } from "../board/glance.js";
 import { countOpenDecisionGaps, type DecisionForGapCount } from "../decision-gaps/index.js";
 import { type ReplayWarning, replayEvents } from "../events/event-replay.js";
-import { displayPath } from "../lib/display-path.js";
+import { displayLine, displayPath } from "../lib/display-path.js";
 import { formatDurationMs } from "../lib/format-duration.js";
-import { oneLine } from "../lib/one-line.js";
 import {
   isDecisionFromAnotherSession,
   isTrailingStale,
@@ -1043,16 +1042,13 @@ function countFitting(max: number, fits: (count: number) => boolean): number {
   return count;
 }
 
-/** Collapse a recorded text onto one line and cut it to `max` UTF-16 code units. */
+/**
+ * Collapse a recorded text onto one line, show what a terminal would act on or
+ * hides as a visible escape, and cut the result to `max` UTF-16 code units
+ * (see `displayLine`).
+ */
 function clip(text: string, max: number): string {
-  const collapsed = oneLine(text);
-  if (collapsed.length <= max) return collapsed;
-  let end = max - 1;
-  // Never end on the first half of a surrogate pair: alone it is no character,
-  // and it encodes as a replacement character.
-  const last = collapsed.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${collapsed.slice(0, end)}…`;
+  return displayLine(text, max);
 }
 
 // Multi-host attribution suffix: only non-local rows carry it, so a

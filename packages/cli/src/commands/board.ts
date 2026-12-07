@@ -391,7 +391,7 @@ export async function doRunBoardGuide(
   const otherRepos = (manifest.repos ?? []).map((repo) => repo.path).filter((p) => p !== ".");
   // The commands carry these paths as they are, and a control character in
   // one would reach the terminal of whoever reads the guide.
-  if ([root, ...otherRepos].some((path) => displayPath(path) !== path)) {
+  if ([root, ...otherRepos].some(guideCannotCarry)) {
     throw new Error(
       "The workspace's path, or a repo path the manifest declares, holds a control character, which the guide's commands cannot carry safely. Rename it, or follow the steps by hand.",
     );
@@ -1427,4 +1427,32 @@ function printMeasurementText(
   }
   lines.push("", `Complete: ${m.complete ? "yes" : "no"}`, `Digest: ${m.digest}`);
   console.log(lines.join("\n"));
+}
+
+/**
+ * Whether a path holds a character the guide's commands cannot carry: one that
+ * acts on a terminal or ends a line (C0, DEL, C1, U+2028 / U+2029), or one that
+ * reverses how the rest of the line reads (U+202A-U+202E, U+2066-U+2069).
+ *
+ * Narrower than what `displayPath` escapes on purpose. A zero-width character
+ * or a byte order mark is shown escaped wherever basou shows a recorded text,
+ * but a quoted shell word carries it as it is, and a real directory name holds
+ * one often enough (an emoji sequence, a script that joins its letters) that
+ * refusing the guide over it would refuse a workspace that works.
+ */
+function guideCannotCarry(path: string): boolean {
+  for (const c of path) {
+    const code = c.codePointAt(0) ?? 0;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

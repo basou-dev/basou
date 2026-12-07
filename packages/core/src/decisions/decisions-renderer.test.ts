@@ -538,6 +538,39 @@ function voidLine(
   })}\n`;
 }
 
+describe("decisions-renderer: recorded text that carries control characters", () => {
+  const ZWSP = String.fromCharCode(0x200b);
+
+  it("shows the title on one line and the prose fields with their line breaks, escaped", async () => {
+    const paths = await setupPaths();
+    const sid = SES("C01");
+    const did = DEC("C01");
+    const vid = DEC("C02");
+    await placeSession(
+      paths,
+      sid,
+      "2026-05-08T11:00:00+09:00",
+      decisionLine(sid, "C11", did, `ti\u001b[2Jtle${ZWSP}\nnext`, "2026-05-08T11:30:00+09:00", {
+        rationale: "line one\n\tline two\r\u001b]0;T\u0007",
+        alternatives: ["alt\u009b", `b${ZWSP}`],
+        rejected_reason: "no\u001b[31m",
+      }) +
+        decisionLine(sid, "C12", vid, "voided one", "2026-05-08T11:31:00+09:00") +
+        voidLine(sid, "C13", vid, "2026-05-08T11:32:00+09:00", { reason: "gone\n## Forged\u001b" }),
+    );
+    const result = await renderDecisions({ paths, nowIso: FIXED_NOW_ISO });
+    for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP, "\r"])
+      expect(result.body).not.toContain(raw);
+    expect(result.body).toContain(`## ${did}: ti\\x1b[2Jtle\\u200b next`);
+    expect(result.body).toContain("- rationale: line one\n\tline two\\r\\x1b]0;T\\x07");
+    expect(result.body).toContain("- alternatives: alt\\x9b, b\\u200b");
+    expect(result.body).toContain("- rejected_reason: no\\x1b[31m");
+    // A void reason is a one-line field: its line break is shown, not kept.
+    expect(result.body).toContain("VOIDED: gone\\n## Forged\\x1b");
+    expect(result.body).not.toMatch(/^## Forged/m);
+  });
+});
+
 describe("decisions-renderer (voided decisions)", () => {
   it("strikes a voided decision and renders its reason / superseded_by", async () => {
     const paths = await setupPaths();

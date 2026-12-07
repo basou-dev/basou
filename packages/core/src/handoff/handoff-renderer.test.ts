@@ -1461,4 +1461,51 @@ describe("handoff: a file name that carries line breaks or control characters", 
     expect(result.body).not.toContain("\u001b");
     expect(result.body).toContain(`- ${"new\\n\\n## Forged section\\ntext\\x1b[2J.txt"}`);
   });
+
+  it("shows a recorded label, task title, decision title and track rationale escaped", async () => {
+    const paths = await setupPaths();
+    const ZWSP = String.fromCharCode(0x200b);
+    const id = SES("XE2");
+    const events =
+      sessionStartedLine(id, "E11", "2026-05-08T11:00:00+09:00") +
+      decisionRecordedLine(
+        id,
+        "E12",
+        DEC("D11"),
+        `dec\u001b[2J${ZWSP}title`,
+        "2026-05-08T11:00:10+09:00",
+        {
+          kind: "track",
+          rationale: "why\n\n## Forged\u009b",
+        },
+      ) +
+      taskCreatedLine(
+        id,
+        "E13",
+        "task_01HXABCDEF1234567890ABCTE1",
+        `task\u0007\ntitle`,
+        "2026-05-08T11:00:20+09:00",
+      ) +
+      sessionEndedLine(id, "E14", "2026-05-08T11:00:30+09:00");
+    await placeSession(
+      paths,
+      { id, label: `lab\u001b]0;T\u0007|el\n## Forged`, endedAt: "2026-05-08T11:00:30+09:00" },
+      events,
+    );
+    await placeTaskFile(paths, {
+      id: "task_01HXABCDEF1234567890ABCTE1",
+      title: `task\u0007\ntitle`,
+      status: "in_progress",
+      createdAt: "2026-05-08T11:00:20+09:00",
+      sessionId: id,
+    });
+    const result = await renderHandoff({ paths, nowIso: FIXED_NOW_ISO });
+    for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP]) expect(result.body).not.toContain(raw);
+    expect(result.body).not.toMatch(/^## Forged/m);
+    expect(result.body).toContain("dec\\x1b[2J\\u200btitle");
+    expect(result.body).toContain("task\\x07 title");
+    expect(result.body).toContain("why ## Forged\\x9b");
+    // In the sessions table the escape's backslash is doubled, so it renders as written.
+    expect(result.body).toContain("lab\\\\x1b]0;T\\\\x07\\|el ## Forged");
+  });
 });

@@ -346,8 +346,8 @@ export const VIEW_HTML = `<!doctype html>
     var pend = w.pendingApprovals || [];
     var pendText = 'pending ' + pend.length + (pend.length ? ' (' + highestRisk(pend) + ')' : '');
     var flightText = taskFlightLabel(w);
-    var now = w.latestSession ? ((w.latestSession.label || '(session)') + ' [' + w.latestSession.status + ']') : '(no live sessions)';
-    var dec = w.latestDecision ? w.latestDecision.title : '(no decisions yet)';
+    var now = w.latestSession ? (showPath(w.latestSession.label || '(session)') + ' [' + w.latestSession.status + ']') : '(no live sessions)';
+    var dec = w.latestDecision ? showPath(w.latestDecision.title) : '(no decisions yet)';
     var newest = (w.freshness && w.freshness.newestStartedAt) ? w.freshness.newestStartedAt : null;
     var badge = stalenessBadge(w.staleness);
     return el('div', { class: 'card pcard open', onclick: function () { openWorkspace(w.key, w.label); } }, [
@@ -555,7 +555,7 @@ export const VIEW_HTML = `<!doctype html>
       if (rows.length === 0) { list.appendChild(el('div', { class: 'row muted', text: 'no sessions' })); return; }
       rows.forEach(function (s) {
         var row = el('div', { class: 'row', onclick: function () { selectSession(row, s.sessionId); } }, [
-          el('div', { text: s.label || s.sessionId }),
+          el('div', { text: showPath(s.label || s.sessionId) }),
           el('div', { class: 'meta', text: s.sourceKind + '  ' + s.status + (s.suspect ? '  suspect' : '') })
         ]);
         list.appendChild(row);
@@ -570,10 +570,10 @@ export const VIEW_HTML = `<!doctype html>
     clear(detail);
     fetchJson(state.base + '/sessions/' + encodeURIComponent(id)).then(function (d) {
       var s = d.session.session;
-      detail.appendChild(el('h3', { text: s.label || id }));
+      detail.appendChild(el('h3', { text: showPath(s.label || id) }));
       detail.appendChild(kv([
         ['status', s.status], ['source', s.source.kind], ['started', s.started_at],
-        ['ended', s.ended_at || '-'], ['workdir', s.working_directory]
+        ['ended', s.ended_at || '-'], ['workdir', showPath(s.working_directory)]
       ]));
       if (d.degraded) detail.appendChild(el('p', { class: 'badge warn', text: 'events unreadable' }));
       var events = d.events || [];
@@ -588,17 +588,27 @@ export const VIEW_HTML = `<!doctype html>
       detail.appendChild(tl);
     }).catch(fail);
   }
-  // The page cannot import @basou/core, so this mirrors its displayPath: a
-  // recorded name is shown with its control characters as visible escapes, so a
-  // newline in it does not read as a space and an invisible one stays visible.
-  // A test lifts this function and checks it agrees with displayPath.
-  function showPath(p) {
+  // The page cannot import @basou/core, so these mirror its displayPath and
+  // displayProse: a recorded text is shown with its control characters and the
+  // characters a reader cannot see (zero-width, direction marks, a surrogate not
+  // in a pair) as visible escapes, so a newline in it does not read as a space
+  // and an invisible one stays visible. showProse keeps a line feed and a tab.
+  // A test lifts both and checks they agree with the core functions.
+  function showPath(p) { return showChars(p, false); }
+  function showProse(p) { return showChars(p, true); }
+  function showChars(p, keepBreaks) {
     var out = '';
     for (var i = 0; i < p.length; i++) {
       var c = p.charCodeAt(i);
-      var acting = c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029 ||
-        (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
-      if (!acting) { out += p.charAt(i); continue; }
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < p.length) {
+        var lo = p.charCodeAt(i + 1);
+        if (lo >= 0xdc00 && lo <= 0xdfff) { out += p.charAt(i) + p.charAt(i + 1); i++; continue; }
+      }
+      if (keepBreaks && (c === 10 || c === 9)) { out += p.charAt(i); continue; }
+      var hidden = c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x061c ||
+        (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) ||
+        (c >= 0x2060 && c <= 0x2069) || c === 0xfeff || (c >= 0xd800 && c <= 0xdfff);
+      if (!hidden) { out += p.charAt(i); continue; }
       if (c === 10) out += '\\\\n';
       else if (c === 13) out += '\\\\r';
       else if (c === 9) out += '\\\\t';
@@ -612,13 +622,13 @@ export const VIEW_HTML = `<!doctype html>
       var cmd = (ev.args && ev.args.length) ? ev.args.join(' ') : ev.command;
       if (cmd === null || cmd === undefined) cmd = '(command unrecorded)';
       var ex = (ev.exit_code === null || ev.exit_code === undefined) ? '' : ' (exit ' + ev.exit_code + ')';
-      return cmd + ex;
+      return showPath(cmd) + ex;
     }
     if (ev.type === 'file_changed') return showPath(ev.path) + ' [' + ev.change_type + ']';
-    if (ev.type === 'decision_recorded') return ev.title || '';
+    if (ev.type === 'decision_recorded') return showPath(ev.title || '');
     if (ev.type === 'decision_voided') {
       var vs = ev.superseded_by ? ' superseded by ' + ev.superseded_by : '';
-      return 'voided ' + ev.decision_id + (ev.reason ? ': ' + ev.reason : '') + vs;
+      return 'voided ' + ev.decision_id + (ev.reason ? ': ' + showPath(ev.reason) : '') + vs;
     }
     return '';
   }
@@ -631,7 +641,7 @@ export const VIEW_HTML = `<!doctype html>
       if (rows.length === 0) { list.appendChild(el('div', { class: 'row muted', text: 'no tasks' })); return; }
       rows.forEach(function (t) {
         var row = el('div', { class: 'row', onclick: function () { selectTask(row, t.id); } }, [
-          el('div', { text: t.title || t.label || t.id }),
+          el('div', { text: showPath(t.title || t.label || t.id) }),
           el('div', { class: 'meta', text: String(t.status || '') })
         ]);
         list.appendChild(row);
@@ -645,9 +655,9 @@ export const VIEW_HTML = `<!doctype html>
     var detail = $('detail');
     clear(detail);
     fetchJson(state.base + '/tasks/' + encodeURIComponent(id)).then(function (d) {
-      detail.appendChild(el('h3', { text: (d.task && (d.task.title || d.task.label)) || id }));
-      detail.appendChild(el('pre', { text: JSON.stringify(d.task, null, 2) }));
-      if (d.body) detail.appendChild(el('pre', { text: d.body }));
+      detail.appendChild(el('h3', { text: showPath((d.task && (d.task.title || d.task.label)) || id) }));
+      detail.appendChild(el('pre', { text: showProse(JSON.stringify(d.task, null, 2)) }));
+      if (d.body) detail.appendChild(el('pre', { text: showProse(d.body) }));
     }).catch(fail);
   }
 

@@ -513,6 +513,50 @@ describe("renderReport (view language)", () => {
   });
 });
 
+describe("report: recorded text that carries control characters", () => {
+  it("shows the title, decision titles, task titles and approval reasons escaped", async () => {
+    const paths = await setupPaths();
+    const ZWSP = String.fromCharCode(0x200b);
+    const hostile = (n: string): string => `${n}\u001b[2J${ZWSP}\u0007\u009b`;
+    const shown = (n: string): string => `${n}\\x1b[2J\\u200b\\x07\\x9b`;
+    await placeSession(paths, {
+      id: SES("0C1"),
+      startedAt: "2026-05-04T09:00:00.000Z",
+      endedAt: "2026-05-04T10:00:00.000Z",
+      events: decisionLine(
+        SES("0C1"),
+        "E91",
+        DEC("D91"),
+        hostile("decision"),
+        "2026-05-04T09:30:00.000Z",
+      ),
+    });
+    await placeTask(paths, {
+      id: TASK("T91"),
+      title: hostile("task"),
+      status: "planned",
+      createdAt: "2026-05-04T09:00:00.000Z",
+      sessionId: SES("0C1"),
+    });
+    await placeApproval(paths, {
+      id: APPR("A91"),
+      sessionId: SES("0C1"),
+      status: "pending",
+      reason: hostile("approval"),
+    });
+    const { body, data } = await renderReport({
+      paths,
+      nowIso: NOW_ISO,
+      title: hostile("title"),
+      timeZone: TZ,
+    });
+    for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP]) expect(body).not.toContain(raw);
+    for (const n of ["title", "decision", "task", "approval"]) expect(body).toContain(shown(n));
+    // The data (what --json prints) keeps the recorded text.
+    expect(data.title).toBe(hostile("title"));
+  });
+});
+
 describe("report: a file name that carries line breaks or control characters", () => {
   it("is shown escaped in the Markdown, and kept raw in the data", async () => {
     const paths = await setupPaths();

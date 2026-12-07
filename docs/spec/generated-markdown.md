@@ -35,9 +35,25 @@ verdict prose — is localized per workspace, resolved from the manifest roster:
   rendering never fails or warns over language resolution.
 
 Only the tool-generated strings are localized. User data — decision titles,
-notes, session labels, file paths — always passes through verbatim, whatever
-language it is written in. There is no environment-variable or CLI-flag
-override: `handoff.md` / `decisions.md` are committed team artifacts, so their
+notes, session labels, file paths — is never translated, whatever language it
+is written in. It is shown as recorded, except for a character that would act
+rather than read or that a reader cannot see: a C0 or C1 control, DEL, the line
+and paragraph separators U+2028 / U+2029, a bidirectional control
+(U+202A-U+202E, U+2066-U+2069), a zero-width or direction mark (U+200B-U+200F,
+U+061C), the word joiner and invisible operators (U+2060-U+2065), the byte
+order mark U+FEFF, and a surrogate not in a pair. Each is shown as a visible
+escape (`\x1b`, `\u200b`). A field shown on one line (a heading, a title, a
+label, a table cell, a line of the orientation) first has its white space --
+line breaks, tabs, U+2028 / U+2029, a byte order mark -- collapsed into single
+spaces, as before. A file path and a decision's void reason are not collapsed:
+a line break in them is shown as `\n` (collapsing `a\nb.txt` would name
+`a b.txt`, another file). In `decisions.md` a decision's rationale,
+alternatives and rejected reason keep their line feeds and tabs; in
+`handoff.md` and the orientation a track's rationale is collapsed onto one
+line and shortened. The record keeps the text as it was given; only what is
+shown changes. The terminal output of basou's commands and the `basou view`
+page show the same characters as escapes. There is no environment-variable or
+CLI-flag override: `handoff.md` / `decisions.md` are committed team artifacts, so their
 language is a project declaration (the manifest), not a caller preference.
 
 The rendered prose itself (headings, wording) is presentation, not contract —

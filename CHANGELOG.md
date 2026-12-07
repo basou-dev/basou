@@ -3,6 +3,62 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Fixed
+
+- **Recorded text can no longer act on the terminal, or hide from the reader,
+  wherever basou shows it.** 0.51.0 showed a recorded file path with its
+  control characters as visible escapes and left the rest of the recorded text
+  as it was. A command line, a session label, a task or decision title, a
+  note, a decision's rationale or a working directory imported from a
+  transcript could still carry an ESC byte, which a terminal reads as an
+  instruction (change the colour, clear the screen, rewrite the window title);
+  a line break that printed a line reading as one of basou's own; or a
+  zero-width or direction mark that made two different names look the same.
+  Every place basou shows recorded text now applies one rule:
+
+  - **The characters.** C0 and C1 controls, DEL, U+2028 / U+2029 and the
+    bidirectional controls (U+202A-U+202E, U+2066-U+2069), as for file paths
+    before; and, for file paths too, the characters a terminal does not show
+    (U+061C, U+200B-U+200F, U+2060-U+2065, U+FEFF) and a surrogate not in a
+    pair. This is the set the board page already used. Each is shown as an
+    escape: `\n`, `\x1b`, `\u200b`. The zero-width joiner and non-joiner are
+    escaped as well, also inside an emoji sequence or a script that uses them.
+  - **One-line fields in the terminal** (the titles, labels and working
+    directories `session`, `task` and `approval` print, and the replies of
+    commands) show a line break as `\n`.
+  - **One-line fields in a generated document and in the position** (the
+    headings, titles, labels and table cells of `handoff.md`,
+    `decisions.md` and `basou report`, and the lines of `basou orient`)
+    collapse white space -- a line break, a tab, U+2028 / U+2029, a byte
+    order mark -- into one space first, as before, and show the rest of the
+    set as escapes. A file path and a decision's void reason are not
+    collapsed: a line break in them is shown as `\n`.
+  - **Text whose line breaks are part of it** (a command line in
+    `basou session show`, a task's body, and in `decisions.md` a decision's
+    rationale, alternatives and rejected reason) keeps its line feeds and
+    tabs. In `session show` its later lines are indented, so a recorded
+    command can no longer print a line that reads as an event of the
+    timeline. A track's rationale in `handoff.md` and in the position is
+    still collapsed onto one line and shortened.
+  - **A shortened text** (an approval's reason in `approval list`, a note in
+    `session show`) is cut between characters, never inside an emoji.
+
+  Where: `basou session show` and `session list`; `basou task list`, `show`
+  and the replies of `task new`, `task delete` and `task archive`;
+  `basou approval list` and `show`; the previews and results of
+  `basou decision capture` and `basou review record`, and the reply of
+  `basou decision record`; `basou decision gaps` and `basou review-gaps`
+  (including a repository named after a recorded working directory);
+  `basou orient` and the
+  position a session reads at start; `handoff.md`, `decisions.md` and
+  `basou report`; the `basou view` page (session list and detail, timeline,
+  tasks, portfolio cards); and the capture-coverage lines of
+  `basou view --check --portfolio`, which printed a recorded cwd as it was.
+  The stored records and every `--json` output keep the text as it was given.
+  The display is still not reversible: a backslash is not escaped.
+
 ## 1.6.0 — 2026-12-06
 
 ### Added

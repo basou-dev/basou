@@ -2784,6 +2784,40 @@ const JA_GOLDEN_BODY = [
   "着手前に必ず `basou refresh` を実行してください。",
 ].join("\n");
 
+describe("orientation: recorded text that carries control characters", () => {
+  it("shows every recorded text escaped, on one line", async () => {
+    const paths = await setupPaths();
+    const ZWSP = String.fromCharCode(0x200b);
+    const RLO = String.fromCharCode(0x202e);
+    const id = SES("E09");
+    await placeSession(
+      paths,
+      { id, status: "completed", startedAt: FIXED_NOW_ISO, label: `lab\u001b[2Jel${ZWSP}` },
+      decisionLine(id, "E91", DEC("E91"), `dec\u009btitle${RLO}`, FIXED_NOW_ISO) +
+        decisionLine(id, "E92", DEC("E92"), "track\u0007title", FIXED_NOW_ISO, {
+          kind: "track",
+          rationale: "why\n\n## Forged\u001b]0;T\u0007",
+        }) +
+        noteLine(id, "E93", "next\n## Forged step\u001b[31m", FIXED_NOW_ISO, "next_step"),
+    );
+    await placeTaskFile(paths, {
+      id: "task_01HXABCDEF1234567890ABCTE9",
+      title: `task\u001b[1m${ZWSP}title`,
+      status: "in_progress",
+      sessionId: id,
+    });
+    const { body } = await renderOrientation({ paths, nowIso: FIXED_NOW_ISO });
+    for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP, RLO]) expect(body).not.toContain(raw);
+    expect(body).not.toMatch(/^## Forged/m);
+    expect(body).toContain("lab\\x1b[2Jel\\u200b");
+    expect(body).toContain("dec\\x9btitle\\u202e");
+    expect(body).toContain("track\\x07title");
+    expect(body).toContain("why ## Forged\\x1b]0;T\\x07");
+    expect(body).toContain("next ## Forged step\\x1b[31m");
+    expect(body).toContain("task\\x1b[1m\\u200btitle");
+  });
+});
+
 describe("orientation: a file name that carries line breaks or control characters", () => {
   it("is shown escaped, on one line, in both places the position lists files", async () => {
     const paths = await setupPaths();

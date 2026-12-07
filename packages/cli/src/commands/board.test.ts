@@ -2394,6 +2394,16 @@ describe("basou board guide", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it("does not refuse a repo path holding a zero-width character, which a quoted word carries", async () => {
+    const zw = `../o${String.fromCharCode(0x200c)}th${String.fromCharCode(0x200d)}er`;
+    const repo = await workspace([{ path: ".", visibility: "private" }, { path: zw }]);
+    await placeBoard(repo, boardYaml([]));
+    const { err } = capture();
+    await runBoardGuide({}, guideCtx(repo));
+    expect(err.join("\n")).not.toContain("holds a control character");
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
   it("refuses a board.yaml that is a link to nothing, as init would not replace it", async () => {
     const repo = await workspace([{ path: ".", visibility: "private" }]);
     await mkdir(join(repo, "board"));

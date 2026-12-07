@@ -568,3 +568,38 @@ describe("formatCoverageReport", () => {
     expect(report).toContain("/x/ghost — no .basou store (never initialized)");
   });
 });
+
+describe("formatCoverageReport: a recorded cwd that carries control characters", () => {
+  it("prints the cwd and the declared root escaped", () => {
+    const ZWSP = String.fromCharCode(0x200b);
+    const result: CoverageResult = {
+      logsScanned: 2,
+      attributed: 0,
+      groups: [
+        {
+          cwd: `/tmp/dir\u001b]0;TITLE\u0007x${ZWSP}`,
+          logs: 1,
+          sources: ["claude-code"],
+          kind: "no_declared_root",
+        },
+        {
+          cwd: "/srv/repo/sub\nForged",
+          logs: 1,
+          sources: ["codex"],
+          kind: "below_declared_root",
+          declaredRoot: "/srv/repo\u009b",
+        },
+      ],
+      unplaceable: 0,
+      unreadable: 0,
+      absentTrees: [],
+      inertWorkspaces: [],
+    };
+    const report = formatCoverageReport(result).join("\n");
+    for (const raw of ["\u001b", "\u0007", "\u009b", ZWSP]) expect(report).not.toContain(raw);
+    expect(report).toContain("/tmp/dir\\x1b]0;TITLE\\x07x\\u200b (claude-code)");
+    expect(report).toContain("/srv/repo/sub\\nForged (codex)");
+    expect(report).toContain("inside declared root /srv/repo\\x9b,");
+    expect(report.split("\n").some((l) => l.startsWith("Forged"))).toBe(false);
+  });
+});
