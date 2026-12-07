@@ -178,6 +178,101 @@ describe("removeMarkerBlock", () => {
   });
 });
 
+// A caller that judges the target before writing (the protocol channel, which
+// keeps a copy of an edit it is about to discard) hands the writer the content
+// it read; the writer checks its re-read against that content, and runs the
+// caller's step only once the check has passed.
+describe("the caller's read and the step before writing", () => {
+  it("aborts when the file is no longer the content the caller read", async () => {
+    await writeFile(target, `${PROTOCOL_START}\nold\n${PROTOCOL_END}\n`);
+    const staleRead = `${PROTOCOL_START}\nolder still\n${PROTOCOL_END}\n`;
+    let ran = false;
+    await expect(
+      syncMarkerBlock({
+        target,
+        markers: PROTOCOL_MARKERS,
+        block: "new\n",
+        existing: staleRead,
+        beforeWrite: async () => {
+          ran = true;
+        },
+      }),
+    ).rejects.toThrow(/changed during sync/);
+    expect(ran).toBe(false);
+    expect(await readFile(target, "utf8")).toBe(`${PROTOCOL_START}\nold\n${PROTOCOL_END}\n`);
+  });
+
+  it("writes nothing, not even the backup, when the step before writing fails", async () => {
+    const original = `# mine\n\n${PROTOCOL_START}\nold\n${PROTOCOL_END}\n`;
+    await writeFile(target, original);
+    await expect(
+      syncMarkerBlock({
+        target,
+        markers: PROTOCOL_MARKERS,
+        block: "new\n",
+        existing: original,
+        beforeWrite: async () => {
+          throw new Error("could not keep the copy");
+        },
+      }),
+    ).rejects.toThrow(/could not keep the copy/);
+    expect(await readFile(target, "utf8")).toBe(original);
+    await expect(access(`${target}.basou-bak`)).rejects.toThrow();
+  });
+
+  it("runs the step before writing, and not under a dry run", async () => {
+    const original = `${PROTOCOL_START}\nold\n${PROTOCOL_END}\n`;
+    await writeFile(target, original);
+    const seen: string[] = [];
+    const step = async () => {
+      seen.push(await readFile(target, "utf8"));
+    };
+    await syncMarkerBlock({
+      target,
+      markers: PROTOCOL_MARKERS,
+      block: "new\n",
+      existing: original,
+      dryRun: true,
+      beforeWrite: step,
+    });
+    expect(seen).toEqual([]);
+    await syncMarkerBlock({
+      target,
+      markers: PROTOCOL_MARKERS,
+      block: "new\n",
+      existing: original,
+      beforeWrite: step,
+    });
+    expect(seen).toEqual([original]);
+    expect(await readFile(target, "utf8")).toContain("new");
+  });
+
+  it("removal checks the caller's read and runs the step before writing too", async () => {
+    const original = `# keep\n${PROTOCOL_START}\nold\n${PROTOCOL_END}\n`;
+    await writeFile(target, original);
+    await expect(
+      removeMarkerBlock({
+        target,
+        markers: PROTOCOL_MARKERS,
+        fileLabel: "AGENTS.md",
+        existing: `# keep\n${PROTOCOL_START}\nolder\n${PROTOCOL_END}\n`,
+      }),
+    ).rejects.toThrow(/changed during unsync/);
+    await expect(
+      removeMarkerBlock({
+        target,
+        markers: PROTOCOL_MARKERS,
+        fileLabel: "AGENTS.md",
+        existing: original,
+        beforeWrite: async () => {
+          throw new Error("could not keep the copy");
+        },
+      }),
+    ).rejects.toThrow(/could not keep the copy/);
+    expect(await readFile(target, "utf8")).toBe(original);
+  });
+});
+
 describe("backupOnce via syncOrientationChannel", () => {
   it("records an EMPTY backup when basou creates the face, so a later write never preserves basou's own block", async () => {
     // First write: the face did not exist. The pre-basou original is nothing,

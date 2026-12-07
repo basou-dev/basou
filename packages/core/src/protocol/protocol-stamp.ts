@@ -30,7 +30,9 @@ import { PROTOCOL_END } from "../storage/markdown-store.js";
  * the protocols config nor any source file, so a config that moved cannot make
  * the feature silently dead, and an edit the operator has NOT synced cannot
  * reach a session: unsynced text is not in the block, so there is nothing to
- * check and nothing to leak.
+ * check and nothing to leak. An edit made inside the block by hand is not
+ * synced either, and the stamp is what tells it apart: its text no longer
+ * matches the digest, and the hook hands such a block to no session.
  *
  * `changedAt` moves only when the rendered text changes, so a no-op
  * `protocol sync` renders byte-identical bytes and the channel's "unchanged"
@@ -64,6 +66,23 @@ export type ProtocolStamp = {
 /** Truncated digest of the block's rendered protocol text. */
 export function protocolBlockHash(sections: string): string {
   return createHash("sha256").update(sections, "utf8").digest("hex").slice(0, CONTENT_HASH_LENGTH);
+}
+
+/**
+ * The protocol text a block reads back as when `sections` is written under its
+ * stamp: exactly what {@link protocolSectionsFrom} returns for that block.
+ *
+ * Reading a block back splits it on CRLF or LF, drops the blank lines that open
+ * the text, and trims the whitespace that ends it. Rendered text from a CRLF
+ * source, or from an untitled first source that opens with a blank line, does
+ * not survive that unchanged, so a digest of the rendered text as written would
+ * not match the digest of the same text read back, and an untouched block would
+ * look edited. The stamp therefore describes the text in its read-back form --
+ * the form every reader compares and the form a delivery carries. For LF text
+ * that opens and ends with a non-blank line the two are the same string.
+ */
+export function readBackProtocolSections(sections: string): string {
+  return sectionsAfter(sections.split(/\r?\n/));
 }
 
 /**
@@ -127,10 +146,18 @@ export function parseProtocolStamp(blockBody: string): ProtocolStamp | null {
  * otherwise.
  *
  * `sections` is the rendered protocol text exactly as it will appear under the
- * stamp — the same bytes a session reads and the same bytes a delivery carries.
- * Hashing anything else (the raw source files, say) would let bytes no session
- * ever sees move the stamp, and basou would then tell a session that text it
- * already holds supersedes what it already holds.
+ * stamp. The digest is taken of its read-back form
+ * ({@link readBackProtocolSections}) -- the text a session reads and a delivery
+ * carries -- so the digest of an untouched block read back always equals its
+ * stamp. Hashing anything else (the raw source files, say) would let bytes no
+ * session ever sees move the stamp, and basou would then tell a session that
+ * text it already holds supersedes what it already holds.
+ *
+ * `discardsEdit` is set when the block being replaced holds text its stamp
+ * does not describe -- an edit made after the last sync -- and this write
+ * discards it. A session that started after that edit read the edited text, so
+ * the date moves forward even when the rendered text equals the stamped one,
+ * and that session is handed the correct set once.
  *
  * `changedAt` is forced strictly forward when the text did change. Wall-clock
  * time can move backwards — an NTP correction, a laptop waking in another
@@ -141,12 +168,60 @@ export function carryForwardProtocolStamp(input: {
   sections: string;
   previous: ProtocolStamp | null;
   now: string;
+  discardsEdit?: boolean;
 }): ProtocolStamp {
-  const contentHash = protocolBlockHash(input.sections);
-  if (input.previous !== null && input.previous.contentHash === contentHash) {
+  const contentHash = protocolBlockHash(readBackProtocolSections(input.sections));
+  if (
+    input.discardsEdit !== true &&
+    input.previous !== null &&
+    input.previous.contentHash === contentHash
+  ) {
     return input.previous;
   }
   return { changedAt: forwardOf(input.now, input.previous), contentHash };
+}
+
+/**
+ * Whether the protocol text in a block is the text its stamp describes -- that
+ * is, whether it is still what basou last wrote below the stamp line.
+ *
+ * The digest of the text read back ({@link protocolSectionsFrom}) is compared
+ * first. A block written by a basou that took the digest of the rendered text
+ * as written, not as read back, is also accepted when the raw text below the
+ * stamp line hashes to the stamp: for a CRLF source the two forms differ, and
+ * without this an untouched block from that basou would look edited until the
+ * next sync.
+ *
+ * `blockBody` is the text between the markers as `parseMarkers` returns it.
+ * Returns `false` when the block has no stamp line. It says nothing about any
+ * line ABOVE the stamp line; see {@link protocolLinesAboveStamp}.
+ */
+export function protocolTextMatchesStamp(blockBody: string, stamp: ProtocolStamp): boolean {
+  const sections = protocolSectionsFrom(blockBody);
+  if (sections === null) return false;
+  if (protocolBlockHash(sections) === stamp.contentHash) return true;
+  // The earlier writer put `<note>\n<stamp line>\n\n<text>` between the
+  // markers and hashed `<text>` as it was, so that is what is read here.
+  const line = renderProtocolStamp(stamp);
+  const at = blockBody.indexOf(`${line}\n\n`);
+  if (at === -1) return false;
+  return protocolBlockHash(blockBody.slice(at + line.length + 2)) === stamp.contentHash;
+}
+
+/**
+ * The lines of a block body above its stamp line, or `null` when the block has
+ * no stamp line.
+ *
+ * basou writes exactly one line there, its managed note. Anything else in that
+ * place was put there by someone else, and a sync discards it; the stamp does
+ * not describe it, so whoever needs to know whether a sync loses something
+ * reads it here.
+ */
+export function protocolLinesAboveStamp(blockBody: string): string[] | null {
+  const lines = blockBody.split(/\r?\n/);
+  const at = lines.findIndex((l) => l.startsWith(STAMP_PREFIX));
+  if (at === -1) return null;
+  return lines.slice(0, at);
 }
 
 /** `now`, or one millisecond past the previous stamp when the clock went back. */

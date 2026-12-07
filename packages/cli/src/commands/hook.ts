@@ -28,6 +28,7 @@ import {
   parseMarkers,
   parseProtocolStamp,
   protocolSectionsFrom,
+  protocolTextMatchesStamp,
   protocolUpdateToken,
   readManifest,
   readMarkdownFile,
@@ -563,7 +564,9 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
  * It reads the rendered block and nothing else. Not the protocols config, not
  * the source files: they could be moved or unreadable and take the feature
  * silently dead with them, and an edit the operator has not synced is not in
- * the block, so unpublished text cannot reach a session by construction.
+ * the block, so unpublished text cannot reach a session by construction. Nor
+ * can an edit made inside the block by hand: its text no longer matches the
+ * stamp, and such a block is handed to no session until a sync rewrites it.
  *
  * Once per block STATE, not once per session. The token carries the content
  * digest, so a second update inside one session — usually the correction of the
@@ -603,6 +606,10 @@ async function evaluateProtocolUpdateGate(input: {
 
     const sections = protocolSectionsFrom(section.generated);
     if (sections === null || sections.trim().length === 0) return null;
+    // Text that is not what the stamp describes was edited after the last
+    // sync. It is unsynced, so it is handed to no session -- and handing it
+    // under the stamp's token would claim it is the published set.
+    if (!protocolTextMatchesStamp(section.generated, stamp)) return null;
 
     // Only now — on a turn where something really did change — is the whole
     // transcript worth scanning. Scanning the bounded tail instead would make
@@ -1360,6 +1367,18 @@ export async function doRunHookUninstall(options: HookInstallOptions): Promise<v
   for (const name of removedNames) {
     console.log(`Removed the basou ${name} from settings.json.`);
   }
+}
+
+/**
+ * Whether basou's Stop hook is registered in the Claude settings file, read as
+ * `basou hook status` reads it. Throws when the file cannot be read or is not
+ * valid JSON, so a caller that must not fail says it could not tell.
+ */
+export async function isClaudeStopHookRegistered(
+  settingsPath: string = DEFAULT_CLAUDE_SETTINGS_PATH,
+): Promise<boolean> {
+  const { parsed } = await readSettings(settingsPath);
+  return findBasouStopHookCommand(parsed) !== null;
 }
 
 export async function runHookStatus(options: RawHookInstallOptions): Promise<void> {

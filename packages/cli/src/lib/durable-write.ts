@@ -46,17 +46,29 @@ export async function assertNotSymlink(targetPath: string): Promise<void> {
  * and never clobbers a concurrent tmp file. The caller is responsible for
  * refusing symlinked targets (see {@link assertNotSymlink}); this helper
  * replaces the name via rename and does not follow a symlink at `targetPath`.
+ *
+ * `options.mode` sets the new file's permission bits instead, for a file that
+ * must carry another file's mode: a copy of a user-global instruction file is
+ * as private as the file it was taken from.
  */
-export async function writeFileDurable(targetPath: string, content: string): Promise<void> {
+export async function writeFileDurable(
+  targetPath: string,
+  content: string,
+  options: { mode?: number } = {},
+): Promise<void> {
   const dir = dirname(targetPath);
   const tmpPath = join(dir, `.${basename(targetPath)}.tmp.${randomUUID()}`);
 
   let mode = 0o644;
-  try {
-    mode = (await stat(targetPath)).mode & 0o777;
-  } catch (error: unknown) {
-    if (!(error instanceof Error && (error as { code?: string }).code === "ENOENT")) {
-      throw error;
+  if (options.mode !== undefined) {
+    mode = options.mode & 0o777;
+  } else {
+    try {
+      mode = (await stat(targetPath)).mode & 0o777;
+    } catch (error: unknown) {
+      if (!(error instanceof Error && (error as { code?: string }).code === "ENOENT")) {
+        throw error;
+      }
     }
   }
 

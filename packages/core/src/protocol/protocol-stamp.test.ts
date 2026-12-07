@@ -6,8 +6,11 @@ import {
   type ProtocolStamp,
   parseProtocolStamp,
   protocolBlockHash,
+  protocolLinesAboveStamp,
   protocolSectionsFrom,
+  protocolTextMatchesStamp,
   protocolUpdateToken,
+  readBackProtocolSections,
   renderProtocolStamp,
   renderProtocolUpdate,
   unstampedProtocolSectionsFrom,
@@ -252,5 +255,142 @@ describe("renderProtocolUpdate", () => {
   it("tells the session to treat anything now absent as withdrawn", () => {
     const sections = "## A\n\nbody";
     expect(renderProtocolUpdate(sections, stampFor(sections, AFTER))).toContain("withdrawn");
+  });
+});
+
+/**
+ * A small seeded generator, so the varied cases below are the same on every
+ * run and a failure names a case that can be run again.
+ */
+function seeded(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+/**
+ * Fragments of protocol text that a reader might not hand back unchanged:
+ * CRLF and LF line ends, blank and whitespace-only lines, a BOM, trailing
+ * spaces and tabs, an HTML comment. A lone CR is left out: it is not a line
+ * end anywhere in the protocol channel.
+ */
+const FRAGMENTS = [
+  "",
+  "\n",
+  "\r\n",
+  "\n\n",
+  "\r\n\r\n",
+  "  ",
+  "\t",
+  "\uFEFF",
+  "rule text",
+  "## A heading",
+  "<!-- a comment the operator wrote -->",
+  "trailing spaces   ",
+  "- a list item",
+];
+
+function generatedText(next: () => number): string {
+  const count = Math.floor(next() * 8);
+  let out = "";
+  for (let i = 0; i < count; i++) out += FRAGMENTS[Math.floor(next() * FRAGMENTS.length)] ?? "";
+  return out;
+}
+
+/** The text between the markers as the protocol channel writes it. */
+function writtenBlock(sections: string, stamp: ProtocolStamp): string {
+  return `<!-- managed note -->\n${renderProtocolStamp(stamp)}\n\n${sections}`;
+}
+
+describe("the stamp describes the text as it reads back", () => {
+  it("matches the read-back digest of an untouched block, over varied rendered text", () => {
+    const next = seeded(20261207);
+    for (let i = 0; i < 2000; i++) {
+      const sections = generatedText(next);
+      const stamp = stampFor(sections, BEFORE);
+      const body = writtenBlock(sections, stamp);
+      const readBack = protocolSectionsFrom(body);
+      expect(readBack, JSON.stringify(sections)).toBe(readBackProtocolSections(sections));
+      expect(protocolBlockHash(readBack ?? ""), JSON.stringify(sections)).toBe(stamp.contentHash);
+      expect(protocolTextMatchesStamp(body, stamp), JSON.stringify(sections)).toBe(true);
+    }
+  });
+
+  it("leaves the digest of LF text unchanged", () => {
+    // The digest every basou before this one wrote for this text.
+    expect(stampFor("## A\n\none", BEFORE).contentHash).toBe("fd3af72beaa630eb");
+    expect(readBackProtocolSections("## A\n\none\n\n## B\n\ntwo")).toBe(
+      "## A\n\none\n\n## B\n\ntwo",
+    );
+  });
+
+  it("takes CRLF line ends and opening blank lines out of the digest", () => {
+    expect(stampFor("## A\r\n\r\none", BEFORE).contentHash).toBe(protocolBlockHash("## A\n\none"));
+    expect(stampFor("\n\n  \none", BEFORE).contentHash).toBe(protocolBlockHash("one"));
+  });
+
+  it("dates a write that discards an edit forward, even over the same text", () => {
+    const previous = stampFor("## A\n\none", BEFORE);
+    const next = carryForwardProtocolStamp({
+      sections: "## A\n\none",
+      previous,
+      now: AFTER,
+      discardsEdit: true,
+    });
+    expect(next).toEqual({ changedAt: AFTER, contentHash: previous.contentHash });
+  });
+
+  it("still forces a discarding write's date forward when the clock went back", () => {
+    const previous = stampFor("## A\n\none", AFTER);
+    const next = carryForwardProtocolStamp({
+      sections: "## A\n\none",
+      previous,
+      now: BEFORE,
+      discardsEdit: true,
+    });
+    expect(Date.parse(next.changedAt)).toBeGreaterThan(Date.parse(AFTER));
+  });
+});
+
+describe("protocolTextMatchesStamp", () => {
+  it("is false once the text below the stamp line is edited, even by whitespace", () => {
+    const stamp = stampFor("## A\n\none", BEFORE);
+    expect(protocolTextMatchesStamp(writtenBlock("## A\n\none, edited", stamp), stamp)).toBe(false);
+    expect(protocolTextMatchesStamp(writtenBlock("## A\n\none  \ntwo", stamp), stamp)).toBe(false);
+  });
+
+  it("ignores a change of line ends alone, which leaves the text as it reads back", () => {
+    const stamp = stampFor("## A\n\none", BEFORE);
+    const crlf = writtenBlock("## A\n\none", stamp).replaceAll("\n", "\r\n");
+    expect(protocolTextMatchesStamp(crlf, stamp)).toBe(true);
+  });
+
+  it("accepts a block whose stamp took the digest of the text as written (an earlier basou)", () => {
+    const raw = "## A\r\n\r\none";
+    const earlier: ProtocolStamp = { changedAt: BEFORE, contentHash: protocolBlockHash(raw) };
+    expect(earlier.contentHash).not.toBe(protocolBlockHash(readBackProtocolSections(raw)));
+    expect(protocolTextMatchesStamp(writtenBlock(raw, earlier), earlier)).toBe(true);
+    expect(protocolTextMatchesStamp(writtenBlock("## A\r\n\r\ntwo", earlier), earlier)).toBe(false);
+  });
+
+  it("is false for a block with no stamp line", () => {
+    const stamp = stampFor("x", BEFORE);
+    expect(protocolTextMatchesStamp("<!-- note -->\n\nx", stamp)).toBe(false);
+  });
+});
+
+describe("protocolLinesAboveStamp", () => {
+  it("returns the lines above the stamp line", () => {
+    const stamp = stampFor("x", BEFORE);
+    expect(protocolLinesAboveStamp(writtenBlock("x", stamp))).toEqual(["<!-- managed note -->"]);
+    expect(
+      protocolLinesAboveStamp(`<!-- note -->\r\nadded\r\n${renderProtocolStamp(stamp)}\r\n\r\nx`),
+    ).toEqual(["<!-- note -->", "added"]);
+  });
+
+  it("returns null when there is no stamp line", () => {
+    expect(protocolLinesAboveStamp("<!-- note -->\n\nx")).toBeNull();
   });
 });

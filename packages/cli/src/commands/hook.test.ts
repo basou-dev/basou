@@ -24,7 +24,9 @@ import {
   PROTOCOL_END,
   PROTOCOL_START,
   parseProtocolStamp,
+  protocolBlockHash,
   readSessionObservation,
+  renderProtocolStamp,
   writeManifest,
   writeYamlFile,
 } from "@basou/core";
@@ -55,7 +57,7 @@ import {
   writeHookOutput,
 } from "./hook.js";
 import { renderOrientationForRoot } from "./orient.js";
-import { doRunProtocolSync } from "./protocol.js";
+import { doRunProtocolSync, MANAGED_NOTE } from "./protocol.js";
 
 /** A transcript line for one assistant message carrying N read-only Bash commands. */
 function bashLine(n: number): string {
@@ -2166,10 +2168,11 @@ describe("doRunHookStop — the protocol-update gate", () => {
     // basou wrote holds the same protocol text, so no running session is owed
     // anything -- and dating the new stamp at `now` would tell every session on
     // the machine that its protocols changed.
+    // The block an older basou wrote: the same managed note, no stamp.
     const sections = "## Session-end capture\n\nCapture decisions at the end of a session.";
     await writeFile(
       ptarget,
-      `${PROTOCOL_START}\n<!-- old managed note -->\n\n${sections}\n${PROTOCOL_END}\n`,
+      `${PROTOCOL_START}\n${MANAGED_NOTE}\n\n${sections}\n${PROTOCOL_END}\n`,
     );
     const startedAt = new Date().toISOString();
     await sync();
@@ -2200,6 +2203,63 @@ describe("doRunHookStop — the protocol-update gate", () => {
       `${PROTOCOL_START}\n<!-- old note -->\n\n## Session-end capture\n\nold text\n${PROTOCOL_END}\n`,
     );
     expect(await runGate(await transcript(new Date().toISOString()))).toBe("");
+  });
+
+  it("hands no session a block edited by hand after the last sync", async () => {
+    const startedAt = await syncAndStart();
+    await writeFile(psource, "Capture decisions AND the next step.\n");
+    await sync(); // due for this session, as the first case shows
+    const body = await readFile(ptarget, "utf8");
+    await writeFile(ptarget, body.replace("AND the next step.", "AND an unsynced aside."));
+    expect(await runGate(await transcript(startedAt))).toBe("");
+  });
+
+  it("hands the synced set once to a session that read a hand edit the next sync discards", async () => {
+    const synced = await syncAndStart();
+    const body = await readFile(ptarget, "utf8");
+    await writeFile(ptarget, body.replace("at the end of a session.", "whenever it suits."));
+    // A session starts after the edit and reads it at start.
+    const startedAt = new Date(Date.parse(synced) + 1).toISOString();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await sync(); // sources unchanged: the edit is discarded
+    err.mockRestore();
+
+    const context = nudgeContext(await runGate(await transcript(startedAt)));
+    expect(context).toContain("Capture decisions at the end of a session.");
+    expect(context).not.toContain("whenever it suits.");
+  });
+
+  it("still delivers a block an earlier basou stamped over CRLF text", async () => {
+    // An earlier basou took the digest of the CRLF text as written.
+    const raw = "## Session-end capture\r\n\r\nCapture decisions at the end of a session.";
+    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    const stamp = { changedAt: new Date().toISOString(), contentHash: protocolBlockHash(raw) };
+    await writeFile(
+      ptarget,
+      `${PROTOCOL_START}\n${MANAGED_NOTE}\n${renderProtocolStamp(stamp)}\n\n${raw}\n${PROTOCOL_END}\n`,
+    );
+    expect(nudgeContext(await runGate(await transcript(startedAt)))).toContain(
+      "Capture decisions at the end of a session.",
+    );
+  });
+
+  it("stays silent when the stamp line holds words in place of its fields", async () => {
+    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    await sync();
+    const body = await readFile(ptarget, "utf8");
+    await writeFile(
+      ptarget,
+      body
+        .split("\n")
+        .map((l) =>
+          l.startsWith("<!-- basou:protocols v1 ")
+            ? "<!-- basou:protocols v1 TODO: move the Friday rule -->"
+            : l,
+        )
+        .join("\n"),
+    );
+    expect(await runGate(await transcript(startedAt))).toBe("");
   });
 
   it("stays silent when there is no protocol block at all", async () => {
