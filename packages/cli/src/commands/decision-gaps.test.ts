@@ -217,16 +217,15 @@ describe("doRunDecisionGaps", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     await doRunDecisionGaps({}, { cwd: repo(), nowProvider: () => NOW });
-    const summary = await doRunDecisionGaps(
-      { json: true },
-      { cwd: repo(), nowProvider: () => NOW },
-    );
+    await doRunDecisionGaps({ json: true }, { cwd: repo(), nowProvider: () => NOW });
 
     const text = String(log.mock.calls[0]?.[0]);
     expect(text).not.toContain("\u001b");
     expect(text).not.toContain("\u009b");
     expect(text).toContain("ship\\x1b[2J the\\u200b thing\\x9b");
-    expect(summary.gaps[0]?.title).toBe(title);
+    // The printed JSON, not the summary object: it carries the title as recorded.
+    const printed = JSON.parse(String(log.mock.calls[1]?.[0])) as { gaps: { title: string }[] };
+    expect(printed.gaps[0]?.title).toBe(title);
   });
 
   it("writes nothing to the workspace", async () => {

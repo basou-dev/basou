@@ -387,6 +387,19 @@ describe("renderReviewGaps", () => {
     expect(out).toContain("claiming abc - fa");
   });
 
+  it("shows a repository label (the last name of a recorded cwd) on one line", () => {
+    const repo = "proj\u001b[2J\nFORGED-LINE: - fake 1d ago (9 commits)";
+    const summary = summaryOf([gapUnit({ repo })]);
+    const first = summary.repos[0];
+    if (first === undefined) throw new Error("summaryOf builds one repo row");
+    summary.repos = [{ ...first, repo }];
+    const out = renderReviewGaps(summary);
+    expect(out).not.toMatch(/^FORGED-LINE/m);
+    expect(out).not.toContain("\u001b");
+    // Under the gaps list and under "By repository".
+    expect(out.split("proj\\x1b[2J\\nFORGED-LINE: - fake 1d ago (9 commits)")).toHaveLength(3);
+  });
+
   it("caps how many self-reports one line renders", () => {
     const many = Array.from({ length: 6 }, (_, i) =>
       selfReport({ reviewer: `r${i}`, eventId: `evt_01HXABCDEF1234567890AB000${i}` }),

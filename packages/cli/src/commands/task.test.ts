@@ -1756,6 +1756,28 @@ describe("doRunTaskDelete", () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it("t-del-esc: the delete and archive receipts print the title escaped", async () => {
+    const repo = await setupInitedRepo();
+    const title = `doomed\u001b[2J${String.fromCharCode(0x200b)}\nFORGED`;
+    captureStdout();
+    await doRunTaskNew({ title }, { cwd: repo, ...FIXED_CTX });
+    const deleted = await findCreatedTaskId(repo);
+    const del = captureStdout();
+    await doRunTaskDelete(deleted, { yes: true }, { cwd: repo, ...FIXED_CTX_2 });
+    captureStdout();
+    await doRunTaskNew({ title }, { cwd: repo, ...FIXED_CTX });
+    const archived = await findCreatedTaskId(repo);
+    const arc = captureStdout();
+    await doRunTaskArchive(archived, { yes: true }, { cwd: repo, ...FIXED_CTX_2 });
+    for (const out of [del, arc]) {
+      const stdout = joinCalls(out);
+      expect(stdout).not.toContain("\u001b");
+      expect(stdout).not.toContain(String.fromCharCode(0x200b));
+      expect(stdout).not.toMatch(/^FORGED/m);
+      expect(stdout).toContain('("doomed\\x1b[2J\\u200b\\nFORGED")');
+    }
+  });
+
   it("t-del-2: without --yes and no TTY, exits 1 with a pathless message", async () => {
     const repo = await setupInitedRepo();
     captureStdout();

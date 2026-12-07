@@ -35,6 +35,7 @@ import {
 import type { Command } from "commander";
 import { isVerbose, printReplayWarning, renderCliError } from "../lib/error-render.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
+import { sliceWhole } from "../lib/whole-slice.js";
 
 const APPR_PREFIX = "appr_";
 const SHORT_ID_BASE_LEN = 6;
@@ -828,7 +829,7 @@ function maxLen(values: readonly string[], floor: number): number {
 
 function truncate(value: string, maxLength: number): string {
   if (value.length <= maxLength) return value;
-  return `${value.slice(0, maxLength - 3)}...`;
+  return `${sliceWhole(value, maxLength - 3)}...`;
 }
 
 async function assertWorkspaceInitialized(basouRoot: string): Promise<void> {

@@ -207,6 +207,19 @@ describe("doRunDecisionRecord (ad-hoc path)", () => {
     expect("rationale_saved" in payload).toBe(false);
   });
 
+  it("dec-3-esc: the receipt prints the rationale escaped", async () => {
+    const repo = await setupInitedRepo();
+    const out = captureStdout();
+    await doRunDecisionRecord(
+      { title: "T", rationale: "why\u001b]0;T\u0007\u009b\nFORGED" },
+      { cwd: repo, ...FIXED_CTX },
+    );
+    const stdout = joinCalls(out);
+    for (const raw of ["\u001b", "\u0007", "\u009b"]) expect(stdout).not.toContain(raw);
+    expect(stdout).not.toMatch(/^FORGED/m);
+    expect(stdout).toContain("(rationale: why\\x1b]0;T\\x07\\x9b\\nFORGED)");
+  });
+
   it("dec-3: --rationale echoes the value in the text output and is persisted", async () => {
     const repo = await setupInitedRepo();
     const out = captureStdout();

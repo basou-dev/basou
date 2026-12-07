@@ -1332,7 +1332,7 @@ export async function doRunTaskDelete(
     return;
   }
   console.log(
-    `Deleted ${result.taskId} ("${result.title}") in ad-hoc session ${shortSessionId(result.sessionId)}.`,
+    `Deleted ${result.taskId} ("${displayText(result.title)}") in ad-hoc session ${shortSessionId(result.sessionId)}.`,
   );
 }
 
@@ -1390,7 +1390,7 @@ export async function doRunTaskArchive(
     return;
   }
   console.log(
-    `Archived ${result.taskId} ("${result.title}") in ad-hoc session ${shortSessionId(result.sessionId)}.`,
+    `Archived ${result.taskId} ("${displayText(result.title)}") in ad-hoc session ${shortSessionId(result.sessionId)}.`,
   );
 }
 

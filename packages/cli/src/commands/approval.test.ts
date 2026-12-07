@@ -528,6 +528,22 @@ describe("approval list and show: recorded text that carries control characters"
   });
 });
 
+describe("approval list: a shortened reason", () => {
+  it("is cut between characters, never inside an emoji", async () => {
+    const repo = await setupInitedRepo();
+    await createApproval(repo, {
+      id: APPR("C02"),
+      sessionId: SES("C02"),
+      reason: `${"a".repeat(76)}\ud83d\ude00tail`,
+    });
+    const out = captureStdout();
+    await doRunApprovalList({}, { cwd: repo });
+    const body = joinCalls(out);
+    expect(body).not.toContain("\\ud83d");
+    expect(body).toContain(`${"a".repeat(76)}...`);
+  });
+});
+
 describe("runApprovalApprove", () => {
   it("case 14: approves a pending approval, appending event + writing resolved YAML + unlinking pending", async () => {
     const repo = await setupInitedRepo();

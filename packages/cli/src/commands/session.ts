@@ -49,6 +49,7 @@ import {
 import { formatDurationMs } from "../lib/format-duration.js";
 import { refuseDashInputFile } from "../lib/input-file.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
+import { sliceWhole } from "../lib/whole-slice.js";
 
 const SES_PREFIX = "ses_";
 const TASK_PREFIX = "task_";
@@ -631,7 +632,7 @@ function eventVariantSummary(ev: Event): string {
     case "task_archived":
       return `task ${shortTaskId(ev.task_id)}: ${ev.title} (archived)`;
     case "note_added":
-      return ev.body.length > 80 ? `${ev.body.slice(0, 77)}...` : ev.body;
+      return ev.body.length > 80 ? `${sliceWhole(ev.body, 77)}...` : ev.body;
     case "review_recorded": {
       const verdict = ev.verdict !== undefined ? ` (${ev.verdict})` : "";
       const blocked =
@@ -1038,7 +1039,7 @@ function printSessionNoteResult(
     return;
   }
   const preview =
-    body.length > NOTE_BODY_PREVIEW_LIMIT ? `${body.slice(0, NOTE_BODY_PREVIEW_HEAD)}...` : body;
+    body.length > NOTE_BODY_PREVIEW_LIMIT ? `${sliceWhole(body, NOTE_BODY_PREVIEW_HEAD)}...` : body;
   console.log(`Added note to session ${sid} (${sessionStatus}): ${displayText(preview)}`);
 }
 

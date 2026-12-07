@@ -1277,7 +1277,9 @@ function printDecisionResult(options: DecisionRecordOptions, result: DecisionPri
   }
   const trackPrefix = result.rich.kind === "track" ? "track " : "";
   const rationaleSuffix =
-    result.rich.rationale !== undefined ? ` (rationale: ${result.rich.rationale})` : "";
+    result.rich.rationale !== undefined
+      ? ` (rationale: ${displayText(result.rich.rationale)})`
+      : "";
   // Name the vessel on the non-track receipt too. `--track` already names its
   // own in the line; the other arm named nothing, so the one command that
   // cannot state "explicitly not a track" was also the one that never reported
