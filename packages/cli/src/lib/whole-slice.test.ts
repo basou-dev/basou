@@ -9,9 +9,9 @@ describe("sliceWhole", () => {
   });
 
   it("moves the cut back rather than split a surrogate pair", () => {
-    const text = "ab😀cd";
+    const text = "ab\u{1F600}cd";
     expect(sliceWhole(text, 3)).toBe("ab");
-    expect(sliceWhole(text, 4)).toBe("ab😀");
+    expect(sliceWhole(text, 4)).toBe("ab\u{1F600}");
     expect(sliceWhole(text, 2)).toBe("ab");
   });
 
