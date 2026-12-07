@@ -131,24 +131,26 @@ digest is taken of the protocol text as it reads back from the block -- line
 ends as LF, without the blank lines that open it or the whitespace that ends
 it -- so the text of a block nobody touched always matches it, whatever the
 line ends of the sources. When the text no longer matches, the block differs
-from what basou last wrote. When basou cannot tell -- the stamp is missing or
-unreadable, or the block holds lines above the stamp line that basou does not
+from what basou last wrote. When basou cannot tell -- the stamp line is
+missing, or is not exactly what basou writes (words added to it, or a stamp
+that does not parse), or the block holds lines above it that basou does not
 write -- it treats the block as one that may hold such an edit, and says it
 "edited" only when it knows.
 
 A sync or an unsync that would discard such text keeps the block as it was --
 the text between the markers, the markers excluded -- in
 `~/.claude/CLAUDE.md.basou-edited-<digest>` beside the file, where `<digest>`
-is 16 hex digits of the SHA-256 of that text, before it writes anything. The
-same text is kept once; a different text gets a file of its own; no file is
-overwritten, and a different file already at the name stops the command before
-it writes. The copy carries the file's permission bits. A sync that would lose
-nothing (the sources render the edited text, say) keeps nothing. The command
-then says on stderr where the copy is, and to put the change in the source file
-and sync again; it still writes, and its exit code is what it was. `protocol
-sync --dry-run` says when a sync would discard such an edit. While any
-`.basou-edited-*` copy exists, `protocol list` and every `protocol sync` name
-it and when it was kept, until the operator removes it.
+is 16 lowercase hex digits of the SHA-256 of that text, before it writes
+anything. The same text is kept once; a different text gets a file of its own;
+no file is overwritten, and a different file already at the name stops the
+command before it writes. The copy carries the file's permission bits. A sync
+that would lose nothing (the sources render the edited text, say) keeps
+nothing. The command then says on stderr where the copy is and when it was
+kept, and to put the change in the source file and sync again; it still writes,
+and its exit code is what it was. `protocol sync --dry-run` says when a sync
+would discard such an edit. While any such copy exists (a regular file under
+that name pattern), `protocol list` and every `protocol sync` name it and when
+it was kept, until the operator removes it.
 
 A sync that discards an edit dates the stamp now, even when the synced text is
 the text the stamp described. A session that started after the edit read the
@@ -179,10 +181,13 @@ the file changed after that, and whether that session was already handed this
 text. The Stop hook judges those on each turn.
 
 A block stamped by a basou before this digest rule took the digest of the text
-as written, which differs from the text as read back for CRLF sources (or an
-untitled first source that opens with a blank line). Such a block is still
-recognized as untouched; the first sync after upgrading moves its digest to
-the new rule and dates it now, so running sessions are handed the set once.
+as written. That is the same digest for rendered text with LF line ends that
+opens and ends with a non-blank line. It differs when a source has CRLF line
+ends, when an untitled first source is empty or opens with a blank line (a
+line holding only a BOM counts as blank), or when the last declared source is
+empty or whitespace-only. Such a block is still recognized as untouched; the
+first sync after upgrading moves its digest to the new rule and dates it now,
+so running sessions are handed the set once.
 
 **How a position reaches Codex instead: the SessionStart hook.** `basou hook
 install codex` registers, once, in the user-global `~/.codex/hooks.json`, a

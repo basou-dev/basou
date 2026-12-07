@@ -1,6 +1,7 @@
 import {
   chmod,
   lstat,
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -28,6 +29,7 @@ import {
   doRunProtocolUnsync,
   MANAGED_NOTE,
   registerProtocolCommand,
+  runProtocolList,
 } from "./protocol.js";
 
 let dir: string;
@@ -607,7 +609,8 @@ describe("basou protocol -- an edit made inside the block", () => {
     const copies = await keptCopies();
     expect(copies).toHaveLength(1);
     const copyPath = join(dir, copies[0] ?? "");
-    expect(stderr).toContain(copyPath);
+    const keptAt = new Date((await stat(copyPath)).mtimeMs).toISOString();
+    expect(stderr).toContain(`is kept at ${copyPath} (kept ${keptAt}).`);
     const copy = await readFile(copyPath, "utf8");
     expect(copy).toContain("EXCEPT on Fridays.");
     expect(copy).toContain(MANAGED_NOTE);
@@ -649,9 +652,17 @@ describe("basou protocol -- an edit made inside the block", () => {
     await edit("Consult before applying.", "Consult, then apply.");
     const edited = await readFile(targetPath, "utf8");
     await syncCapturing();
-    // The very same block discarded again finds its copy already there.
+    const kept = join(dir, (await keptCopies())[0] ?? "");
+    const keptAt = new Date((await stat(kept)).mtimeMs).toISOString();
+    // The very same block discarded again finds its copy already there, and
+    // says when it was kept, once.
     await writeFile(targetPath, edited);
-    await syncCapturing();
+    const preview = await syncCapturing(true);
+    expect(preview.stdout).toContain(`was already kept at ${kept} (kept ${keptAt}).`);
+    await writeFile(targetPath, edited);
+    const again = await syncCapturing();
+    expect(again.stderr).toContain(`The same block was already kept at ${kept} (kept ${keptAt}).`);
+    expect(again.stderr.split(kept).length - 1).toBe(1);
     const first = await keptCopies();
     expect(first).toHaveLength(1);
     const firstText = await readFile(join(dir, first[0] ?? ""), "utf8");
@@ -748,6 +759,84 @@ describe("basou protocol -- an edit made inside the block", () => {
       /already holds the name/,
     );
     expect(await readFile(elsewhere, "utf8")).toBe("not to be touched\n");
+  });
+
+  /** Rewrite the stamp line of the written target. */
+  async function rewriteStampLine(rewrite: (line: string) => string): Promise<void> {
+    const body = await readFile(targetPath, "utf8");
+    await writeFile(
+      targetPath,
+      body
+        .split("\n")
+        .map((l) => (l.startsWith("<!-- basou:protocols v1 ") ? rewrite(l) : l))
+        .join("\n"),
+    );
+  }
+
+  // Words typed on the stamp line itself: the stamp may still parse (words
+  // after the closing `-->`, an extra field) or not (words in place of the
+  // fields). The text below is untouched either way, and a write still
+  // replaces the line.
+  const stampLineEdits: { name: string; rewrite: (line: string) => string; words: string }[] = [
+    {
+      name: "words after the closing -->",
+      rewrite: (l) => `${l} remember the Friday rule`,
+      words: "remember the Friday rule",
+    },
+    {
+      name: "an extra field",
+      rewrite: (l) => l.replace(" -->", " note=friday-rule -->"),
+      words: "note=friday-rule",
+    },
+    {
+      name: "words in place of the fields",
+      rewrite: () => "<!-- basou:protocols v1 TODO: move the Friday rule -->",
+      words: "TODO: move the Friday rule",
+    },
+  ];
+
+  for (const variant of stampLineEdits) {
+    it(`keeps ${variant.name} on the stamp line when a sync replaces it`, async () => {
+      await rewriteStampLine(variant.rewrite);
+      const listed = await list();
+      expect(listed).toContain(
+        "Text: the block's stamp line is not as basou wrote it, so basou cannot tell what it last wrote.",
+      );
+      expect(listed).toContain("A sync or an unsync would discard it");
+      expect(listed).not.toContain("Text: as basou last wrote it.");
+
+      const { stderr } = await syncCapturing();
+      expect(stderr).toContain("had a stamp line that is not as basou wrote it");
+      const copies = await keptCopies();
+      expect(copies).toHaveLength(1);
+      expect(await readFile(join(dir, copies[0] ?? ""), "utf8")).toContain(variant.words);
+      expect(await readFile(targetPath, "utf8")).not.toContain(variant.words);
+    });
+
+    it(`keeps ${variant.name} on the stamp line when an unsync removes it`, async () => {
+      await rewriteStampLine(variant.rewrite);
+      const err = captureStderr();
+      captureStdout();
+      await doRunProtocolUnsync({ target: targetPath });
+      expect(joinCalls(err)).toContain("had a stamp line that is not as basou wrote it");
+      const copies = await keptCopies();
+      expect(copies).toHaveLength(1);
+      expect(await readFile(join(dir, copies[0] ?? ""), "utf8")).toContain(variant.words);
+      expect(await readFile(targetPath, "utf8")).not.toContain(PROTOCOL_START);
+    });
+  }
+
+  it("names a new copy once when the target is spelled with . or .. segments", async () => {
+    await mkdir(join(dir, "sub"));
+    const spelled = `${dir}/sub/../CLAUDE.md`;
+    await edit("Consult before applying.", "Consult, then apply.");
+    const err = captureStderr();
+    captureStdout();
+    await doRunProtocolSync({ config: configPath, target: spelled });
+    const copies = await keptCopies();
+    expect(copies).toHaveLength(1);
+    expect(joinCalls(err).split(copies[0] ?? "").length - 1).toBe(1);
+    expect(joinCalls(err)).toContain(join(dir, copies[0] ?? ""));
   });
 
   it("is kept by unsync too, which still removes the block", async () => {
@@ -849,10 +938,24 @@ describe("basou protocol list -- the delivery gate's state", () => {
     captureStdout();
     await doRunProtocolSync({ config: configPath, target: targetPath });
     await rm(sourcePath);
-    const out = await list();
-    expect(out).toContain("Sources: could not be compared with the block.");
-    expect(out).toContain("does not exist");
-    expect(process.exitCode ?? 0).toBe(0);
+    const out = captureStdout();
+    const err = captureStderr();
+    process.exitCode = undefined;
+    await runProtocolList(
+      { config: configPath, target: targetPath },
+      { claudeSettingsPath: settingsPath() },
+    );
+    expect(joinCalls(out)).toContain("Sources: could not be compared with the block.");
+    expect(joinCalls(out)).toContain("does not exist");
+    expect(joinCalls(err)).toBe("");
+    expect(process.exitCode).toBeUndefined();
+
+    // The same path does set a failure's exit code: a missing config is one.
+    await runProtocolList(
+      { config: join(dir, "absent.yaml"), target: targetPath },
+      { claudeSettingsPath: settingsPath() },
+    );
+    expect(process.exitCode).toBe(1);
   });
 
   it("says the sources could not be compared when one holds a marker line", async () => {
@@ -860,6 +963,23 @@ describe("basou protocol list -- the delivery gate's state", () => {
     await doRunProtocolSync({ config: configPath, target: targetPath });
     await writeFile(sourcePath, `## bad\n${PROTOCOL_END}\n`);
     expect(await list()).toContain("Sources: could not be compared with the block.");
+  });
+
+  it("names as kept copies only the regular files basou names that way", async () => {
+    captureStdout();
+    await doRunProtocolSync({ config: configPath, target: targetPath });
+    await mkdir(join(dir, "CLAUDE.md.basou-edited-0123456789abcdef"));
+    await writeFile(join(dir, "CLAUDE.md.basou-edited-notes"), "mine\n");
+    await writeFile(join(dir, "CLAUDE.md.basou-edited-AAAABBBBCCCCDDDD"), "mine\n");
+    await writeFile(join(dir, "CLAUDE.md.basou-edited-0123456789abcdef0"), "mine\n");
+    await writeFile(join(dir, "elsewhere.md"), "mine\n");
+    await symlink(join(dir, "elsewhere.md"), join(dir, "CLAUDE.md.basou-edited-fedcba9876543210"));
+    const real = join(dir, "CLAUDE.md.basou-edited-00112233445566ff");
+    await writeFile(real, "a kept block\n");
+
+    const out = await list();
+    expect(out.split("Kept copy of an edited block:").length - 1).toBe(1);
+    expect(out).toContain(`Kept copy of an edited block: ${real} (kept `);
   });
 
   it("says whether the Stop hook is registered, as hook status reads it", async () => {

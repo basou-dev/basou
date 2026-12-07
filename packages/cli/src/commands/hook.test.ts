@@ -2244,6 +2244,24 @@ describe("doRunHookStop — the protocol-update gate", () => {
     );
   });
 
+  it("stays silent when the stamp line holds words in place of its fields", async () => {
+    const startedAt = new Date(Date.now() - 60_000).toISOString();
+    await sync();
+    const body = await readFile(ptarget, "utf8");
+    await writeFile(
+      ptarget,
+      body
+        .split("\n")
+        .map((l) =>
+          l.startsWith("<!-- basou:protocols v1 ")
+            ? "<!-- basou:protocols v1 TODO: move the Friday rule -->"
+            : l,
+        )
+        .join("\n"),
+    );
+    expect(await runGate(await transcript(startedAt))).toBe("");
+  });
+
   it("stays silent when there is no protocol block at all", async () => {
     await writeFile(ptarget, "# just the operator's own CLAUDE.md\n");
     expect(await runGate(await transcript(new Date().toISOString()))).toBe("");

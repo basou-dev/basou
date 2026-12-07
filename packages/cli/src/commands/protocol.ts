@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import {
   carryForwardProtocolStamp,
   type MarkerSection,
@@ -28,7 +29,10 @@ import {
   editedCopyContent,
   editedCopyPath,
   findEditedCopies,
+  type KeepResult,
+  type KeptCopy,
   keepEditedCopy,
+  keptCopyOf,
   readProtocolBlock,
   shownPath,
 } from "../lib/protocol-edits.js";
@@ -133,9 +137,12 @@ export async function runProtocolSync(options: ProtocolSyncOptions): Promise<voi
   }
 }
 
-export async function runProtocolList(options: ProtocolCommonOptions): Promise<void> {
+export async function runProtocolList(
+  options: ProtocolCommonOptions,
+  ctx: ProtocolListContext = {},
+): Promise<void> {
   try {
-    await doRunProtocolList(options);
+    await doRunProtocolList(options, ctx);
   } catch (error: unknown) {
     renderCliError(error, { verbose: isVerbose(options) });
     process.exitCode = 1;
@@ -269,33 +276,65 @@ function discardReason(reading: BlockReading, tense: "present" | "past"): string
   const has = tense === "present" ? "has" : "had";
   switch (reading.judgement.kind) {
     case "unknown":
-      return reading.judgement.reason === "text_above_stamp"
-        ? `${has} lines above its stamp line that basou does not write`
-        : `${tense === "present" ? "carries" : "carried"} no readable stamp, so basou cannot tell whether its text was edited after it was written`;
+      switch (reading.judgement.reason) {
+        case "text_above_stamp":
+          return `${has} lines above its stamp line that basou does not write`;
+        case "stamp_line":
+          return `${has} a stamp line that is not as basou wrote it`;
+        default:
+          return `${tense === "present" ? "carries" : "carried"} no readable stamp, so basou cannot tell whether its text was edited after it was written`;
+      }
     default:
       return `${has} text that differs from what basou last wrote (it was edited after the last sync)`;
   }
 }
 
-/** The stderr notice of a write that discarded an edit, naming where the copy is. */
+/**
+ * The stderr notice of a write that discarded an edit, naming where the copy is
+ * and when it was kept (an earlier run may have kept the same block already).
+ */
 function discardNotice(
   reading: BlockReading,
-  copyPath: string,
+  kept: KeepResult,
   verb: "replaced" | "removed",
 ): string {
+  const where = kept.created
+    ? `The block as it was is kept at ${shownPath(kept.path)} (kept ${kept.keptAt}). `
+    : `The same block was already kept at ${shownPath(kept.path)} (kept ${kept.keptAt}). `;
   return (
     `The basou:protocols block ${discardReason(reading, "past")}, and this ${verb === "replaced" ? "sync replaced" : "unsync removed"} it. ` +
-    `The block as it was is kept at ${shownPath(copyPath)}. ` +
+    where +
     "To keep a change from it, put the change in the source file and sync again."
   );
 }
 
-/** The dry-run line for a write that would discard an edit. */
-function dryRunDiscardLine(reading: BlockReading, copyPath: string, command: string): string {
-  return (
-    `[dry-run] The block ${discardReason(reading, "present")}; ${command} would discard it ` +
-    `and keep the block as it is at ${shownPath(copyPath)}.`
-  );
+/**
+ * The dry-run line for a write that would discard an edit. `already` is the
+ * copy of this very block an earlier run kept, when there is one.
+ */
+function dryRunDiscardLine(
+  reading: BlockReading,
+  copyPath: string,
+  command: string,
+  already: KeptCopy | null,
+): string {
+  const lead = `[dry-run] The block ${discardReason(reading, "present")}; ${command} would discard it`;
+  return already === null
+    ? `${lead} and keep the block as it is at ${shownPath(copyPath)}.`
+    : `${lead}; the block as it is was already kept at ${shownPath(already.path)} (kept ${already.keptAt}).`;
+}
+
+/**
+ * The copy a dry run would find already kept for `content`, or `null`. A name
+ * held by something else is the real write's to refuse; previewing says
+ * nothing about it here.
+ */
+async function alreadyKept(target: string, content: string): Promise<KeptCopy | null> {
+  try {
+    return await keptCopyOf(target, content);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -319,7 +358,9 @@ export async function doRunProtocolSync(
   ctx: ProtocolSyncContext = {},
 ): Promise<void> {
   const configPath = options.config ?? DEFAULT_PROTOCOLS_CONFIG_PATH;
-  const target = options.target ?? DEFAULT_TARGET_PATH;
+  // Absolute once, so a kept copy's path is spelled the same wherever it is
+  // derived or compared.
+  const target = resolve(options.target ?? DEFAULT_TARGET_PATH);
 
   const entries = await loadProtocolsConfig(configPath);
   const sources = await readProtocolSources(entries);
@@ -363,6 +404,7 @@ export async function doRunProtocolSync(
   // mistaken for an installed block. The copy of a discarded edit is kept after
   // the recheck passes and before anything is written; if it cannot be kept,
   // nothing is written.
+  const kept: { result?: KeepResult } = {};
   const result = await syncMarkerBlock({
     target,
     markers: PROTOCOL_MARKERS,
@@ -372,7 +414,7 @@ export async function doRunProtocolSync(
     ...(discard !== null
       ? {
           beforeWrite: async () => {
-            await keepEditedCopy(target, discard.copy.content);
+            kept.result = await keepEditedCopy(target, discard.copy.content);
           },
         }
       : {}),
@@ -394,7 +436,8 @@ export async function doRunProtocolSync(
       console.log(`  - ${entry.title ?? entry.source}`);
     }
     if (discard !== null) {
-      console.log(dryRunDiscardLine(discard.reading, discard.copy.path, "this sync"));
+      const already = await alreadyKept(target, discard.copy.content);
+      console.log(dryRunDiscardLine(discard.reading, discard.copy.path, "this sync", already));
     }
     await remindKeptCopies(target, null);
     return;
@@ -403,10 +446,10 @@ export async function doRunProtocolSync(
   console.log(
     `${result.action === "updated" ? "Updated" : "Installed"} the basou:protocols block in the global CLAUDE.md (${entries.length} protocol(s)).`,
   );
-  if (discard !== null) {
-    console.error(discardNotice(discard.reading, discard.copy.path, "replaced"));
+  if (discard !== null && kept.result !== undefined) {
+    console.error(discardNotice(discard.reading, kept.result, "replaced"));
   }
-  await remindKeptCopies(target, discard?.copy.path ?? null);
+  await remindKeptCopies(target, kept.result?.path ?? null);
 }
 
 /** What the sources render now, in read-back form, or why they could not be read. */
@@ -456,11 +499,22 @@ function describeInstalledBlock(generated: string, sources: SourcesReading): str
       );
       break;
     case "unknown":
-      lines.push(
-        reading.judgement.reason === "text_above_stamp"
-          ? "Text: the block has lines above its stamp line that basou does not write, so basou cannot tell what it last wrote."
-          : "Text: basou cannot tell whether it changed after it was written (no readable stamp).",
-      );
+      switch (reading.judgement.reason) {
+        case "text_above_stamp":
+          lines.push(
+            "Text: the block has lines above its stamp line that basou does not write, so basou cannot tell what it last wrote.",
+          );
+          break;
+        case "stamp_line":
+          lines.push(
+            "Text: the block's stamp line is not as basou wrote it, so basou cannot tell what it last wrote.",
+          );
+          break;
+        default:
+          lines.push(
+            "Text: basou cannot tell whether it changed after it was written (no readable stamp).",
+          );
+      }
       break;
   }
 
@@ -509,7 +563,7 @@ export async function doRunProtocolList(
   ctx: ProtocolListContext = {},
 ): Promise<void> {
   const configPath = options.config ?? DEFAULT_PROTOCOLS_CONFIG_PATH;
-  const target = options.target ?? DEFAULT_TARGET_PATH;
+  const target = resolve(options.target ?? DEFAULT_TARGET_PATH);
 
   const entries = await loadProtocolsConfig(configPath);
   const existing = await readMarkdownFile(target);
@@ -552,7 +606,7 @@ export async function doRunProtocolList(
 }
 
 export async function doRunProtocolUnsync(options: ProtocolSyncOptions): Promise<void> {
-  const target = options.target ?? DEFAULT_TARGET_PATH;
+  const target = resolve(options.target ?? DEFAULT_TARGET_PATH);
 
   // As in sync: judged from one read, which the writer's re-read is checked
   // against, and the copy is kept before the block is removed.
@@ -561,6 +615,7 @@ export async function doRunProtocolUnsync(options: ProtocolSyncOptions): Promise
   const generated = blockOf(existing === null ? null : parseMarkers(existing, PROTOCOL_MARKERS));
   const discard = planDiscard(target, generated, null);
 
+  const kept: { result?: KeepResult } = {};
   const result = await removeMarkerBlock({
     target,
     markers: PROTOCOL_MARKERS,
@@ -570,7 +625,7 @@ export async function doRunProtocolUnsync(options: ProtocolSyncOptions): Promise
     ...(discard !== null
       ? {
           beforeWrite: async () => {
-            await keepEditedCopy(target, discard.copy.content);
+            kept.result = await keepEditedCopy(target, discard.copy.content);
           },
         }
       : {}),
@@ -583,12 +638,13 @@ export async function doRunProtocolUnsync(options: ProtocolSyncOptions): Promise
   if (options.dryRun === true) {
     console.log("[dry-run] Would remove the basou:protocols block from the global CLAUDE.md.");
     if (discard !== null) {
-      console.log(dryRunDiscardLine(discard.reading, discard.copy.path, "unsync"));
+      const already = await alreadyKept(target, discard.copy.content);
+      console.log(dryRunDiscardLine(discard.reading, discard.copy.path, "unsync", already));
     }
     return;
   }
   console.log("Removed the basou:protocols block from the global CLAUDE.md.");
-  if (discard !== null) {
-    console.error(discardNotice(discard.reading, discard.copy.path, "removed"));
+  if (discard !== null && kept.result !== undefined) {
+    console.error(discardNotice(discard.reading, kept.result, "removed"));
   }
 }
