@@ -46,6 +46,13 @@ Prerequisites:
 - pnpm **>= 8.15.0**
 - Git
 
+`@types/node` is pinned to the lowest Node.js release that `engines.node`
+admits (22.12.0 today), so `pnpm typecheck` refuses a Node.js API that the
+floor does not have, even when the Node.js you develop on has it. Dependabot
+does not raise its major or minor. A change that raises the floor (see
+[the Node.js policy](docs/spec/compatibility.md#nodejs-a-minor-drops-a-release-line-only-past-its-end-of-life))
+moves the pin with it.
+
 After the first build, `pnpm --filter @basou/cli link --global`
 exposes a `basou` binary on your `$PATH`. The
 [quickstart](https://basou.dev/quickstart/) walks through the rest
@@ -205,6 +212,26 @@ Security Advisories
 (<https://github.com/basou-dev/basou/security/advisories/new>) or
 by mailing hello@basou.dev. Acknowledgement within 3 business
 days is the goal.
+
+### Advisories in dependencies
+
+The dependencies that reach users are kept apart from those that only run
+in this repository:
+
+- **Dependencies of the published packages** are what npm installs on a
+  user's machine with `basou`, `@basou/cli`, `@basou/sdk` and `@basou/core`.
+  CI gates them: the `audit` job of `.github/workflows/security.yml` runs
+  `pnpm audit --prod --audit-level=moderate` and fails on an advisory of
+  moderate severity or higher.
+- **Development-only dependencies** (the tools that build, test, lint and
+  report the API) are not in the published tarballs and do not run on a
+  user's machine. Their advisories are tracked through Dependabot alerts
+  and fixed on `main`, by updating the dependency or, when the vulnerable
+  package is a transitive one, with an entry under `pnpm.overrides` in the
+  root `package.json`. Such a fix does not get a release of its own.
+
+If you think an advisory in a development-only dependency does reach users,
+report it privately as above.
 
 ## Code of Conduct
 

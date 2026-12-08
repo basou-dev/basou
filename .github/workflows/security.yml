@@ -186,9 +186,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Run pnpm audit (production deps only)
-        # devDependencies (vitest, biome, tsup, etc.) only run on a
-        # developer's machine and are not part of the published
-        # tarball, so vulnerabilities there are not a runtime risk to
-        # consumers. Track dev-dep advisories via Dependabot if
-        # needed; here we gate on production-graph vulnerabilities.
+        # Gates the dependencies that reach users: the production graph
+        # of the published packages. Development-only dependencies are
+        # not in the published tarballs and are tracked through
+        # Dependabot alerts instead. See "Advisories in dependencies"
+        # in CONTRIBUTING.md.
         run: pnpm audit --audit-level=moderate --prod

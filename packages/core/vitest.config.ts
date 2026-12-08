@@ -1,8 +1,12 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 import { coverageConfig } from "../../vitest.coverage";
 
 export default defineConfig({
   test: {
+    // Points HOME at an empty directory for each test file. See the file.
+    // Resolved from this file, so it loads whatever directory vitest runs from.
+    setupFiles: [fileURLToPath(new URL("../../vitest.setup.ts", import.meta.url))],
     // Ratchet floor — see vitest.coverage.ts. Raise only; never lower.
     // Re-derived on the move to Vitest 4 from its measurement (statements
     // 94.55, branches 88.57, functions 96.00, lines 96.32). Under Vitest 3, which

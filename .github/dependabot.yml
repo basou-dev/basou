@@ -36,3 +36,11 @@ updates:
       prefix: 'Update'
       include: scope
     versioning-strategy: increase
+    ignore:
+      # @types/node is pinned to the lowest Node.js release engines.node
+      # admits, so typecheck refuses an API that release lacks. It moves
+      # with the floor, by hand (CONTRIBUTING.md, "Development setup").
+      - dependency-name: '@types/node'
+        update-types:
+          - 'version-update:semver-major'
+          - 'version-update:semver-minor'
