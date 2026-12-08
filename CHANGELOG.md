@@ -3,6 +3,24 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Changed
+
+- **`docs/spec/generated-markdown.md` now describes open tracks and voided
+  decisions.** Its templates showed neither, though `decisions.md` has
+  rendered a voided decision since 0.18.0 and the generated views have
+  carried tracks since 0.19.0.
+  `handoff.md` lists the open tracks after the latest decision, newest first:
+  each with its full decision id and, when recorded, its rationale on one
+  line, at most ten, then the line that says how to close one. The
+  orientation opens its forward section with the tracks chosen the same way,
+  adding those of any host joined through `~/.basou/hosts.yaml`.
+  `decisions.md` marks a track `[TRACK]`, and keeps a voided decision, its
+  heading struck through and marked `[VOIDED]`, with the void's reason and
+  the decision that superseded it when the void recorded them. The spec now
+  shows each of these. What basou writes is unchanged.
+
 ## 1.7.0 — 2026-12-07
 
 ### Added

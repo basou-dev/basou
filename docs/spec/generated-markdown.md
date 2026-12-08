@@ -120,6 +120,13 @@ text on the marker line is accepted to support legacy variants.
 
 - Adopted zod for ContactForm validation [decision_01HX...]
 
+## Open tracks (shown until closed)
+
+- Decide whether contact drafts expire [decision_01HX...]
+  - Why: Drafts pile up after a week; the client has not said whether old ones may be deleted.
+
+When finished, close it with `basou decision void <decision_id>`.
+
 ## Unresolved items
 
 - 1 pending approvals
@@ -147,6 +154,17 @@ text on the marker line is accepted to support legacy variants.
 Meeting with the client tomorrow morning about the redirect destination.
 ```
 
+**Open tracks.** A decision recorded with `kind: "track"` is an unfinished
+direction that a person still has to settle. Until a `decision_voided` event
+closes it, it is listed under `## Open tracks (shown until closed)`, which
+comes right after the latest decision, newest first. Each entry gives the
+track's title and its full decision id (`basou decision void` takes only a
+full id), and, when one was recorded, its rationale under it on one line,
+shortened to 240 code units. At most ten are listed; the rest are counted on one line
+(`- ... +N more (see decisions.md)`). The section ends with the line that says
+how to close a track, and is left out when no track is open. A track is a
+decision, so it can also be the latest decision.
+
 ## §10.4 decisions.md template
 
 `decisions.md` carries rich fields per decision: `rationale`,
@@ -159,22 +177,44 @@ These fields originate from `decision_recorded` events.
 
 > Generated at 2026-05-04T15:30:00+09:00
 
+## ~~decision_01HX...: Hand-written validation~~ [VOIDED]
+
+- ⚠ VOIDED: zod covers the same cases, superseded by decision_01HX...
+- date: 2026-05-03
+- session: 01HX...
+- decision: write the validation by hand
+- rationale: no new dependency
+
+## decision_01HX...: Decide whether contact drafts expire [TRACK]
+
+- date: 2026-05-03
+- kind: track (stays in orient/handoff until closed)
+- session: 01HX...
+- decision: decide whether contact drafts expire
+- rationale: drafts pile up after a week; the client has not said whether old ones may be deleted
+
 ## decision_01HX...: ContactForm validation
 
 - date: 2026-05-04
 - session: 01HX...
 - decision: adopt zod
-- rationale: integrates with the TypeScript type system; error messages
-  are easy to customize
+- rationale: integrates with the TypeScript type system; error messages are easy to customize
 - alternatives: yup, joi, hand-written validation
-- rejected_reason: yup's TypeScript integration is weak; joi is
-  overkill; hand-written is maintenance-heavy
+- rejected_reason: yup's TypeScript integration is weak; joi is overkill; hand-written is maintenance-heavy
 - linked_events: evt_01HX..., evt_01HX...
 - linked_files: src/components/ContactForm.tsx
 <!-- BASOU:GENERATED:END -->
 
 <!-- Below: human-authored notes -->
 ```
+
+A decision recorded with `kind: "track"` carries `[TRACK]` after its heading
+and, while it is open, a `kind: track` line saying it stays in the
+orientation and `handoff.md` until closed. A voided decision keeps its entry
+(§10.5): its heading is struck through and marked `[VOIDED]` (a voided track
+keeps `[TRACK]` after that, without the `kind` line), and its first line says
+it was voided, followed by the void's reason and the decision that superseded
+it when the void recorded them.
 
 ## §10.5 decisions.md generation principle
 
@@ -187,6 +227,10 @@ it into decisions.md.**
   of truth; `decisions.md` is a UX-only projection of the rich fields
   attached to each `decision_recorded` event.
 - AI-assisted decision extraction is reconsidered for a future release.
+- A track (`kind: "track"`) is a `decision_recorded` event too.
+- Voiding a decision does not remove it. A `decision_voided` event marks the
+  entry it targets, and `decisions.md` keeps the entry, struck through, as
+  events.jsonl keeps both events (§10.4).
 
 This follows basou's principle that an evidence trail must carry human
 intent.
@@ -299,6 +343,19 @@ product, not surveillance of the fleet.
 sessions)`, `## What is in flight` (structured facts), `## Where you are
 heading`, `## Is this current` (capture freshness / coverage) — localized per
 §10.0.
+
+**Open tracks lead the forward section.** `## Where you are heading` opens
+with `### Open tracks (shown until closed) (N)` when any track is open. The
+tracks are chosen and ordered as in `handoff.md` (§10.3), newest first; when
+other hosts are joined through `~/.basou/hosts.yaml`, their open tracks are
+listed too, each marked ` @<host>`, which `handoff.md` does not do. Each entry
+gives the title, the full decision id and the age, and, when one was
+recorded, the rationale under it on one line, shortened to 240 code units.
+The tracks past the tenth, or that do not fit the section's share, are
+counted on one line (`- ... +N more (see decisions.md)`), and a closing line
+says how to close a track and that it is listed on every run until it is.
+The recorded next step, when there is one, and the rest of the section
+follow.
 
 **Budgeted.** The body, as the file holds it (trailing newline included) when
 rendered without `--verbose`, is at most **8,000 UTF-16 code units** — a
