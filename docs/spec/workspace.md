@@ -49,6 +49,9 @@ out on disk.
 └── tmp/                     # gitignored
 ```
 
+The YAML files in this layout are YAML 1.2, and their values are typed by the
+core schema ([schemas](schemas.md#yaml-version-and-value-types)).
+
 ### The store's directories are not followed
 
 basou creates `sessions/`, `tasks/`, `tasks/archive/`, `approvals/`,
@@ -197,9 +200,10 @@ may be a symlink. An absent file is not refused: a session with no
   `session.yaml` is such, as one whose `session.yaml` cannot be read, and
   report it to `onDiagnostic`; `readEvents` and `streamEvents` still read the
   `events.jsonl` of such a session. For an `events.jsonl` that is such, they
-  return no events and report it to `onDiagnostic` as an unreadable log
-  (`events_jsonl_unreadable`), the words `stats` and the renderers use for
-  it.
+  return no events and report it to `onDiagnostic` as an unreadable log. The
+  message carries `events_jsonl_unreadable` today, the words `stats` and the
+  renderers use for it; its wording is not guaranteed
+  ([compatibility](compatibility.md#sdk-diagnostics-the-shape-is-the-contract-the-message-is-not)).
 
 Like the checks of the store's directories, this detects a file already in
 such a form; it does not race-proof the filesystem.

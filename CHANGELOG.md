@@ -20,6 +20,39 @@ All notable changes to **basou** are recorded here. The project follows
   heading struck through and marked `[VOIDED]`, with the void's reason and
   the decision that superseded it when the void recorded them. The spec now
   shows each of these. What basou writes is unchanged.
+- **The compatibility policy states when the import envelope's version
+  moves.** What `basou session import` accepts, meaning the payloads the
+  published `session-import.schema.json` accepts, may narrow within `1.x` only
+  as the consequence of a durable format narrowing under the gated rules of
+  `docs/spec/schemas.md` §7.3. A narrowing of the envelope alone, or a new
+  required field in it, waits for `2.0`. When what it accepts narrows, the
+  version moves, whether the narrowing is in the envelope's own fields or in
+  the event union it embeds; when it only widens, the version stays. A
+  release that moves the version names what is newly refused. The policy also
+  states what the importer does today: a payload holding a value the envelope
+  does not accept is refused as an invalid payload, whatever version it
+  names, and a `command_executed` event at `0.2.0` or above whose
+  `duration_ms` is `0` is refused by the import, but not by its `--dry-run`,
+  without moving the version. What the importer does is unchanged.
+- **The compatibility policy covers the SDK's diagnostics.** The shape of a
+  `WorkspaceDiagnostic`, the fact that a diagnostic changes nothing about the
+  read, and the reports of the entries a read does not follow are guaranteed;
+  the wording of `message`, and any other condition a read reports, are not.
+  A diagnostic does not mean that a record was dropped. The SDK's
+  documentation says the same, and what the SDK does is unchanged.
+- **`docs/spec/schemas.md` states how the `.basou/` YAML files are typed.**
+  They are YAML 1.2, typed by the core schema, and each field has the type
+  the published JSON Schema gives it. A reader that resolves YAML 1.1 types
+  reads some values as dates, booleans or numbers, and a writer of these
+  files, such as a producer placing approvals or a hand edit of
+  `manifest.yaml`, writes timestamps as strings. Directives, tags and how a
+  value is written are outside the format. What basou writes and reads is
+  unchanged.
+- **`docs/spec/schemas.md` states what a change to a shared constraint
+  moves.** A constraint defined once and used by several formats, such as the
+  shape of a timestamp, is part of each of them, so changing it moves the
+  version and `$id` of every durable format that uses it, as the timestamp
+  narrowing did. A rebuildable cache that uses it does not move.
 
 ## 1.7.0 — 2026-12-07
 

@@ -91,5 +91,9 @@ Each `<approval_id>.yaml` must be a regular file: one that is a symlink or
 anything else is not followed, and the same section says how each command
 reports it.
 
+An approval file is YAML 1.2. A producer writes it so that a reader of the
+YAML 1.2 core schema gets the types the published JSON Schema gives, with its
+timestamps as strings ([schemas](schemas.md#yaml-version-and-value-types)).
+
 Both directories are **gitignored by default** because approval payloads
 often contain sensitive context.

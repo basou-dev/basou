@@ -86,19 +86,24 @@ export const SessionInnerImportSchema = z
 /**
  * The only import envelope version the importer accepts. The published JSON
  * Schema pins it as a `const` and the runtime gate compares against it, so the
- * portable contract and the implementation cannot drift: a third party who
- * validates a payload against the published artifact gets the same answer the
- * importer will give, instead of passing validation and being rejected at run
- * time. Unrelated to the events INSIDE the envelope, which carry their own
+ * portable contract and the implementation cannot drift on the version: a third
+ * party who validates a payload against the published artifact gets the answer
+ * the importer will give on it, instead of passing validation and being
+ * rejected at run time for the version. (The importer refuses some events the
+ * artifact accepts by the version the event names -- a `command_executed` at
+ * 0.2.0 or above whose `duration_ms` is 0 -- which `docs/spec/compatibility.md`
+ * describes.) Unrelated to the events INSIDE the envelope, which carry their own
  * `schema_version` and are at 0.3.0.
  *
- * Bumped to 0.2.0 when timestamps began requiring seconds. That narrowing
- * reaches the envelope's OWN fields -- `session.started_at`, `session.ended_at`
- * and both `active_intervals` bounds -- so unlike the 0.2.0 event bump, whose
- * bytes changed only because of the union it embeds, the envelope's own
- * accepted set moved and the `$id` moves with it. A third party still gets one
- * answer from the artifact and the importer, which is the whole point of
- * pinning the version here.
+ * Bumped to 0.2.0 when timestamps began requiring seconds. That narrowed what
+ * the envelope accepts, in its OWN fields (`session.started_at`,
+ * `session.ended_at` and both `active_intervals` bounds) as well as in the
+ * event union it embeds. The version and the `$id` move whenever that set
+ * narrows, wherever the narrowing lands, and only as the consequence of a
+ * durable format narrowing; a widening, such as the 0.2.0 event bump that made
+ * `duration_ms` nullable, does not move them. `docs/spec/compatibility.md`
+ * states the rule. On the version, a third party still gets one answer from
+ * the artifact and the importer, which is the whole point of pinning it here.
  */
 export const SESSION_IMPORT_SCHEMA_VERSION = "0.2.0" as const;
 

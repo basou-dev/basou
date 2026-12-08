@@ -41,15 +41,22 @@ import {
 
 /**
  * A degradation the SDK noticed while reading provenance: a malformed event
- * line, a session / task that could not be loaded, or an approval file that
- * `listApprovals` passed over. Best-effort reads skip
- * these and keep going; pass `onDiagnostic` to {@link openWorkspace} to observe
- * them. `message` is a human-readable summary (it folds in the core
- * `ReplayWarning.kind` or skip-reason); structured fields are intentionally not
- * part of this stable shape.
+ * line, a session / task that could not be loaded, an approval file that
+ * `listApprovals` passed over, or a line it read and returned with a value
+ * that should not be there. Best-effort reads keep going; pass `onDiagnostic`
+ * to {@link openWorkspace} to observe these. `message` is a human-readable
+ * summary, and its wording is not part of
+ * the contract: today it folds in the core `ReplayWarning.kind` or
+ * skip-reason, and for an event line its line number. The shape has no
+ * structured field that tells diagnostics apart today; fields may be added
+ * within a 1.x line. A diagnostic does not mean a record was dropped: a line
+ * that is read and returned may be reported too.
  */
 export type WorkspaceDiagnostic = {
-  /** Human-readable summary of the malformed line / skipped record. */
+  /**
+   * Human-readable summary of the line or record the diagnostic concerns. Its
+   * wording may change at any release.
+   */
   message: string;
   /** Session, task or approval id the diagnostic relates to, when known. */
   id?: string;
@@ -64,10 +71,10 @@ export type WorkspaceOptions = {
    */
   now?: () => Date;
   /**
-   * Observe a malformed event line, a skipped session / task, or an approval file
-   * `listApprovals` passed over, instead of it
-   * being silently dropped. Reads are still best-effort: a diagnostic does not
-   * fail the call.
+   * Observe what a read noticed -- a malformed event line, a skipped session /
+   * task, an approval file `listApprovals` passed over -- instead of the read
+   * passing it over silently. Reads are still best-effort: a diagnostic does
+   * not fail the call.
    */
   onDiagnostic?: (diagnostic: WorkspaceDiagnostic) => void;
 };
@@ -160,9 +167,9 @@ export interface Workspace {
   /**
    * Pending + resolved approvals, fully loaded. An approval file that is a
    * symlink or not a file is not followed: it is passed over and reported to
-   * `onDiagnostic` as a skipped approval file, with where it is (`pending` or
-   * `resolved`). When the other side holds a regular file of the same id, that
-   * file is the approval, and it is listed.
+   * `onDiagnostic` as a skipped approval file (today's message names where it
+   * is, `pending` or `resolved`). When the other side holds a regular file of
+   * the same id, that file is the approval, and it is listed.
    */
   listApprovals(): Promise<{ pending: LoadedApproval[]; resolved: LoadedApproval[] }>;
   /**
