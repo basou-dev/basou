@@ -3,6 +3,42 @@
 This document describes the three core schemas: the workspace manifest, the
 session document, and the basou event format.
 
+## YAML version and value types
+
+The YAML documents in `.basou/` — `manifest.yaml`, each session's
+`session.yaml`, the front matter of each task file, and each approval file —
+are YAML 1.2. A progress board's `board.yaml` follows the rules of
+[board.md](board.md). The files basou reads from `~/.basou/`
+(`portfolio.yaml`, `hosts.yaml`, `protocols.yaml`) are configuration of the
+machine, not part of the `.basou/` format, and this section does not cover
+them.
+
+- **How a value is typed.** An unquoted value is typed by the rules of the
+  YAML 1.2 core schema, and a quoted value is a string. The type of each field
+  is the one the published JSON Schema gives it: timestamps, titles, labels
+  and command arguments are strings. This is a statement about types only: a
+  value of the right type may still fail the schema on other grounds.
+- **A reader that resolves more types.** A reader that resolves more types
+  than the core schema does, as the YAML 1.1 type rules do, reads some of these
+  values as something else: a timestamp as a date and time, a title `no` or
+  `on` as a boolean, a title `12:30` or `1_000` as an integer. Such a reader
+  has to be limited to the core schema: what it read cannot be turned back
+  into the value that was written (`no` read as `false` becomes the string
+  `"false"`, and a timestamp read as a date and time loses its offset).
+- **A writer.** Whoever writes one of these files — a producer placing
+  approvals, a person editing `manifest.yaml` by hand — writes it so that a
+  reader of the YAML 1.2 core schema gets the types the JSON Schema gives.
+  A timestamp is written as a string. So is any string that the core schema
+  would read as something else: a YAML 1.1 writer may leave `1234e56` or
+  `0o17` unquoted, and the core schema reads both as numbers.
+- **Directives and tags.** basou writes no `%YAML` directive and no tag. A file
+  that carries a `%YAML` directive or an explicit tag is outside this format.
+- **How a value is written** — quoting, line folding, the order of keys — is
+  not part of the format. basou currently quotes a string only where its
+  unquoted form would not read back as the same string, so it writes
+  timestamps unquoted, and titles such as `no` or `12:30` too. The examples
+  in this document quote their timestamps, which reads as the same value.
+
 ## §4.1 `.basou/manifest.yaml` minimal schema
 
 ```yaml
@@ -704,6 +740,22 @@ minor](compatibility.md#the-on-disk-format-may-make-its-gated-changes-at-a-minor
   of the formats that did not change, and a document's `$id` version always
   equals the `schema_version` its writers stamp.
 
+  **A constraint defined once and used by several formats is part of each of
+  them.** The shape of a timestamp and the shape of an id are each defined in
+  one place and used by every format with a field of that kind. Changing such
+  a constraint changes every durable format that uses it, so each of them
+  moves: its `schema_version` is bumped, its `$id` moves, and the artifact the
+  previous `$id` served is kept under `schemas/retired/`. A format that does
+  not use the constraint does not move, and neither does a rebuildable cache
+  that uses it (see the narrowing rule above). The import envelope moves only
+  when the change narrows what it accepts, as [The import envelope version
+  may move at a
+  minor](compatibility.md#the-import-envelope-version-may-move-at-a-minor)
+  states. The timestamp narrowing is the one such change so far: it moved
+  `event`, `manifest`, `session`, `task` and `approval`, and the import
+  envelope with them, since it narrowed what the envelope accepts, and left
+  `status` and `task-index` where they were.
+
   **The `$id` version tracks the format a document describes, not the byte
   revision of the artifact that describes it.** Within one version an artifact
   may be re-published with a more faithful description of the same format — an
@@ -732,23 +784,30 @@ minor](compatibility.md#the-on-disk-format-may-make-its-gated-changes-at-a-minor
   pinning its `schema_version` to a `const` is such a case: the set of payloads
   the importer accepts is exactly what it always was.
 
-  One consequence of that rule was accepted rather than resolved, and it has
-  since expired. `session-import.schema.json` embeds the event union, so its
-  published bytes changed with the 0.2.0 event while its own `$id` stayed at
-  `0.1.0` — its envelope format had not changed, and moving the `$id` would
-  have been dishonest. For that window a consumer holding the earlier bytes of
+  The import envelope is the one exception to the second half of that test.
+  Its version is matched exactly, so it does not move when what it accepts
+  only widens: moving it would refuse every producer for a change that refuses
+  none. One consequence of that exception is accepted rather than resolved.
+  `session-import.schema.json` embeds the event union, so its published bytes
+  changed with the 0.2.0 event while its own `$id` stayed at `0.1.0`: that
+  change widened what the envelope accepts. For that window a consumer holding the earlier bytes of
   that URL would reject a payload basou wrote, with no version signal that
-  anything moved.
+  anything moved. The window closed when the `$id` next moved, and a later
+  widening opens another, so consumers that need the current bytes should
+  read the artifact from the installed `@basou/core` rather than cache the
+  URL.
 
-  The timestamp narrowing ended the window, because it reached the envelope's
-  OWN fields — `session.started_at`, `session.ended_at`, and both
-  `active_intervals` bounds — rather than only the union it embeds. So the
-  envelope's accepted set did move, its `$id` is `0.2.0`, and its importer
-  requires `schema_version: "0.2.0"`. The distinction is worth keeping: bytes
-  changing because of an embedded format is not a reason to move a `$id`; the
-  envelope's own accepted set changing is. Consumers that need the current
-  bytes should still read the artifact from the installed `@basou/core` rather
-  than caching the URL.
+  The timestamp narrowing moved the `$id`, because it narrowed what the
+  envelope accepts: in the envelope's OWN fields — `session.started_at`,
+  `session.ended_at`, and both `active_intervals` bounds — as well as in the
+  union it embeds. So its `$id` is `0.2.0`, and its importer requires
+  `schema_version: "0.2.0"`. Both cases follow one rule: the envelope's
+  version and `$id` move when the set of payloads it accepts narrows, wherever
+  the narrowing lands, and not when its bytes change because an embedded
+  format widened. [The import envelope version may move at a
+  minor](compatibility.md#the-import-envelope-version-may-move-at-a-minor)
+  states when that set may narrow within a `1.x` line, and what a move of the
+  version promises.
 
 ### Timestamps require seconds — event `0.3.0`, every other durable document `0.2.0`
 

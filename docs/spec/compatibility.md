@@ -18,7 +18,7 @@ Semantic versioning applies to exactly four surfaces:
    one, and the documented JSON **input** shapes of the commands that read one
    from stdin or an input-file flag (today: `basou decision capture`, `basou
    review record`, `basou board record`, and the envelope of `basou session
-   import`, whose version follows [its own
+   import`, whose version, and what it accepts, follow [its own
    rule](#the-import-envelope-version-may-move-at-a-minor)).
    An input shape is a contract for the same reason an output shape is —
    something else produces it, and tightening what is accepted breaks that
@@ -251,16 +251,62 @@ version until a major would mean either a stale envelope accepting payloads the
 importer can no longer store, or a major bump for a change nothing on disk
 notices.
 
-The carve-out is bounded by three things, and it is only defensible with all
-three:
+**What the envelope accepts narrows only with a durable format.** What it
+accepts means the set of payloads the published artifact accepts. Within a
+`1.x` line that set narrows only as the consequence of a durable format it
+carries narrowing through the gate of [schemas
+§7.3](schemas.md#73-extension-rules-additive-by-default-breaking-changes-are-gated),
+as it did when timestamps began requiring seconds. A narrowing of the
+envelope's own fields that no durable format makes, and a new required field
+in the envelope, wait for `2.0`, as for any other input shape.
 
-1. **The refusal is loud.** A wrong version is an immediate error naming the
-   value received, the value expected and the artifact to read — never a
-   silently dropped or partially imported payload.
+**When that set narrows, the version moves, wherever the narrowing lands** —
+in the envelope's own fields, such as `session.started_at`, or only in the
+event union it embeds. When the set only grows, the version does not move: it
+is matched exactly, so moving it would refuse every producer for a change that
+refuses none.
+
+| The change | It narrows what the envelope accepts | It widens what the envelope accepts |
+|---|---|---|
+| In the envelope's own fields | The version moves (only as the consequence of a durable format narrowing) | The version does not move |
+| In the event union it embeds | The version moves | The version does not move |
+
+One consequence is accepted rather than avoided. Because a widening does not
+move the version, the version does not tell which event types and values a
+basou accepts: a payload carrying an event type or a value that a newer basou
+added is refused by an older one, under the same version, as an invalid
+payload. A field a newer basou added to an event is refused the same way by
+an event variant that rejects keys it does not know, and accepted and dropped
+by the others (see [On-disk format versioning](#on-disk-format-versioning)).
+
+**A write rule tied to an event's own version is a different kind.** The
+boundary that writes events refuses some values according to the version the
+event names: a `command_executed` event at `0.2.0` or above whose
+`duration_ms` is `0` ([schemas](schemas.md#event-schema_version-020--command_executedduration_ms)).
+The published artifact still accepts such an event, because an event at
+`0.1.0` holding that value is valid, so the rule does not narrow what the
+envelope accepts and does not move its version. `basou session import` refuses
+a payload holding such an event; its `--dry-run` does not apply this rule
+today.
+
+The carve-out is bounded by four things, and it is only defensible with all
+four:
+
+1. **The refusal is loud.** A payload that is valid except for its version is
+   refused with an immediate error naming the value received, the value
+   expected and the artifact to read — never a silently dropped or partially
+   imported payload. One limit of the current implementation: the shape is
+   checked before the version, so a payload holding a value the current
+   envelope does not accept is refused as an invalid payload, whatever version
+   it names, and the error does not say which field. It is still refused
+   before anything is written.
 2. **The version is discoverable at runtime.** `@basou/core` ships the artifact,
    so a producer can read the `const` from the installed package instead of
    hard-coding it. A producer that pins the value by hand has opted out of this.
-3. **It applies to the envelope's own version only** — not to the CLI's flags,
+3. **The changelog names what is newly refused.** A release that moves the
+   version says what a payload valid under the previous version can no longer
+   carry.
+4. **It applies to the envelope's own version only** — not to the CLI's flags,
    its exit codes, or any `--json` output shape, which stay under the rules
    above.
 
@@ -490,6 +536,40 @@ A consumer handles the classes it knows and keeps a branch for the rest.
 `StoreUnsafeError` handles every store's refusal, including a store added
 later; a switch on `name` does not, so it needs a default branch, for a class
 it does not know and for a subclass of one it does.
+
+### SDK diagnostics: the shape is the contract, the message is not
+
+A read passes some things over rather than failing, and reports them to the
+`onDiagnostic` callback given to `openWorkspace`, as a `WorkspaceDiagnostic`.
+Three things about a diagnostic are guaranteed within a `1.x` line:
+
+1. **Its shape.** `message` is a string, and `id`, when present, is the id of
+   the session, task or approval the diagnostic concerns — not an event's id.
+2. **It changes nothing about the read.** A read returns what it would return
+   without `onDiagnostic`, and throws only where it would throw without it.
+   A callback that throws is outside this guarantee.
+3. **The entries a read does not follow are reported**: an approval file, a
+   `session.yaml` or an `events.jsonl` that is a symlink or not a regular
+   file, as [workspace](workspace.md#the-stores-directories-are-not-followed)
+   and [workspace](workspace.md#a-sessions-files-are-not-followed) say of each
+   read.
+
+Two things are not guaranteed, and may change within a `1.x` line:
+
+1. **The message's wording**, including the line number some messages carry.
+   It is written for a person to read. Do not tell diagnostics apart by it.
+2. **Any other condition a read reports, and how many times and in what
+   order it reports one.** A read may come to report a condition it passes
+   over without a word today, stop reporting one, or report one more or fewer
+   times or in another order; the changelog lists each such change.
+
+A diagnostic does not mean that a record was dropped. A line that is read and
+returned may be reported too — an event at `0.2.0` or above whose
+`duration_ms` is `0`, for instance — in the same shape as a line that is
+dropped, and there is no way yet to tell the two apart. Nor does the absence
+of diagnostics promise that everything was read. A diagnostic may gain fields
+within a `1.x` line, which is additive. A diagnostic a consumer constructs is
+not covered.
 
 ### The progress board: every version is read, and what may grow
 

@@ -49,8 +49,11 @@ export const CacheVersionSchema = z.literal("0.1.0");
  * seconds, which would have shrunk what an already-published artifact accepts
  * without any version signal. `docs/spec/schemas.md` forbids narrowing a
  * domain, so a dependency's minor release must not be able to do it. Widening
- * or narrowing this constant is a change to the event format itself and is
- * gated by the rules in that document.
+ * or narrowing this constant changes every durable format that uses it (event,
+ * session, task, manifest, approval), so each of them moves its version and
+ * `$id` under the rules in that document. The import envelope moves only when
+ * the change narrows what it accepts (`docs/spec/compatibility.md`), and the
+ * rebuildable caches that use it do not move.
  */
 const ISO_TIMESTAMP_PATTERN =
   "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$";
