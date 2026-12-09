@@ -28,3 +28,9 @@ export {
   codexRolloutToImportDerivation,
   codexRolloutToImportPayload,
 } from "./rollout-importer.js";
+export { evaluateCodexStopHook, isCodexRollout } from "./stop-hook.js";
+export {
+  findBasouCodexStopHook,
+  removeCodexStopHook,
+  upsertCodexStopHook,
+} from "./stop-hooks-json.js";

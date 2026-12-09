@@ -141,21 +141,32 @@ function canonicalHandler(command: string): Record<string, unknown> {
   };
 }
 
-function handlerIsCanonical(entry: Record<string, unknown>, command: string): boolean {
-  const want = canonicalHandler(command);
-  return Object.keys(want).every((k) => entry[k] === want[k]);
-}
+/**
+ * Which handler of which event a transform works on: the hooks.json event key
+ * (`SessionStart`, `Stop`), how basou recognizes its own command there, and,
+ * for an install, the canonical handler and the matcher of the group a new
+ * install appends.
+ */
+export type CodexHandlerSpec = {
+  event: string;
+  isOurs: (command: string) => boolean;
+};
+
+export type CodexHandlerInstallSpec = CodexHandlerSpec & {
+  canonical: Record<string, unknown>;
+  /** The new group's matcher; omitted when the event takes none. */
+  matcher?: string;
+};
 
 /**
- * Register (or upgrade in place) basou's SessionStart hook. Idempotent: an
+ * Register (or upgrade in place) basou's handler for one event. Idempotent: an
  * existing basou handler is rewritten to the canonical fields; a foreign
  * handler, another event, or any other key is left untouched. A new install
- * appends its own matcher group so it never widens or narrows someone else's
- * matcher.
+ * appends its own group so it never widens or narrows someone else's matcher.
  */
-export function upsertSessionStartHook(
+export function upsertCodexHandler(
   hooksFile: unknown,
-  command: string,
+  spec: CodexHandlerInstallSpec,
 ): SessionStartHookUpsert {
   const root = cloneHooksFile(hooksFile);
 
@@ -166,42 +177,48 @@ export function upsertSessionStartHook(
   }
   const hooks = root.hooks as Record<string, unknown>;
 
-  if (hooks.SessionStart === undefined) {
-    hooks.SessionStart = [];
-  } else if (!Array.isArray(hooks.SessionStart)) {
-    throw new Error("The 'hooks.SessionStart' key in the Codex hooks.json is not an array.");
+  if (hooks[spec.event] === undefined) {
+    hooks[spec.event] = [];
+  } else if (!Array.isArray(hooks[spec.event])) {
+    throw new Error(`The 'hooks.${spec.event}' key in the Codex hooks.json is not an array.`);
   }
-  const groups = hooks.SessionStart as unknown[];
+  const groups = hooks[spec.event] as unknown[];
 
   for (const group of groups) {
     if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
     for (const entry of group.hooks) {
       if (!isRecord(entry)) continue;
-      if (typeof entry.command === "string" && isBasouSessionStartHookCommand(entry.command)) {
-        const unchanged = handlerIsCanonical(entry, command);
-        Object.assign(entry, canonicalHandler(command));
+      if (typeof entry.command === "string" && spec.isOurs(entry.command)) {
+        const unchanged = Object.keys(spec.canonical).every((k) => entry[k] === spec.canonical[k]);
+        Object.assign(entry, spec.canonical);
         return { hooksFile: root, action: unchanged ? "unchanged" : "updated" };
       }
     }
   }
 
-  groups.push({ matcher: SESSION_START_HOOK_MATCHER, hooks: [canonicalHandler(command)] });
+  groups.push({
+    ...(spec.matcher !== undefined ? { matcher: spec.matcher } : {}),
+    hooks: [{ ...spec.canonical }],
+  });
   return { hooksFile: root, action: "installed" };
 }
 
 /**
- * Remove every basou-owned SessionStart handler. A group emptied by the removal
- * is dropped; a now-empty `hooks.SessionStart` / `hooks` container is deleted so
+ * Remove every basou-owned handler of one event. A group emptied by the
+ * removal is dropped; a now-empty event list / `hooks` container is deleted so
  * the file does not accumulate empty scaffolding. Foreign handlers and other
  * keys are preserved.
  */
-export function removeSessionStartHook(hooksFile: unknown): SessionStartHookRemoval {
+export function removeCodexHandlers(
+  hooksFile: unknown,
+  spec: CodexHandlerSpec,
+): SessionStartHookRemoval {
   const root = cloneHooksFile(hooksFile);
-  if (!isRecord(root.hooks) || !Array.isArray(root.hooks.SessionStart)) {
+  if (!isRecord(root.hooks) || !Array.isArray(root.hooks[spec.event])) {
     return { hooksFile: root, action: "absent" };
   }
   const hooks = root.hooks as Record<string, unknown>;
-  const groups = hooks.SessionStart as unknown[];
+  const groups = hooks[spec.event] as unknown[];
 
   let removed = false;
   const kept: unknown[] = [];
@@ -211,11 +228,7 @@ export function removeSessionStartHook(hooksFile: unknown): SessionStartHookRemo
       continue;
     }
     const keptHandlers = group.hooks.filter((entry) => {
-      if (
-        isRecord(entry) &&
-        typeof entry.command === "string" &&
-        isBasouSessionStartHookCommand(entry.command)
-      ) {
+      if (isRecord(entry) && typeof entry.command === "string" && spec.isOurs(entry.command)) {
         removed = true;
         return false;
       }
@@ -233,9 +246,9 @@ export function removeSessionStartHook(hooksFile: unknown): SessionStartHookRemo
   if (!removed) return { hooksFile: root, action: "absent" };
 
   if (kept.length === 0) {
-    delete hooks.SessionStart;
+    delete hooks[spec.event];
   } else {
-    hooks.SessionStart = kept;
+    hooks[spec.event] = kept;
   }
   if (Object.keys(hooks).length === 0) {
     delete root.hooks;
@@ -243,26 +256,25 @@ export function removeSessionStartHook(hooksFile: unknown): SessionStartHookRemo
   return { hooksFile: root, action: "removed" };
 }
 
-/** Locate the installed basou SessionStart handler, or null if none is registered. */
-export function findBasouSessionStartHook(hooksFile: unknown): SessionStartHookLocation | null {
+/** Locate basou's installed handler for one event, or null if none is registered. */
+export function findCodexHandler(
+  hooksFile: unknown,
+  spec: CodexHandlerSpec,
+): SessionStartHookLocation | null {
   if (
     !isRecord(hooksFile) ||
     !isRecord(hooksFile.hooks) ||
-    !Array.isArray(hooksFile.hooks.SessionStart)
+    !Array.isArray(hooksFile.hooks[spec.event])
   ) {
     return null;
   }
-  const groups = hooksFile.hooks.SessionStart;
+  const groups = hooksFile.hooks[spec.event] as unknown[];
   for (let g = 0; g < groups.length; g++) {
     const group = groups[g];
     if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
     for (let h = 0; h < group.hooks.length; h++) {
       const entry = group.hooks[h];
-      if (
-        isRecord(entry) &&
-        typeof entry.command === "string" &&
-        isBasouSessionStartHookCommand(entry.command)
-      ) {
+      if (isRecord(entry) && typeof entry.command === "string" && spec.isOurs(entry.command)) {
         return {
           command: entry.command,
           groupIndex: g,
@@ -274,4 +286,42 @@ export function findBasouSessionStartHook(hooksFile: unknown): SessionStartHookL
     }
   }
   return null;
+}
+
+const SESSION_START_SPEC: CodexHandlerSpec = {
+  event: "SessionStart",
+  isOurs: isBasouSessionStartHookCommand,
+};
+
+/**
+ * Register (or upgrade in place) basou's SessionStart hook. Idempotent: an
+ * existing basou handler is rewritten to the canonical fields; a foreign
+ * handler, another event, or any other key is left untouched. A new install
+ * appends its own matcher group so it never widens or narrows someone else's
+ * matcher.
+ */
+export function upsertSessionStartHook(
+  hooksFile: unknown,
+  command: string,
+): SessionStartHookUpsert {
+  return upsertCodexHandler(hooksFile, {
+    ...SESSION_START_SPEC,
+    canonical: canonicalHandler(command),
+    matcher: SESSION_START_HOOK_MATCHER,
+  });
+}
+
+/**
+ * Remove every basou-owned SessionStart handler. A group emptied by the removal
+ * is dropped; a now-empty `hooks.SessionStart` / `hooks` container is deleted so
+ * the file does not accumulate empty scaffolding. Foreign handlers and other
+ * keys are preserved.
+ */
+export function removeSessionStartHook(hooksFile: unknown): SessionStartHookRemoval {
+  return removeCodexHandlers(hooksFile, SESSION_START_SPEC);
+}
+
+/** Locate the installed basou SessionStart handler, or null if none is registered. */
+export function findBasouSessionStartHook(hooksFile: unknown): SessionStartHookLocation | null {
+  return findCodexHandler(hooksFile, SESSION_START_SPEC);
 }

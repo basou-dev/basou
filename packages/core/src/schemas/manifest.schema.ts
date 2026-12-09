@@ -175,7 +175,7 @@ const ChannelsSchema = z.looseObject({
   /** Retired (see above). Parsed for compatibility; has no effect. */
   codex: z.boolean().optional().meta({
     description:
-      "Retired and ignored. It used to opt this workspace into rendering its orientation into the user-global ~/.codex/AGENTS.md; nothing is written there any more — a Codex session receives the workspace's position from the SessionStart hook (`basou hook install codex`).",
+      "Retired and ignored. It used to opt this workspace into rendering its orientation into the user-global ~/.codex/AGENTS.md; no workspace's position is written there any more — a Codex session receives the workspace's position from the SessionStart hook (`basou hook install codex`).",
   }),
 });
 
@@ -190,15 +190,16 @@ const PoliciesSchema = z.looseObject({
    * gate — the orientation render into the user-global `~/.codex/AGENTS.md` —
    * is retired, so today the key gates nothing: basou has no per-workspace path
    * that writes a position anywhere another workspace's tool reads. It is kept,
-   * parsed, and honoured as a declaration, so a future writer to a shared
-   * surface must consult it before it ships (`basou protocol sync`, a global
-   * render rather than a per-workspace one, does not consult it). A top-level
+   * parsed, and honoured as a declaration, so a future writer of a
+   * workspace's provenance to a shared surface must consult it before it ships
+   * (`basou protocol sync`, a global render of the same text for every
+   * workspace rather than a per-workspace one, does not consult it). A top-level
    * `confidential` is still refused rather than ignored, for the same reason it
    * always was: a safety key that is not honoured must fail loudly.
    */
   confidential: z.boolean().optional().meta({
     description:
-      "Posture: this workspace's provenance must not persist where another workspace's tool reads it. The one writer this used to gate — rendering the orientation into the user-global ~/.codex/AGENTS.md — is retired, so today the key gates nothing; it stays declared so a future writer to a shared surface must consult it. A top-level `confidential` is rejected rather than ignored.",
+      "Posture: this workspace's provenance must not persist where another workspace's tool reads it. The one writer this used to gate — rendering the orientation into the user-global ~/.codex/AGENTS.md — is retired, so today the key gates nothing; it stays declared so a future writer of a workspace's provenance to a shared surface must consult it. A top-level `confidential` is rejected rather than ignored.",
   }),
 });
 

@@ -98,10 +98,12 @@ policies:
   workspace into rendering its orientation into a **user-global context face**
   — `~/.codex/AGENTS.md`, a file Codex auto-loads at startup for every project
   on the machine — so whatever one workspace wrote there sat in the context of
-  every other workspace's next session. Nothing renders into that file any
-  more. A Codex session receives the workspace's position from Codex's
-  **SessionStart hook** (`basou hook install codex`, a one-time, user-global
-  registration): Codex runs the hook when a session starts and passes the
+  every other workspace's next session. No workspace's position is rendered
+  into that file any more; the one block basou writes there is the standing
+  protocols, the same text for every workspace, and only when the operator
+  runs `basou protocol sync codex`. A Codex session receives the workspace's
+  position from Codex's **SessionStart hook** (`basou hook install codex`, a
+  one-time, user-global registration): Codex runs the hook when a session starts and passes the
   session's own `cwd`; basou resolves the workspace from that `cwd` and prints
   its position, which Codex adds to that session's context. The position is
   computed at that moment and stored nowhere, so one hook serves every

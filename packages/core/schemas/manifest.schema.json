@@ -233,7 +233,7 @@
       "type": "object",
       "properties": {
         "codex": {
-          "description": "Retired and ignored. It used to opt this workspace into rendering its orientation into the user-global ~/.codex/AGENTS.md; nothing is written there any more — a Codex session receives the workspace's position from the SessionStart hook (`basou hook install codex`).",
+          "description": "Retired and ignored. It used to opt this workspace into rendering its orientation into the user-global ~/.codex/AGENTS.md; no workspace's position is written there any more — a Codex session receives the workspace's position from the SessionStart hook (`basou hook install codex`).",
           "type": "boolean"
         }
       },
@@ -243,7 +243,7 @@
       "type": "object",
       "properties": {
         "confidential": {
-          "description": "Posture: this workspace's provenance must not persist where another workspace's tool reads it. The one writer this used to gate — rendering the orientation into the user-global ~/.codex/AGENTS.md — is retired, so today the key gates nothing; it stays declared so a future writer to a shared surface must consult it. A top-level `confidential` is rejected rather than ignored.",
+          "description": "Posture: this workspace's provenance must not persist where another workspace's tool reads it. The one writer this used to gate — rendering the orientation into the user-global ~/.codex/AGENTS.md — is retired, so today the key gates nothing; it stays declared so a future writer of a workspace's provenance to a shared surface must consult it. A top-level `confidential` is rejected rather than ignored.",
           "type": "boolean"
         }
       },

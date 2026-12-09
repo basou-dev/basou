@@ -18,9 +18,11 @@ export type ChannelClearOptions = {
  * tool auto-loads at startup for EVERY project on the machine — `~/.codex/
  * AGENTS.md` for Codex — so a block one workspace rendered there sits in the
  * context of every other workspace's next session until it is removed. basou
- * no longer renders into that face (a Codex session gets its position from the
- * SessionStart hook instead); `clear` removes a block an earlier basou (0.39 or before) left
- * there.
+ * no longer renders a position into that face (a Codex session gets its
+ * position from the SessionStart hook instead); `clear` removes a block an
+ * earlier basou (0.39 or before) left there. The standing-protocol block that
+ * `basou protocol sync codex` writes there is the same for every workspace and
+ * has its own markers; `clear` leaves it alone.
  */
 export function registerChannelCommand(program: Command): void {
   const channel = program
@@ -98,7 +100,7 @@ export async function doRunChannelClear(
     console.log(`[dry-run] Would remove the basou:orientation block from ${label}.`);
   } else {
     console.log(
-      `Removed the basou:orientation block from ${label}. Nothing basou wrote remains in that file, and nothing renders it again.`,
+      `Removed the basou:orientation block from ${label}; nothing renders it again. A basou:protocols block there, if any, is left as it is ('basou protocol unsync codex' removes it).`,
     );
   }
   return result;

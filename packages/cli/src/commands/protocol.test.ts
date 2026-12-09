@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   chmod,
   lstat,
@@ -5,14 +7,18 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  ORIENTATION_END,
+  ORIENTATION_START,
   PROTOCOL_END,
   PROTOCOL_START,
   type ProtocolStamp,
@@ -995,5 +1001,419 @@ describe("basou protocol list -- the delivery gate's state", () => {
     expect(await list()).toContain("Stop hook: registered");
     await writeFile(settingsPath(), "{ not json");
     expect(await list()).toContain("Stop hook: could not tell whether it is registered");
+  });
+});
+
+describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
+  let codexDir: string;
+  let codexTarget: string;
+  let hooksPath: string;
+  let codexConfigPath: string;
+  const stopBlock =
+    "node '/abs/basou/packages/cli/dist/index.js' hook stop --block 2>/dev/null || true";
+
+  beforeEach(async () => {
+    codexDir = join(dir, "codex");
+    await mkdir(codexDir);
+    codexTarget = join(codexDir, "AGENTS.md");
+    hooksPath = join(codexDir, "hooks.json");
+    codexConfigPath = join(codexDir, "config.toml");
+  });
+
+  /** `protocol list` with no tool and no --target: both tools, every path pinned here. */
+  async function listBoth(): Promise<string[]> {
+    const out = captureStdout();
+    await doRunProtocolList(
+      { config: configPath },
+      {
+        claudeTargetPath: targetPath,
+        claudeSettingsPath: join(dir, "settings.json"),
+        codexTargetPath: codexTarget,
+        codexHooksPath: hooksPath,
+        codexConfigPath,
+      },
+    );
+    return joinCalls(out).split("\n");
+  }
+
+  async function listCodex(): Promise<string> {
+    const out = captureStdout();
+    await doRunProtocolList(
+      { config: configPath, tool: "codex", target: codexTarget },
+      { codexHooksPath: hooksPath, codexConfigPath },
+    );
+    return joinCalls(out);
+  }
+
+  async function writeStopHook(command: string): Promise<void> {
+    await writeFile(
+      hooksPath,
+      JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command, timeout: 20 }] }] } }),
+    );
+  }
+
+  it("sync writes the same block into Codex's file, keeping what is already there", async () => {
+    await writeFile(codexTarget, "# my Codex notes\n");
+    const out = captureStdout();
+    await doRunProtocolSync({ config: configPath, tool: "codex", target: codexTarget });
+    expect(joinCalls(out)).toContain(
+      "Installed the basou:protocols block in the global Codex AGENTS.md (1 protocol(s)).",
+    );
+    const body = await readFile(codexTarget, "utf8");
+    expect(body.startsWith("# my Codex notes\n")).toBe(true);
+    expect(body).toContain(MANAGED_NOTE);
+    expect(body).toContain("Consult before applying.");
+
+    // The rendered text is the one Claude Code's file gets.
+    await doRunProtocolSync({ config: configPath, target: targetPath });
+    const codexSection = parseMarkers(body, { start: PROTOCOL_START, end: PROTOCOL_END });
+    const claudeSection = parseMarkers(await readFile(targetPath, "utf8"), {
+      start: PROTOCOL_START,
+      end: PROTOCOL_END,
+    });
+    if (codexSection.kind !== "ok" || claudeSection.kind !== "ok") throw new Error("fixture");
+    expect(protocolSectionsFrom(codexSection.generated)).toBe(
+      protocolSectionsFrom(claudeSection.generated),
+    );
+  });
+
+  it("sync refuses a folder that does not exist, writes nothing, and names no absolute path", async () => {
+    const missing = join(dir, "no-codex", "AGENTS.md");
+    for (const dryRun of [false, true]) {
+      const error = await doRunProtocolSync({
+        config: configPath,
+        tool: "codex",
+        target: missing,
+        dryRun,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
+        "The folder of the --target file does not exist; nothing was written.",
+      );
+      expect((error as Error).message).not.toContain(dir);
+    }
+    await expect(stat(join(dir, "no-codex"))).rejects.toThrow();
+  });
+
+  it("unsync removes the block from Codex's file and names that file", async () => {
+    await writeFile(codexTarget, "# keep\n");
+    const out = captureStdout();
+    await doRunProtocolSync({ config: configPath, tool: "codex", target: codexTarget });
+    await doRunProtocolUnsync({ tool: "codex", target: codexTarget, dryRun: true });
+    expect(joinCalls(out)).toContain(
+      "[dry-run] Would remove the basou:protocols block from the global Codex AGENTS.md.",
+    );
+    expect(await readFile(codexTarget, "utf8")).toContain(PROTOCOL_START);
+
+    await doRunProtocolUnsync({ tool: "codex", target: codexTarget });
+    expect(joinCalls(out)).toContain(
+      "Removed the basou:protocols block from the global Codex AGENTS.md.",
+    );
+    const body = await readFile(codexTarget, "utf8");
+    expect(body).toContain("# keep");
+    expect(body).not.toContain(PROTOCOL_START);
+  });
+
+  it("unsync names AGENTS.md when the markers there are malformed", async () => {
+    await writeFile(codexTarget, `${PROTOCOL_START}\nhalf a block\n`);
+    await expect(doRunProtocolUnsync({ tool: "codex", target: codexTarget })).rejects.toThrow(
+      /AGENTS\.md/,
+    );
+  });
+
+  it("refuses an unknown tool before reading or writing anything", async () => {
+    const message = "Unknown protocol tool 'cursor'. Tools: claude (default), codex.";
+    await expect(
+      doRunProtocolSync({ config: configPath, tool: "cursor", target: targetPath }),
+    ).rejects.toThrow(message);
+    await expect(doRunProtocolUnsync({ tool: "cursor", target: targetPath })).rejects.toThrow(
+      message,
+    );
+    await expect(
+      doRunProtocolList({ config: join(dir, "absent.yaml"), tool: "cursor" }),
+    ).rejects.toThrow(message);
+    await expect(stat(targetPath)).rejects.toThrow();
+  });
+
+  it("list with no tool reports Claude Code's file, then Codex's", async () => {
+    captureStdout();
+    await doRunProtocolSync({ config: configPath, tool: "codex", target: codexTarget });
+    const lines = await listBoth();
+    expect(lines).toContain("Block: not installed.");
+    expect(lines).toContain("Codex block: installed in the global Codex AGENTS.md.");
+    expect(lines).toContain(
+      "Stop hook: not registered, so running sessions are never handed an update. Run 'basou hook install' to register it.",
+    );
+    expect(lines).toContain(
+      "Codex Stop hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.",
+    );
+    expect(lines.indexOf("Block: not installed.")).toBeLessThan(
+      lines.indexOf("Codex block: installed in the global Codex AGENTS.md."),
+    );
+    // The installed block is described under the Codex line, as Claude Code's is.
+    expect(lines).toContain("  Text: as basou last wrote it.");
+  });
+
+  it("list with a tool, or with --target alone, reports one file", async () => {
+    const codexOnly = await listCodex();
+    expect(codexOnly).toContain("Codex block: not installed.");
+    expect(codexOnly).not.toMatch(/^Block:/m);
+    expect(codexOnly).not.toMatch(/^Stop hook:/m);
+
+    // --target alone keeps the meaning it always had: Claude Code's file.
+    const out = captureStdout();
+    await doRunProtocolList(
+      { config: configPath, target: targetPath },
+      { claudeSettingsPath: join(dir, "settings.json"), codexTargetPath: codexTarget },
+    );
+    const claudeOnly = joinCalls(out);
+    expect(claudeOnly).toContain("Block: not installed.");
+    expect(claudeOnly).not.toContain("Codex");
+  });
+
+  it("list says what becomes of the Codex Stop hook: its form, and whether Codex trusts it", async () => {
+    await writeStopHook(stopBlock.replace(" --block", ""));
+    expect(await listCodex()).toContain(
+      "Codex Stop hook: registered without --block, so nothing it says reaches a Codex session.",
+    );
+
+    await writeStopHook(stopBlock);
+    expect(await listCodex()).toContain(
+      "Codex Stop hook: registered, but not yet trusted by Codex (review pending — it is skipped until you trust it); until Codex runs it, running Codex sessions are never handed an update.",
+    );
+
+    const { codexHookStateKey, commandHandlerFields, computeCodexHookIdentityHash } = await import(
+      "../lib/codex-hook-trust.js"
+    );
+    const fields = commandHandlerFields({ type: "command", command: stopBlock, timeout: 20 });
+    if (fields === null) throw new Error("fixture");
+    const hash = computeCodexHookIdentityHash({
+      eventKey: "stop",
+      matcher: undefined,
+      handler: fields,
+    });
+    const key = codexHookStateKey(hooksPath, "stop", 0, 0);
+    await writeFile(codexConfigPath, `[hooks.state."${key}"]\ntrusted_hash = "${hash}"\n`);
+    expect(await listCodex()).toContain(
+      "Codex Stop hook: registered and trusted by Codex, so a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text when it changed after the session started.",
+    );
+
+    await writeFile(
+      codexConfigPath,
+      `[hooks.state."${key}"]\ntrusted_hash = "${hash}"\nenabled = false\n`,
+    );
+    expect(await listCodex()).toContain(
+      "Codex Stop hook: registered, but disabled in the Codex config (enabled = false);",
+    );
+
+    await rm(codexConfigPath);
+    await mkdir(codexConfigPath);
+    expect(await listCodex()).toMatch(
+      /Codex Stop hook: registered; trust state unknown \(.*\), so basou cannot tell whether Codex runs it\. While it runs, a running Codex session/,
+    );
+
+    await writeFile(hooksPath, "{ not json");
+    expect(await listCodex()).toContain(
+      "Codex Stop hook: could not tell whether it is registered (the Codex hooks.json could not be read).",
+    );
+  });
+
+  it("list says when Codex reads AGENTS.override.md instead, and only when that file has text", async () => {
+    const override = join(codexDir, "AGENTS.override.md");
+    const note = "has text, so Codex reads that file instead of AGENTS.md";
+    expect(await listCodex()).not.toContain("AGENTS.override.md");
+
+    await writeFile(override, "");
+    expect(await listCodex()).not.toContain("AGENTS.override.md");
+    await writeFile(override, "  \n\n");
+    expect(await listCodex()).not.toContain("AGENTS.override.md");
+
+    await writeFile(override, "Project-wide rules.\n");
+    const out = await listCodex();
+    expect(out).toContain(`Codex block: ${override} ${note}`);
+    expect(out).toContain(
+      "while it does, a Codex session does not read the block in AGENTS.md at its start.",
+    );
+
+    await rm(override);
+    await mkdir(override);
+    expect(await listCodex()).toContain(
+      "could not be read, so basou cannot tell whether Codex reads it instead of AGENTS.md.",
+    );
+  });
+
+  it("list goes on, and says so, when Codex's file cannot be read", async () => {
+    await mkdir(codexTarget);
+    process.exitCode = undefined;
+    const out = captureStdout();
+    await runProtocolList(
+      { config: configPath },
+      {
+        claudeTargetPath: targetPath,
+        claudeSettingsPath: join(dir, "settings.json"),
+        codexTargetPath: codexTarget,
+        codexHooksPath: hooksPath,
+        codexConfigPath,
+      },
+    );
+    const lines = joinCalls(out).split("\n");
+    expect(lines).toContain("Block: not installed.");
+    expect(lines).toContain("Codex block: the file could not be read.");
+    expect(lines.some((line) => line.startsWith("Codex Stop hook:"))).toBe(true);
+    expect(process.exitCode).toBeUndefined();
+
+    // The same path does fail when Claude Code's file cannot be read, as it did.
+    await mkdir(targetPath);
+    await runProtocolList(
+      { config: configPath },
+      { claudeTargetPath: targetPath, codexTargetPath: codexTarget },
+    );
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("sync refuses a source holding an orientation marker line for Codex's file only", async () => {
+    // Such a line in Codex's file would read as the leftover of the retired
+    // orientation block, which channel clear codex cannot remove.
+    await writeFile(sourcePath, `## p\n${ORIENTATION_START}\nx\n${ORIENTATION_END}\n`);
+    await expect(
+      doRunProtocolSync({ config: configPath, tool: "codex", target: codexTarget }),
+    ).rejects.toThrow(/marker line/);
+    await expect(readFile(codexTarget, "utf8")).rejects.toThrow();
+
+    captureStdout();
+    await doRunProtocolSync({ config: configPath, target: targetPath });
+    expect(await readFile(targetPath, "utf8")).toContain(ORIENTATION_START);
+  });
+
+  it("list reports an edit made inside Codex's block, and the copy a sync keeps of it", async () => {
+    captureStdout();
+    await doRunProtocolSync({ config: configPath, tool: "codex", target: codexTarget });
+    const body = await readFile(codexTarget, "utf8");
+    await writeFile(codexTarget, body.replace("Consult before applying.", "Consult, then apply."));
+    expect(await listCodex()).toContain("Text: differs from what basou last wrote");
+
+    captureStderr();
+    await doRunProtocolSync({ config: configPath, tool: "codex", target: codexTarget });
+    const copies = (await readdir(codexDir)).filter((name) => name.startsWith("AGENTS.md.basou-"));
+    expect(copies.some((name) => name !== "AGENTS.md.basou-bak")).toBe(true);
+    expect(await listCodex()).toContain("Codex kept copy of an edited block:");
+
+    // Listing both, every line about Codex's file that is not indented under
+    // its block line opens with "Codex", and Claude Code's lines do not.
+    const lines = await listBoth();
+    const codexFrom = lines.findIndex((line) => line.startsWith("Codex block:"));
+    expect(codexFrom).toBeGreaterThan(0);
+    const codexLines = lines
+      .slice(codexFrom)
+      .filter((line) => line !== "" && !line.startsWith(" "));
+    expect(codexLines.length).toBeGreaterThan(2);
+    for (const line of codexLines) expect(line.startsWith("Codex ")).toBe(true);
+    expect(lines.slice(0, codexFrom).some((line) => line.startsWith("Codex"))).toBe(false);
+  });
+});
+
+describe("protocol commands on the command line", () => {
+  async function parse(...args: string[]): Promise<void> {
+    const program = new Command();
+    program.exitOverride();
+    registerProtocolCommand(program);
+    await program.parseAsync(["node", "basou", "protocol", ...args]);
+  }
+
+  it("takes the tool as a positional argument, with --target still replacing the path", async () => {
+    const codexDir = join(dir, "codex");
+    await mkdir(codexDir);
+    const codexTarget = join(codexDir, "AGENTS.md");
+    const out = captureStdout();
+    await parse("sync", "codex", "--config", configPath, "--target", codexTarget);
+    expect(joinCalls(out)).toContain("in the global Codex AGENTS.md");
+    expect(await readFile(codexTarget, "utf8")).toContain(PROTOCOL_START);
+
+    await parse("unsync", "codex", "--target", codexTarget);
+    expect(joinCalls(out)).toContain(
+      "Removed the basou:protocols block from the global Codex AGENTS.md.",
+    );
+  });
+
+  it("exits 1 for an unknown tool, naming the tools", async () => {
+    const err = captureStderr();
+    captureStdout();
+    await parse("sync", "cursor", "--config", configPath, "--target", targetPath);
+    expect(process.exitCode).toBe(1);
+    expect(joinCalls(err)).toContain(
+      "Unknown protocol tool 'cursor'. Tools: claude (default), codex.",
+    );
+    await expect(stat(targetPath)).rejects.toThrow();
+  });
+});
+
+describe("protocol commands against each tool's fixed file (built CLI)", () => {
+  // Runs the built CLI with HOME set to a fresh directory, so the fixed paths
+  // resolve inside it: CI builds before it tests; locally run `pnpm -r build`
+  // first. No `.codex` folder is created here.
+  const distEntry = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "dist",
+    "index.js",
+  );
+  let home: string;
+
+  beforeEach(async () => {
+    home = await realpath(await mkdtemp(join(tmpdir(), "basou-protocol-home-")));
+    await mkdir(join(home, ".claude"));
+  });
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  async function cli(
+    ...args: string[]
+  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    const child = spawn(process.execPath, [distEntry, "protocol", ...args], {
+      env: { ...process.env, HOME: home },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    const [code] = (await once(child, "close")) as [number | null];
+    return { code, stdout, stderr };
+  }
+
+  it("sync codex refuses when ~/.codex does not exist, and does not write Claude Code's file instead", async () => {
+    const result = await cli("sync", "codex", "--config", configPath);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      "~/.codex does not exist, so Codex is not set up on this machine; nothing was written.",
+    );
+    expect(result.stderr).not.toContain(home);
+    await expect(stat(join(home, ".claude", "CLAUDE.md"))).rejects.toThrow();
+  });
+
+  it("unsync codex leaves the block in Claude Code's file alone", async () => {
+    expect((await cli("sync", "--config", configPath)).code).toBe(0);
+    const claudeFile = join(home, ".claude", "CLAUDE.md");
+    const before = await readFile(claudeFile, "utf8");
+
+    const result = await cli("unsync", "codex");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("No basou:protocols block found; nothing removed.");
+    expect(await readFile(claudeFile, "utf8")).toBe(before);
+  });
+
+  it("list with no tool reads both fixed files", async () => {
+    expect((await cli("sync", "--config", configPath)).code).toBe(0);
+    const result = await cli("list", "--config", configPath);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Block: installed in the global CLAUDE.md.");
+    expect(result.stdout).toContain("Codex block: not installed.");
+    expect(result.stdout).toContain("Codex Stop hook: not registered");
   });
 });

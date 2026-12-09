@@ -631,13 +631,13 @@ function decisionRecordedEvent(
 // --- file changes ---------------------------------------------------------
 
 /** The `item.type` of the record Codex writes when a patch was applied. */
-const FILE_CHANGE_ITEM = "FileChange";
+export const FILE_CHANGE_ITEM = "FileChange";
 
 /** The tool Codex applies a patch with. */
-const APPLY_PATCH_TOOL = "apply_patch";
+export const APPLY_PATCH_TOOL = "apply_patch";
 
 /** One file a `FileChange` record says the patch changed. */
-type FileChangeRead = {
+export type FileChangeRead = {
   path: string;
   changeType: "added" | "modified" | "deleted" | "renamed";
   /** For `renamed`, the path the file was moved from. */
@@ -653,7 +653,7 @@ type FileChangeRead = {
  * else is counted, not read: a record that is not `completed` may not have
  * changed what it lists.
  */
-function readFileChanges(item: Record<string, unknown>): {
+export function readFileChanges(item: Record<string, unknown>): {
   read: FileChangeRead[];
   unread: number;
 } {
@@ -683,7 +683,7 @@ function readFileChanges(item: Record<string, unknown>): {
 }
 
 /** How many entries of `names` are `name`. */
-function countName(names: ReadonlyArray<string>, name: string): number {
+export function countName(names: ReadonlyArray<string>, name: string): number {
   return names.reduce((n, entry) => (entry === name ? n + 1 : n), 0);
 }
 
@@ -707,7 +707,9 @@ function isObject(value: unknown): value is Record<string, unknown> {
  * and optional working directory. Returns `undefined` when the arguments are
  * not parseable or carry no `cmd`, so the caller can skip the call.
  */
-function readExecCommand(value: unknown): { cmd: string; workdir: string | undefined } | undefined {
+export function readExecCommand(
+  value: unknown,
+): { cmd: string; workdir: string | undefined } | undefined {
   const raw = readString(value);
   if (raw === undefined) return undefined;
   let parsed: unknown;
@@ -728,7 +730,7 @@ function readCallId(value: unknown, outputs: ReadonlyMap<string, string>): strin
 }
 
 /** Name of the custom tool whose `input` is a script (vs `apply_patch` etc.). */
-const SCRIPT_TOOL_NAME = "exec";
+export const SCRIPT_TOOL_NAME = "exec";
 
 /** Prefix of every tool call in a script; `tools.<name>(`. */
 const TOOL_CALL_PREFIX = "tools.";
@@ -745,10 +747,10 @@ const EXEC_TOOL = "exec_command";
  * credit the command to the session's directory — a directory it may not have
  * run in — or drop the evidence that it ran at all.
  */
-type ScriptedCommand = { cmd: string; workdir: string | null | undefined };
+export type ScriptedCommand = { cmd: string; workdir: string | null | undefined };
 
 /** What a script was found to do: its resolvable commands and how many tools it called at all. */
-type ScriptScan = {
+export type ScriptScan = {
   commands: ScriptedCommand[];
   /** Every `tools.<name>(` call site found at code level, exec or not. */
   toolCallCount: number;
@@ -790,7 +792,7 @@ type ScriptScan = {
  * Nothing here throws: a pathological script must cost one skipped record, never
  * the import.
  */
-function scanScript(script: string | undefined): ScriptScan {
+export function scanScript(script: string | undefined): ScriptScan {
   const scan: ScriptScan = { commands: [], toolCallCount: 0, toolNames: [] };
   if (script === undefined) return scan;
   try {

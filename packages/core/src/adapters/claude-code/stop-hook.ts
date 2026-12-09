@@ -92,8 +92,25 @@ const DRY_RUN_PUSH_PATTERN = /(?:^|[\n;&|(])\s*git\s+push\b[^\n;&|()]*?\s-(?:-dr
  * verb ({@link SHIP_ACT_PATTERN}) but rules out a dry-run push
  * ({@link DRY_RUN_PUSH_PATTERN}).
  */
-function isShipAct(command: string): boolean {
+export function isShipAct(command: string): boolean {
   return SHIP_ACT_PATTERN.test(command) && !DRY_RUN_PUSH_PATTERN.test(command);
+}
+
+/**
+ * Whether a shell command string runs one of basou's capture verbs
+ * ({@link CAPTURE_COMMAND_PATTERN}). Shared with the Codex reading, which
+ * applies the same rule to the commands a rollout records.
+ */
+export function isCaptureCommand(command: string): boolean {
+  return CAPTURE_COMMAND_PATTERN.test(command);
+}
+
+/**
+ * Whether a shell command string records a review ({@link REVIEW_RECORD_PATTERN}).
+ * Shared with the Codex reading, as {@link isCaptureCommand} is.
+ */
+export function isReviewRecordCommand(command: string): boolean {
+  return REVIEW_RECORD_PATTERN.test(command);
 }
 
 /**
@@ -265,7 +282,7 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
   let reviewed = false;
   // Ship acts and file edits in transcript order: the review gate counts the
   // edits that fall between two ship acts, so it needs where each one sits.
-  const acts: ReviewGateAct[] = [];
+  const acts: StopHookAct[] = [];
 
   for (const record of input.records) {
     if (readString(record.type) !== "assistant") continue;
@@ -288,21 +305,69 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
     }
   }
 
-  const decisionPointCount = countUncapturedDecisionPoints(input.records);
+  return decideStopHook(
+    {
+      commandCount,
+      fileCount,
+      decisionPointCount: countUncapturedDecisionPoints(input.records),
+      captured,
+      reviewed,
+      acts,
+      remindedShipIds: () => collectReviewReminderMarks(input.records, isToolBookkeeping),
+    },
+    minEdits,
+  );
+}
+
+/**
+ * What a session's record says, as the Stop hook's rules read it. Each tool
+ * reads its own record into this shape; {@link decideStopHook} then applies the
+ * same rules to either, so a Codex session and a Claude Code session owe the
+ * same reminders for the same work.
+ */
+export type StopHookSessionScan = StopHookCounts & {
+  /** A capture verb ran in the part of the session read. */
+  captured: boolean;
+  /** A `basou review record` ran in the part of the session read. */
+  reviewed: boolean;
+  /** Ship acts and file edits, in the order the session made them. */
+  acts: ReadonlyArray<StopHookAct>;
+  /**
+   * `fileCount` is the number of files git saw changed in the workspace's
+   * repositories since the session started, not the files the record names
+   * as edited. That count can include changes made by others, so the reminder
+   * says it in those words. Only a Codex reading sets it.
+   */
+  fileCountFromObservation?: boolean;
+  /**
+   * The ship ids earlier review reminders named. Called only when the session
+   * shipped something, since finding them means reading every record again.
+   */
+  remindedShipIds: () => ReadonlySet<string>;
+};
+
+/**
+ * Apply the Stop hook's rules to a scanned session: the capture verdict and,
+ * independently, the review verdict. The caller has already honoured the
+ * loop guard (`stop_hook_active`); nothing here reads a vendor's record.
+ */
+export function decideStopHook(
+  scan: StopHookSessionScan,
+  minEdits: number = DEFAULT_STOP_HOOK_MIN_EDITS,
+): StopHookEvaluation {
+  const { commandCount, fileCount, decisionPointCount } = scan;
   const counts: StopHookCounts = { commandCount, fileCount, decisionPointCount };
   // The review gate is independent of the capture outcome, so compute it once
   // and attach it to every post-scan return (e.g. a session can be
   // `already_captured` yet still owe a review).
   const review = evaluateReviewGate({
-    acts,
-    reviewed,
-    reminded: acts.some((act) => act.kind === "ship")
-      ? collectReviewReminderMarks(input.records)
-      : new Set(),
+    acts: scan.acts,
+    reviewed: scan.reviewed,
+    reminded: scan.acts.some((act) => act.kind === "ship") ? scan.remindedShipIds() : new Set(),
     minEdits,
   });
 
-  if (captured) {
+  if (scan.captured) {
     return { kind: "silent", reason: "already_captured", review, ...counts };
   }
   // Content-aware substantiveness: read-only Bash no longer counts. A session is
@@ -314,11 +379,16 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
     return { kind: "silent", reason: "not_substantive", review, ...counts };
   }
 
-  return { kind: "nudge", additionalContext: renderNudge(counts), review, ...counts };
+  return {
+    kind: "nudge",
+    additionalContext: renderNudge(counts, scan.fileCountFromObservation === true),
+    review,
+    ...counts,
+  };
 }
 
-/** A ship act or a file edit, as the review gate sees it, in transcript order. */
-type ReviewGateAct = { kind: "ship"; id: string | undefined } | { kind: "edit" };
+/** A ship act or a file edit, as the review gate sees it, in session order. */
+export type StopHookAct = { kind: "ship"; id: string | undefined } | { kind: "edit" };
 
 /**
  * Decide whether a finished turn warrants a review nudge. It is given once per
@@ -349,7 +419,7 @@ type ReviewGateAct = { kind: "ship"; id: string | undefined } | { kind: "edit" }
  * reason names the first unmet condition.
  */
 function evaluateReviewGate(input: {
-  acts: ReadonlyArray<ReviewGateAct>;
+  acts: ReadonlyArray<StopHookAct>;
   reviewed: boolean;
   reminded: ReadonlySet<string>;
   minEdits: number;
@@ -378,13 +448,17 @@ function evaluateReviewGate(input: {
 
 /**
  * The ids named by review-reminder marks in `records`. Every string in every
- * record but the tool's bookkeeping is searched, not one field of one record
+ * record but the ones `skip` names is searched, not one field of one record
  * type: the tool records a hook's output in more than one place and in an
  * undocumented shape, and a mark only counts when its id is a ship act's id,
- * which a mark from anywhere else cannot be. The bookkeeping left out is what
- * the agent was not shown (see {@link REVIEW_REMINDER_MARK}).
+ * which a mark from anywhere else cannot be. What a caller skips is its tool's
+ * bookkeeping, the records the agent was not shown (for Claude Code, see
+ * {@link REVIEW_REMINDER_MARK}).
  */
-function collectReviewReminderMarks(records: ReadonlyArray<ClaudeTranscriptRecord>): Set<string> {
+export function collectReviewReminderMarks(
+  records: ReadonlyArray<Record<string, unknown>>,
+  skip: (record: Record<string, unknown>) => boolean = () => false,
+): Set<string> {
   const ids = new Set<string>();
   const visit = (value: unknown, depth: number): void => {
     if (typeof value === "string") {
@@ -403,7 +477,7 @@ function collectReviewReminderMarks(records: ReadonlyArray<ClaudeTranscriptRecor
     }
   };
   for (const record of records) {
-    if (isToolBookkeeping(record)) continue;
+    if (skip(record)) continue;
     visit(record, 0);
   }
   return ids;
@@ -421,8 +495,11 @@ function isToolBookkeeping(record: ClaudeTranscriptRecord): boolean {
   return readString(record.attachment.type) === "hook_success";
 }
 
-/** A ship act's tool_use id, when a mark can carry it (see {@link MARKABLE_SHIP_ID}). */
-function markableShipId(value: unknown): string | undefined {
+/**
+ * A ship act's id (a Claude Code tool_use id, a Codex call id), when a mark can
+ * carry it (see {@link MARKABLE_SHIP_ID}).
+ */
+export function markableShipId(value: unknown): string | undefined {
   const id = readString(value);
   return id !== undefined && MARKABLE_SHIP_ID.test(id) ? id : undefined;
 }
@@ -432,21 +509,33 @@ function markableShipId(value: unknown): string | undefined {
  * user). The lead clause names only the signals that actually fired, so a nudge
  * triggered solely by a decision point does not misreport "edited 0 files".
  */
-function renderNudge(counts: StopHookCounts): string {
+function renderNudge(counts: StopHookCounts, fileCountFromObservation: boolean): string {
   const did: string[] = [];
   if (counts.commandCount > 0) {
     did.push(`ran ${counts.commandCount} ${counts.commandCount === 1 ? "command" : "commands"}`);
   }
-  if (counts.fileCount > 0) {
-    did.push(`edited ${counts.fileCount} ${counts.fileCount === 1 ? "file" : "files"}`);
-  }
+  const files = `${counts.fileCount} ${counts.fileCount === 1 ? "file" : "files"}`;
+  if (counts.fileCount > 0 && !fileCountFromObservation) did.push(`edited ${files}`);
   if (counts.decisionPointCount > 0) {
     const n = counts.decisionPointCount;
     did.push(`answered ${n} open-ended ${n === 1 ? "question" : "questions"}`);
   }
-  const summary = did.length > 0 ? did.join(", ") : "did substantive work";
+  // A count git observed is not this session's own claim: it is what changed
+  // in the repositories while the session ran, whoever changed it.
+  const lead =
+    did.length > 0
+      ? `This session ${did.join(", ")} but recorded no decisions or next step.`
+      : fileCountFromObservation
+        ? "This session recorded no decisions or next step."
+        : "This session did substantive work but recorded no decisions or next step.";
+  const observed = fileCountFromObservation
+    ? [
+        `Since it started, git shows ${files} changed in the workspace's repositories; changes made by others in that time are counted too.`,
+      ]
+    : [];
   return [
-    `This session ${summary} but recorded no decisions or next step.`,
+    lead,
+    ...observed,
     "If meaningful decisions were made (the chosen approach, rejected alternatives, and why) or there is a clear next step, capture them now so the next session can resume correctly:",
     '  - Decisions: run `basou decision capture` and pipe a JSON array (one object per decision; "title" and "kind" required, plus optional rationale/alternatives/rejected_reason/linked_files). "kind" names the vessel: "track" for an unfinished strategic direction that must resurface until closed, "decision" for a settled point-in-time call.',
     "  - Next step: pass what you would do next to `basou note` on stdin through a quoted heredoc, with the text on its own lines:",
