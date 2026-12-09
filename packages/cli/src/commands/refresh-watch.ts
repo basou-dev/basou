@@ -9,6 +9,7 @@ import {
   type BasouPaths,
   findErrorCode,
 } from "@basou/core";
+import { rolloutEncoding } from "../lib/codex-rollouts.js";
 import {
   type ImportOutcome,
   importClaudeCode,
@@ -28,13 +29,14 @@ export const MAX_WATCH_INTERVAL_SEC = 86_400;
 
 /** A file's change signature: a refresh is triggered when this moves. */
 type FileSig = { mtimeMs: number; size: number };
-/** Absolute `*.jsonl` path -> its {mtime, size} signature. */
+/** Absolute source log path (`*.jsonl`, or a compressed rollout) -> its {mtime, size} signature. */
 export type SourceLogScan = Map<string, FileSig>;
 
 /**
  * The native-log stores the importers read (Codex rollouts + Claude
  * transcripts), resolved from the context or the `~` defaults. These are the
- * directories the watcher polls -- a new session is a new/grown `*.jsonl` here.
+ * directories the watcher polls -- a new session is a new/grown `*.jsonl` here,
+ * and a rollout Codex compressed is a new `rollout-*.jsonl.zst`.
  */
 export function watchedRoots(ctx: ImportContext): string[] {
   return [
@@ -44,8 +46,9 @@ export function watchedRoots(ctx: ImportContext): string[] {
 }
 
 /**
- * Recursively collect a `{mtime, size}` signature of every `*.jsonl` under the
- * given roots, keyed by absolute path. A missing root contributes nothing (it
+ * Recursively collect a `{mtime, size}` signature of every `*.jsonl` and every
+ * compressed Codex rollout (`rollout-*.jsonl.zst`) under the given roots, keyed
+ * by absolute path: the files the importers read. A missing root contributes nothing (it
  * may appear later); a file that vanishes mid-walk is skipped. No file content
  * is read, so this is cheap to run every poll.
  */
@@ -65,7 +68,10 @@ export async function scanSourceLogs(roots: string[]): Promise<SourceLogScan> {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         await walk(full);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+      } else if (
+        entry.isFile() &&
+        (entry.name.endsWith(".jsonl") || rolloutEncoding(entry.name) === "compressed")
+      ) {
         try {
           const info = await stat(full);
           out.set(full, { mtimeMs: info.mtimeMs, size: info.size });

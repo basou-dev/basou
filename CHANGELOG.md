@@ -5,6 +5,23 @@ All notable changes to **basou** are recorded here. The project follows
 
 ## Unreleased
 
+### Added
+
+- **`basou import codex` and `basou refresh` say what the Codex sessions tree
+  held.** The import prints a `Codex rollouts:` line counting the rollouts
+  found, plain and compressed, how many started outside the source roots, and
+  how many in a directory below one, which are not imported either;
+  `basou refresh` prints the same on a `codex rollouts:` line. When a rollout
+  could not be read, does not open with a `session_meta` record naming a
+  session id and a cwd, or was recorded in a source root by a Codex newer
+  than the newest version basou was checked against (0.169.1), a line says so,
+  as the rollout format may have changed. Nothing stops. `basou import codex
+  --json` carries the counts as `rollouts` (`plain`, `compressed`,
+  `unreadable`, `unrecognized`, `outside_roots`, `below_roots`,
+  `newer_than_checked`, `newest_version`), and `basou refresh --json` as `rollouts` on the Codex
+  import's result, with the keys in camelCase. Before, nothing said how many
+  rollouts the import passed over, or why.
+
 ### Changed
 
 - **`docs/spec/generated-markdown.md` now describes open tracks and voided
@@ -53,6 +70,33 @@ All notable changes to **basou** are recorded here. The project follows
   shape of a timestamp, is part of each of them, so changing it moves the
   version and `$id` of every durable format that uses it, as the timestamp
   narrowing did. A rebuildable cache that uses it does not move.
+
+### Fixed
+
+- **`basou import codex` reads the rollouts Codex compressed.** Codex
+  replaces a rollout some days old with a zstd-compressed copy
+  (`rollout-*.jsonl.zst`), which the import did not see, so a session whose
+  rollout was compressed before the next import was never imported, and
+  `basou import codex --session <id>` said it was not found. A rollout is
+  read now in either form, the plain one when both are present. A compressed
+  one is decompressed in memory only, every zstd frame of it, and one cut
+  short is counted as unreadable rather than read in part. A session imported from a compressed rollout records the size it
+  decompresses to as `source.source_size_bytes`. Codex trims a rollout as it
+  compresses it, so a compressed rollout that decompresses smaller than its
+  session recorded is counted as already imported, not reported as shrunk;
+  one that decompresses larger is re-imported in place, as a grown rollout
+  is. Decompressing needs the zstd that Node.js has from 22.15. On an older
+  Node.js, which basou still supports, no compressed rollout is read: the
+  import and `basou refresh` count them as unreadable and say Node.js 22.15 or
+  later reads them. `basou refresh --watch` notices a newly compressed
+  rollout, and the capture coverage of `basou view --portfolio --check` counts
+  compressed rollouts as the import reads them.
+- **A Codex rollout that cannot be read is counted as unreadable.** Before,
+  the import skipped a rollout it could not open without a word, and the
+  capture coverage counted it as uncaptured. It is counted as unreadable now,
+  so the coverage withholds its verdict on it instead. When it is the one
+  `basou import codex --session <id>` asks for, the import fails, as it does
+  for one not found.
 
 ## 1.7.0 — 2026-12-07
 

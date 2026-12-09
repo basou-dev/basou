@@ -241,6 +241,16 @@ describe("scanSourceLogs / scansEqual", () => {
     expect([...scan.keys()][0]?.endsWith("rollout-c1.jsonl")).toBe(true);
   });
 
+  it("collects a compressed Codex rollout too, and no other compressed file", async () => {
+    const dir = join(getCodexRoot(), "2026", "05", "11");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "rollout-c2.jsonl.zst"), "compressed");
+    await writeFile(join(dir, "notes.zst"), "not a rollout");
+    await writeFile(join(dir, "rollout-c3.zst"), "not a rollout either");
+    const scan = await scanSourceLogs([getCodexRoot()]);
+    expect([...scan.keys()].map((k) => k.slice(dir.length + 1))).toEqual(["rollout-c2.jsonl.zst"]);
+  });
+
   it("treats a root that is a file (ENOTDIR) as empty, not an error", async () => {
     const file = join(getCodexRoot(), "not-a-dir");
     await writeFile(file, "x");

@@ -14,6 +14,7 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
+import * as zlib from "node:zlib";
 import {
   basouPaths,
   type ClaudeTranscriptRecord,
@@ -31,6 +32,8 @@ import {
   writeYamlFile,
 } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nodeZstd, type ZstdApi } from "../lib/codex-rollouts.js";
+import { FAKE_ZSTD, FAKE_ZSTD_BREAK, fakeZstdCompress } from "../lib/fake-zstd.js";
 import { doRunImportClaudeCode, doRunImportCodex, droppedFileChangesText } from "./import.js";
 import { doRunRefresh } from "./refresh.js";
 
@@ -2939,4 +2942,494 @@ describe("basou import claude-code: edits that failed or got no result", () => {
     expect(out?.dropped_file_changes_count).toBe(0);
     expect(await fileChangesOf(repo, sid)).toEqual(["ok.ts", "pending.ts"]);
   });
+});
+
+describe("basou import codex: compressed rollouts and what the sessions tree held", () => {
+  /** Two frames: the first record, then the rest, with the rest damaged. */
+  const damagedAfterFirstRecord = (body: Buffer): Buffer => {
+    const end = body.indexOf("\n") + 1;
+    return fakeZstdCompress(
+      body.subarray(0, end),
+      Buffer.concat([body.subarray(end), Buffer.from(FAKE_ZSTD_BREAK)]),
+    );
+  };
+
+  async function writeCompressedRollout(
+    sessionId: string,
+    records: Array<Record<string, unknown>>,
+    subdir = join("2026", "05", "10"),
+    encode: (input: Buffer) => Buffer = (body) => fakeZstdCompress(body),
+  ): Promise<Buffer> {
+    const dir = join(getCodexRoot(), subdir);
+    await mkdir(dir, { recursive: true });
+    const body = Buffer.from(records.map((r) => JSON.stringify(r)).join("\n"));
+    await writeFile(join(dir, `rollout-${sessionId}.jsonl.zst`), encode(body));
+    return body;
+  }
+
+  async function removePlainRollout(sessionId: string, subdir = join("2026", "05", "10")) {
+    await rm(join(getCodexRoot(), subdir, `rollout-${sessionId}.jsonl`));
+  }
+
+  /** Run `basou import codex` and keep what it printed. */
+  async function importCodex(
+    repo: string,
+    options: { json?: boolean; session?: string } = {},
+    zstd: ZstdApi | null = FAKE_ZSTD,
+  ): Promise<{ json: Record<string, unknown> | undefined; out: string[]; err: string[] }> {
+    const out: string[] = [];
+    const err: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      out.push(args.map((a) => String(a)).join(" "));
+    });
+    const error = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      err.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      await doRunImportCodex(
+        options.session !== undefined
+          ? { session: options.session, json: options.json === true }
+          : { all: true, json: options.json === true },
+        { cwd: repo, codexSessionsDir: getCodexRoot(), zstd },
+      );
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+    const json =
+      options.json === true
+        ? (out
+            .map((l) => {
+              try {
+                return JSON.parse(l) as Record<string, unknown>;
+              } catch {
+                return undefined;
+              }
+            })
+            .find((r) => r !== undefined && "imported_count" in r) ?? undefined)
+        : undefined;
+    return { json, out, err };
+  }
+
+  const commandsIn = async (repo: string, sid: string): Promise<number> =>
+    (await readEvents(repo, sid)).filter((e) => e.type === "command_executed").length;
+
+  it("imports a compressed rollout and records the size it decompresses to", async () => {
+    const repo = await setupInitedRepo();
+    const body = await writeCompressedRollout("codex-z", codexActionRollout(repo, "codex-z"));
+
+    const { json } = await importCodex(repo, { json: true });
+
+    expect(json?.imported_count).toBe(1);
+    const sid = (await listSessionDirs(repo))[0] as string;
+    const session = await readSession(repo, sid);
+    expect(session.session.source.external_id).toBe("codex-z");
+    expect(session.session.source.source_size_bytes).toBe(body.length);
+    expect(await commandsIn(repo, sid)).toBe(1);
+  });
+
+  it("leaves an imported session as it is when Codex compresses its rollout smaller", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-1", grownCodexRollout(repo, "codex-1"));
+    await importCodex(repo);
+    const sid = (await listSessionDirs(repo))[0] as string;
+    expect(await commandsIn(repo, sid)).toBe(2);
+
+    // Codex compresses the rollout and trims it as it does: it decompresses to
+    // fewer bytes than the import recorded.
+    await removePlainRollout("codex-1");
+    await writeCompressedRollout("codex-1", codexActionRollout(repo, "codex-1"));
+    const { json, err } = await importCodex(repo, { json: true });
+
+    expect(json?.skipped_decreased).toBe(0);
+    expect(json?.skipped_already_imported).toBe(1);
+    expect(json?.reimported_count).toBe(0);
+    expect(err.join("\n")).not.toContain("shrank");
+    expect(await listSessionDirs(repo)).toEqual([sid]);
+    expect(await commandsIn(repo, sid)).toBe(2);
+  });
+
+  it("counts a compressed rollout of the size it was imported at as unchanged", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-1", codexActionRollout(repo, "codex-1"));
+    await importCodex(repo);
+    await removePlainRollout("codex-1");
+    await writeCompressedRollout("codex-1", codexActionRollout(repo, "codex-1"));
+
+    const { json } = await importCodex(repo, { json: true });
+
+    expect(json?.skipped_already_imported).toBe(1);
+    expect(json?.skipped_decreased).toBe(0);
+    expect(json?.reimported_count).toBe(0);
+  });
+
+  it("re-imports in place a compressed rollout that decompresses larger than recorded", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-1", codexActionRollout(repo, "codex-1"));
+    await importCodex(repo);
+    const sid = (await listSessionDirs(repo))[0] as string;
+
+    await removePlainRollout("codex-1");
+    const body = await writeCompressedRollout("codex-1", grownCodexRollout(repo, "codex-1"));
+    const { json } = await importCodex(repo, { json: true });
+
+    expect(json?.reimported_count).toBe(1);
+    expect(await listSessionDirs(repo)).toEqual([sid]);
+    expect(await commandsIn(repo, sid)).toBe(2);
+    expect((await readSession(repo, sid)).session.source.source_size_bytes).toBe(body.length);
+  });
+
+  it("still reports a plain rollout that shrank", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-1", grownCodexRollout(repo, "codex-1"));
+    await importCodex(repo);
+    await writeRollout("codex-1", codexActionRollout(repo, "codex-1"));
+
+    const { json } = await importCodex(repo, { json: true });
+
+    expect(json?.skipped_decreased).toBe(1);
+  });
+
+  it("reads the plain rollout when its compressed copy is beside it", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-1", grownCodexRollout(repo, "codex-1"));
+    await writeCompressedRollout("codex-1", codexActionRollout(repo, "codex-1"));
+
+    const { json } = await importCodex(repo, { json: true });
+
+    expect(json?.imported_count).toBe(1);
+    expect(json?.rollouts).toMatchObject({ plain: 1, compressed: 0 });
+    const sid = (await listSessionDirs(repo))[0] as string;
+    expect(await commandsIn(repo, sid)).toBe(2);
+  });
+
+  it("counts what the sessions tree held, by kind", async () => {
+    const repo = await setupInitedRepo();
+    const [meta, ...rest] = codexActionRollout(repo, "codex-plain");
+    await writeRollout("codex-plain", [
+      { ...meta, payload: { ...(meta?.payload as object), cli_version: "0.169.1" } },
+      ...rest,
+    ]);
+    await writeCompressedRollout(
+      "codex-zst",
+      codexActionRollout(repo, "codex-zst"),
+      join("2026", "05", "11"),
+    );
+    await writeRollout(
+      "codex-other",
+      codexActionRollout("/some/other/project", "codex-other"),
+      join("2026", "05", "12"),
+    );
+    await writeRollout(
+      "codex-odd",
+      [{ type: "response_item", payload: { type: "reasoning" } }],
+      join("2026", "05", "13"),
+    );
+    // Started in a directory inside the source root: not imported, and not
+    // outside the roots either.
+    await writeRollout(
+      "codex-below",
+      codexActionRollout(join(repo, "packages", "cli"), "codex-below"),
+      join("2026", "05", "14"),
+    );
+
+    const { json } = await importCodex(repo, { json: true });
+    expect(json?.imported_count).toBe(2);
+    expect(json?.rollouts).toEqual({
+      plain: 4,
+      compressed: 1,
+      unreadable: 0,
+      unrecognized: 1,
+      outside_roots: 1,
+      below_roots: 1,
+      newer_than_checked: 0,
+      newest_version: "0.169.1",
+    });
+
+    const human = await importCodex(repo);
+    expect(human.out).toContain(
+      "Codex rollouts: 4 plain, 1 compressed (1 started outside the source roots and 1 in a directory below one)",
+    );
+    expect(human.err.join("\n")).toContain(
+      "Import: 1 rollout(s) do not open with a session_meta record naming a session id and a cwd",
+    );
+  });
+
+  it("says when a rollout in the source roots was recorded by a newer Codex than basou was checked against", async () => {
+    const repo = await setupInitedRepo();
+    const [meta, ...rest] = codexActionRollout(repo, "codex-new");
+    await writeRollout("codex-new", [
+      { ...meta, payload: { ...(meta?.payload as object), cli_version: "0.170.0" } },
+      ...rest,
+    ]);
+    // A newer Codex outside the source roots is not this workspace's to report.
+    const [otherMeta, ...otherRest] = codexActionRollout("/some/other/project", "codex-other");
+    await writeRollout(
+      "codex-other",
+      [
+        { ...otherMeta, payload: { ...(otherMeta?.payload as object), cli_version: "0.180.0" } },
+        ...otherRest,
+      ],
+      join("2026", "05", "11"),
+    );
+
+    const { json } = await importCodex(repo, { json: true });
+    expect(json?.imported_count).toBe(1);
+    expect(json?.rollouts).toMatchObject({ newer_than_checked: 1, newest_version: "0.170.0" });
+
+    const human = await importCodex(repo);
+    expect(human.err.join("\n")).toContain(
+      "Import: 1 rollout(s) in the source roots were recorded by a Codex newer than 0.169.1 (newest 0.170.0)",
+    );
+  });
+
+  it("counts a compressed rollout as unreadable on a Node.js without zstd, and says why", async () => {
+    const repo = await setupInitedRepo();
+    await writeCompressedRollout("codex-z", codexActionRollout(repo, "codex-z"));
+    await writeRollout("codex-1", codexActionRollout(repo, "codex-1"), join("2026", "05", "11"));
+
+    const { json } = await importCodex(repo, { json: true }, null);
+    expect(json?.imported_count).toBe(1);
+    expect(json?.rollouts).toMatchObject({
+      plain: 1,
+      compressed: 1,
+      unreadable: 1,
+      outside_roots: 0,
+    });
+    expect(json?.skipped_no_action).toBe(0);
+
+    const human = await importCodex(repo, {}, null);
+    expect(human.err.join("\n")).toContain(
+      "Import: 1 rollout(s) could not be read: this Node.js has no zstd to decompress them (Node.js 22.15 or later does)",
+    );
+  });
+
+  it("says a rollout could not be read before refusing a --session it may be", async () => {
+    const repo = await setupInitedRepo();
+    await writeCompressedRollout("codex-z", codexActionRollout(repo, "codex-z"));
+
+    let err: string[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      err.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      await expect(
+        doRunImportCodex(
+          { session: "codex-z" },
+          { cwd: repo, codexSessionsDir: getCodexRoot(), zstd: null },
+        ),
+      ).rejects.toThrow("Codex rollout not found for session id in project");
+    } finally {
+      error.mockRestore();
+    }
+    expect(err.join("\n")).toContain("could not be read");
+
+    err = [];
+    const { json } = await importCodex(repo, { json: true, session: "codex-z" });
+    expect(json?.imported_count).toBe(1);
+  });
+
+  it("leaves an imported session as it is when its rollout, now compressed, cannot be read here", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-1", grownCodexRollout(repo, "codex-1"));
+    await importCodex(repo);
+    const sid = (await listSessionDirs(repo))[0] as string;
+    await removePlainRollout("codex-1");
+    await writeCompressedRollout("codex-1", codexActionRollout(repo, "codex-1"));
+
+    const { json } = await importCodex(repo, { json: true }, null);
+
+    expect(json?.skipped_decreased).toBe(0);
+    expect(json?.reimported_count).toBe(0);
+    expect(json?.rollouts).toMatchObject({ unreadable: 1 });
+    expect(await commandsIn(repo, sid)).toBe(2);
+  });
+
+  it("counts a compressed rollout that will not decompress past its first record, and imports the rest", async () => {
+    const repo = await setupInitedRepo();
+    // Its first record decompresses, so it is found; the rest does not.
+    await writeCompressedRollout(
+      "codex-z",
+      codexActionRollout(repo, "codex-z"),
+      join("2026", "05", "10"),
+      damagedAfterFirstRecord,
+    );
+    await writeRollout("codex-1", codexActionRollout(repo, "codex-1"), join("2026", "05", "11"));
+
+    const { json } = await importCodex(repo, { json: true });
+
+    expect(json?.imported_count).toBe(1);
+    expect(json?.skipped_no_action).toBe(0);
+    expect(json?.skipped_already_imported).toBe(0);
+    expect(json?.rollouts).toMatchObject({ compressed: 1, unreadable: 1 });
+
+    // Already imported from its plain rollout, then compressed: measuring it
+    // fails too. The session is left as it is, counted once, as unreadable,
+    // and not also as already imported.
+    const sid = (await listSessionDirs(repo))[0] as string;
+    await removePlainRollout("codex-1", join("2026", "05", "11"));
+    await writeCompressedRollout(
+      "codex-1",
+      grownCodexRollout(repo, "codex-1"),
+      join("2026", "05", "11"),
+      damagedAfterFirstRecord,
+    );
+    const second = await importCodex(repo, { json: true });
+    expect(second.json?.reimported_count).toBe(0);
+    expect(second.json?.skipped_already_imported).toBe(0);
+    expect(second.json?.rollouts).toMatchObject({ compressed: 2, unreadable: 2 });
+    expect(await commandsIn(repo, sid)).toBe(1);
+  });
+
+  it("counts a compressed rollout cut short as unreadable, not as one whose format changed", async () => {
+    const repo = await setupInitedRepo();
+    const whole = fakeZstdCompress(
+      Buffer.from(
+        codexActionRollout(repo, "codex-z")
+          .map((r) => JSON.stringify(r))
+          .join("\n"),
+      ),
+    );
+    await writeCompressedRollout(
+      "codex-z",
+      codexActionRollout(repo, "codex-z"),
+      join("2026", "05", "10"),
+      () => whole.subarray(0, whole.length - 5),
+    );
+
+    const { json } = await importCodex(repo, { json: true });
+
+    expect(json?.imported_count).toBe(0);
+    expect(json?.rollouts).toMatchObject({ compressed: 1, unreadable: 1, unrecognized: 0 });
+  });
+
+  it("counts the whole sessions tree under --session too", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-1", codexActionRollout(repo, "codex-1"));
+    const [meta, ...rest] = codexActionRollout(repo, "codex-new");
+    await writeRollout(
+      "codex-new",
+      [{ ...meta, payload: { ...(meta?.payload as object), cli_version: "0.170.0" } }, ...rest],
+      join("2026", "05", "11"),
+    );
+    await writeCompressedRollout(
+      "codex-other",
+      codexActionRollout("/some/other/project", "codex-other"),
+      join("2026", "05", "12"),
+    );
+
+    const { json } = await importCodex(repo, { json: true, session: "codex-1" });
+
+    expect(json?.imported_count).toBe(1);
+    expect(json?.rollouts).toEqual({
+      plain: 2,
+      compressed: 1,
+      unreadable: 0,
+      unrecognized: 0,
+      outside_roots: 1,
+      below_roots: 0,
+      newer_than_checked: 1,
+      newest_version: "0.170.0",
+    });
+  });
+
+  it("fails a --session whose rollout is found but cannot be read, as one not found does", async () => {
+    const repo = await setupInitedRepo();
+    await writeCompressedRollout(
+      "codex-z",
+      codexActionRollout(repo, "codex-z"),
+      join("2026", "05", "10"),
+      damagedAfterFirstRecord,
+    );
+    const run = async (): Promise<string[]> => {
+      const err: string[] = [];
+      const error = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+        err.push(args.map((a) => String(a)).join(" "));
+      });
+      try {
+        await expect(
+          doRunImportCodex(
+            { session: "codex-z" },
+            { cwd: repo, codexSessionsDir: getCodexRoot(), zstd: FAKE_ZSTD },
+          ),
+        ).rejects.toThrow("Codex rollout for session id could not be read");
+      } finally {
+        error.mockRestore();
+      }
+      return err;
+    };
+
+    // Never imported: reading it fails.
+    expect((await run()).join("\n")).toContain("Import: 1 rollout(s) could not be read");
+    expect(await listSessionDirs(repo)).toEqual([]);
+
+    // Imported from its plain rollout, then compressed: measuring it fails.
+    await writeRollout("codex-1", codexActionRollout(repo, "codex-1"), join("2026", "05", "11"));
+    await importCodex(repo, { session: "codex-1" });
+    await removePlainRollout("codex-1", join("2026", "05", "11"));
+    await writeCompressedRollout(
+      "codex-1",
+      grownCodexRollout(repo, "codex-1"),
+      join("2026", "05", "11"),
+      damagedAfterFirstRecord,
+    );
+    const err: string[] = [];
+    const error = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      err.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      await expect(
+        doRunImportCodex(
+          { session: "codex-1" },
+          { cwd: repo, codexSessionsDir: getCodexRoot(), zstd: FAKE_ZSTD },
+        ),
+      ).rejects.toThrow("Codex rollout for session id could not be read");
+    } finally {
+      error.mockRestore();
+    }
+    expect(err.join("\n")).toContain("could not be read");
+  });
+
+  it.skipIf(nodeZstd() === null)(
+    "imports a rollout compressed with zstd on this Node.js",
+    async () => {
+      const compress = (zlib as unknown as Record<string, (input: Buffer) => Buffer>)
+        .zstdCompressSync as (input: Buffer) => Buffer;
+      const repo = await setupInitedRepo();
+      // In two frames, as zstd may write it: this Node.js's zstd alone would
+      // give back the first record only, and the session would have no action.
+      const body = await writeCompressedRollout(
+        "codex-z",
+        codexActionRollout(repo, "codex-z"),
+        join("2026", "05", "10"),
+        (input) => {
+          const end = input.indexOf("\n") + 1;
+          return Buffer.concat([compress(input.subarray(0, end)), compress(input.subarray(end))]);
+        },
+      );
+
+      // No codec injected: the import uses this Node.js's own zstd.
+      const out: string[] = [];
+      const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+        out.push(args.map((a) => String(a)).join(" "));
+      });
+      try {
+        await doRunImportCodex(
+          { all: true, json: true },
+          { cwd: repo, codexSessionsDir: getCodexRoot() },
+        );
+      } finally {
+        log.mockRestore();
+      }
+      const json = JSON.parse(out.find((l) => l.includes("imported_count")) as string) as Record<
+        string,
+        unknown
+      >;
+      expect(json.imported_count).toBe(1);
+      expect(json.rollouts).toMatchObject({ compressed: 1, unreadable: 0 });
+      const sid = (await listSessionDirs(repo))[0] as string;
+      expect((await readSession(repo, sid)).session.source.source_size_bytes).toBe(body.length);
+      expect(await commandsIn(repo, sid)).toBe(1);
+    },
+  );
 });

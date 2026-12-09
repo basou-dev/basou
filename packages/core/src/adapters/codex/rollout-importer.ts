@@ -47,8 +47,9 @@ export type CodexRolloutToPayloadOptions = {
    * Byte size of the source rollout that produced `records`, stored as
    * `session.source.source_size_bytes` so a later import can detect growth and
    * re-import the session. The caller passes the size of the buffer it actually
-   * read (an immutable snapshot of the parsed bytes), so the stored size always
-   * matches the imported content. Omitted => the field is not recorded.
+   * read (an immutable snapshot of the parsed bytes; for a compressed rollout,
+   * the bytes it decompressed to), so the stored size always matches the
+   * imported content. Omitted => the field is not recorded.
    */
   sourceSizeBytes?: number;
 };

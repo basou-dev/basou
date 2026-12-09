@@ -7,6 +7,7 @@ import {
   readManifest,
 } from "@basou/core";
 import { type Command, InvalidArgumentError } from "commander";
+import { describeRolloutCounts, nodeZstd, rolloutNotes } from "../lib/codex-rollouts.js";
 import { isVerbose, renderCliError } from "../lib/error-render.js";
 import { warnIfPositionNamesOtherWorkspaces } from "../lib/foreign-workspace-warn.js";
 import { warnIfObservationsRefused } from "../lib/observation-warn.js";
@@ -180,7 +181,7 @@ export async function doRunRefreshPortfolio(
       rollup.push({ label, path: ws.path, status: "ok", result });
       if (options.json !== true) {
         console.log(`\n## ${label} (${ws.path})`);
-        printRefreshSummary(result);
+        printRefreshSummary(result, zstdAvailableIn(ctx));
       }
       await warnPosition(paths, result, ctx);
     } catch (error: unknown) {
@@ -311,7 +312,7 @@ export async function doRunRefresh(
   if (options.json === true) {
     console.log(JSON.stringify(reported));
   } else {
-    printRefreshSummary(result);
+    printRefreshSummary(result, zstdAvailableIn(ctx));
     const line = await retiredChannelNotice(paths);
     if (line !== null) console.log(line);
   }
@@ -395,9 +396,35 @@ function describeImport(outcome: ImportOutcome): string {
   return `${outcome.adapter}: ${verb} ${parts.join(", ")}`;
 }
 
-export function printRefreshSummary(result: RefreshResult): void {
+/** Whether the Codex import this refresh ran could decompress a compressed rollout. */
+function zstdAvailableIn(ctx: RefreshContext): boolean {
+  return (ctx.zstd !== undefined ? ctx.zstd : nodeZstd()) !== null;
+}
+
+/**
+ * The Codex outcome's rollout counts and what needs saying about them, one
+ * line each; none for an outcome that carries no counts.
+ */
+function describeRollouts(outcome: ImportOutcome, zstdAvailable: boolean): string[] {
+  if (outcome.status !== "ran" || outcome.rollouts === undefined) return [];
+  return [
+    `${outcome.adapter} rollouts: ${describeRolloutCounts(outcome.rollouts)}`,
+    ...rolloutNotes(outcome.rollouts, zstdAvailable).map((note) => `${outcome.adapter}: ${note}`),
+  ];
+}
+
+/**
+ * Print the refresh summary. `zstdAvailable` is whether the Node.js the Codex
+ * import ran on has zstd, which decides how a rollout that could not be read is
+ * explained; it defaults to this Node.js's.
+ */
+export function printRefreshSummary(
+  result: RefreshResult,
+  zstdAvailable: boolean = nodeZstd() !== null,
+): void {
   console.log(describeImport(result.claudeCode));
   console.log(describeImport(result.codex));
+  for (const line of describeRollouts(result.codex, zstdAvailable)) console.log(line);
   if (result.handoff.status === "generated") {
     console.log(
       `handoff: regenerated (sessions: ${result.handoff.sessionCount}, decisions: ${result.handoff.decisionCount})`,

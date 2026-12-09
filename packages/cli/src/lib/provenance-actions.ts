@@ -19,6 +19,7 @@ import {
   type ReimportChange,
 } from "../commands/import.js";
 import { glanceDefaultBoard } from "./board-glance.js";
+import { type RolloutCounts, rolloutCountsFromJson } from "./codex-rollouts.js";
 import { rememberWrittenPosition } from "./foreign-workspace-warn.js";
 
 /**
@@ -67,6 +68,12 @@ export type ImportOutcome =
       skippedUnverifiable: number;
       eventTotal: number;
       dryRun: boolean;
+      /**
+       * Codex only: what the sessions tree held, by kind (plain, compressed,
+       * unreadable, unrecognized, outside the source roots, newer than the
+       * Codex basou was checked against). Absent on the Claude Code outcome.
+       */
+      rollouts?: RolloutCounts;
     }
   | { adapter: ImportAdapter; status: "skipped"; reason: string };
 
@@ -230,6 +237,8 @@ async function runImport(
       eventTotal: readCount(json.event_total),
       dryRun: json.dry_run === true,
     };
+    const rollouts = rolloutCountsFromJson(json.rollouts);
+    if (rollouts !== undefined && outcome.status === "ran") outcome.rollouts = rollouts;
     return noteReimportChange(outcome, reimportChange);
   } catch (error: unknown) {
     if (isMissingSourceDir(error)) {

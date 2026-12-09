@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import { basouPaths, createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { encodeProjectDir } from "../commands/import.js";
+import type { ZstdApi } from "./codex-rollouts.js";
+import { FAKE_ZSTD, fakeZstdCompress } from "./fake-zstd.js";
 import {
   type CoverageResult,
   checkPortfolioCoverage,
@@ -448,6 +450,85 @@ describe("checkPortfolioCoverage", () => {
 
     expect(result.logsScanned).toBe(0);
     expect(formatCoverageReport(result)[0]).toContain("nothing to check");
+  });
+
+  describe("compressed Codex rollouts", () => {
+    async function compressedRollout(sessionsRoot: string, id: string, cwd: string) {
+      const dir = join(sessionsRoot, "2026", "09", "08");
+      await mkdir(dir, { recursive: true });
+      const meta = { type: "session_meta", payload: { id, cwd } };
+      await writeFile(
+        join(dir, `rollout-${id}.jsonl.zst`),
+        fakeZstdCompress(`${JSON.stringify(meta)}\n`),
+      );
+    }
+
+    const runWith = (
+      ws: string,
+      claude: string,
+      codex: string,
+      zstd: ZstdApi | null,
+    ): Promise<CoverageResult> =>
+      checkPortfolioCoverage([wsEntry(ws)], {
+        claudeProjectsDir: claude,
+        codexSessionsDir: codex,
+        portfolioConfigPath: join(getParent(), "absent-portfolio.yaml"),
+        zstd,
+      });
+
+    it("attributes a compressed rollout by the cwd it decompresses to", async () => {
+      const root = getParent();
+      const ws = join(root, "ws");
+      await initWorkspace(ws, ["."]);
+      const claude = join(root, "claude");
+      const codex = join(root, "codex");
+      await compressedRollout(codex, "z1", ws);
+      await compressedRollout(codex, "z2", join(root, "stray"));
+
+      const r = await runWith(ws, claude, codex, FAKE_ZSTD);
+
+      expect(r.logsScanned).toBe(2);
+      expect(r.attributed).toBe(1);
+      expect(r.groups.map((g) => [g.cwd, g.logs])).toEqual([[join(root, "stray"), 1]]);
+      expect(r.unreadable).toBe(0);
+    });
+
+    it("counts a rollout once when Codex left its plain and compressed copies side by side", async () => {
+      const root = getParent();
+      const ws = join(root, "ws");
+      await initWorkspace(ws, ["."]);
+      const claude = join(root, "claude");
+      const codex = join(root, "codex");
+      await codexRollout(codex, "r1", ws);
+      const dir = join(codex, "2026", "09", "07");
+      await writeFile(
+        join(dir, "rollout-r1.jsonl.zst"),
+        fakeZstdCompress(
+          `${JSON.stringify({ type: "session_meta", payload: { id: "r1", cwd: ws } })}\n`,
+        ),
+      );
+
+      const r = await runWith(ws, claude, codex, FAKE_ZSTD);
+
+      expect(r.logsScanned).toBe(1);
+      expect(r.attributed).toBe(1);
+    });
+
+    it("withholds a verdict on a compressed rollout this Node.js cannot decompress", async () => {
+      const root = getParent();
+      const ws = join(root, "ws");
+      await initWorkspace(ws, ["."]);
+      const claude = join(root, "claude");
+      const codex = join(root, "codex");
+      await compressedRollout(codex, "z1", ws);
+
+      const r = await runWith(ws, claude, codex, null);
+
+      expect(r.logsScanned).toBe(1);
+      expect(r.unreadable).toBe(1);
+      expect(r.attributed).toBe(0);
+      expect(formatCoverageReport(r).join("\n")).not.toContain("Capture coverage: OK");
+    });
   });
 
   it("keeps logsScanned equal to its parts", async () => {

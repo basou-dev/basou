@@ -4,7 +4,15 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { basouPaths, displayPath, readManifest } from "@basou/core";
-import { encodeProjectDir, readRolloutMeta, resolveSourceRoots } from "../commands/import.js";
+import { encodeProjectDir, resolveSourceRoots } from "../commands/import.js";
+import {
+  inspectRollout,
+  nodeZstd,
+  onePerRollout,
+  type RolloutEncoding,
+  rolloutEncoding,
+  type ZstdApi,
+} from "./codex-rollouts.js";
 import { resolveBasouRootForCommand } from "./repo-root.js";
 import type { WorkspaceEntry } from "./view-server.js";
 
@@ -77,7 +85,10 @@ export type CoverageResult = {
    * not a usable `session_meta`). Uncaptured like the groups, just ungroupable.
    */
   unplaceable: number;
-  /** Logs that could not be read (permissions, vanished mid-scan) — verdict unknown. */
+  /**
+   * Logs that could not be read (permissions, vanished mid-scan, or a
+   * compressed rollout this Node.js has no zstd for): verdict unknown.
+   */
   unreadable: number;
   /** Adapter trees that were absent — nothing was scanned for them. */
   absentTrees: string[];
@@ -96,6 +107,11 @@ export type CoverageContext = {
    * `basou import` resolves it (defaults to `~/.basou/portfolio.yaml`).
    */
   portfolioConfigPath?: string;
+  /**
+   * The zstd functions a compressed rollout is read with (must match the
+   * importer's); `null` reads none. Defaults to the running Node.js's.
+   */
+  zstd?: ZstdApi | null;
 };
 
 /**
@@ -121,7 +137,7 @@ export function uncapturedTotal(result: CoverageResult): number {
  *
  * Every attribution decision runs through the importers' OWN guards, shared
  * rather than re-derived: {@link resolveSourceRoots} for the roots, {@link
- * readRolloutMeta} for a rollout's cwd, {@link encodeProjectDir} for which
+ * inspectRollout} for a rollout's cwd, {@link encodeProjectDir} for which
  * transcript directories the Claude importer will even list. Coverage claims
  * "import would not take this log", and that claim is only checkable while both
  * sides apply the same rules.
@@ -165,7 +181,10 @@ export async function checkPortfolioCoverage(
   else {
     // The Codex importer walks the whole sessions tree, so every rollout is
     // listed; its only guard is the `session_meta` shape, applied by the reader.
-    for (const file of codexFiles) await tally.add(file, "codex", codexRolloutCwd, true);
+    const zstd = ctx.zstd !== undefined ? ctx.zstd : nodeZstd();
+    for (const { file, encoding } of codexFiles) {
+      await tally.add(file, "codex", (f) => codexRolloutCwd(f, encoding, zstd), true);
+    }
   }
 
   return tally.finish(absentTrees, inertWorkspaces);
@@ -376,8 +395,14 @@ async function listClaudeTranscripts(projectsRoot: string): Promise<string[] | u
   return files.sort();
 }
 
-/** Every `rollout-*.jsonl` under the Codex sessions tree (date-nested), or undefined when absent. */
-async function listCodexRollouts(sessionsRoot: string): Promise<string[] | undefined> {
+/**
+ * Every rollout under the Codex sessions tree (date-nested), plain or
+ * compressed, one file per rollout as the importer lists them; or undefined
+ * when the tree is absent.
+ */
+async function listCodexRollouts(
+  sessionsRoot: string,
+): Promise<Array<{ file: string; encoding: RolloutEncoding }> | undefined> {
   const found: string[] = [];
   const walk = async (dir: string): Promise<void> => {
     let entries: Dirent[];
@@ -389,11 +414,7 @@ async function listCodexRollouts(sessionsRoot: string): Promise<string[] | undef
     for (const entry of entries) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) await walk(full);
-      else if (
-        entry.isFile() &&
-        entry.name.startsWith("rollout-") &&
-        entry.name.endsWith(".jsonl")
-      ) {
+      else if (entry.isFile() && rolloutEncoding(entry.name) !== undefined) {
         found.push(full);
       }
     }
@@ -404,7 +425,10 @@ async function listCodexRollouts(sessionsRoot: string): Promise<string[] | undef
     return undefined;
   }
   await walk(sessionsRoot);
-  return found.sort();
+  return onePerRollout(found.sort()).map((file) => ({
+    file,
+    encoding: rolloutEncoding(basename(file)) as RolloutEncoding,
+  }));
 }
 
 /**
@@ -443,18 +467,22 @@ async function claudeTranscriptCwd(file: string): Promise<string | undefined | n
 }
 
 /**
- * A Codex rollout's cwd, read through the importer's own {@link readRolloutMeta}
+ * A Codex rollout's cwd, read through the importer's own {@link inspectRollout}
  * so the guard is identical: the FIRST non-empty record must be a `session_meta`
  * carrying a non-empty `id` and `cwd`. Anything else is a rollout the Codex
  * import never treats as a candidate, and is reported as unplaceable rather
- * than attributed to whatever cwd happens to appear later in the file.
- *
- * `readRolloutMeta` swallows read errors, so an unreadable rollout arrives here
- * as `undefined` rather than `null`; it is counted as uncaptured either way.
+ * than attributed to whatever cwd happens to appear later in the file. A
+ * rollout that could not be read (a compressed one included, when this
+ * Node.js has no zstd) is `null`: the import cannot place it either.
  */
-async function codexRolloutCwd(file: string): Promise<string | undefined | null> {
-  const meta = await readRolloutMeta(file);
-  return meta === undefined ? undefined : meta.cwd;
+async function codexRolloutCwd(
+  file: string,
+  encoding: RolloutEncoding,
+  zstd: ZstdApi | null,
+): Promise<string | undefined | null> {
+  const meta = await inspectRollout(file, encoding, zstd);
+  if (meta.status === "unreadable") return null;
+  return meta.status === "ok" ? meta.cwd : undefined;
 }
 
 /** How many unattributed cwds to name before collapsing the rest into a count. */
