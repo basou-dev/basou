@@ -1,11 +1,12 @@
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ORIENTATION_END, ORIENTATION_START } from "@basou/core";
+import { ORIENTATION_END, ORIENTATION_START, PROTOCOL_START } from "@basou/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertNoMarkerLine, syncMarkerBlock } from "../lib/context-channel.js";
 import { doRunChannelClear, registerChannelCommand, runChannelClear } from "./channel.js";
+import { doRunProtocolSync } from "./protocol.js";
 
 let dir: string;
 let target: string;
@@ -149,5 +150,41 @@ describe("basou channel clear codex", () => {
     registerChannelCommand(program);
     const channel = program.commands.find((c) => c.name() === "channel");
     expect(channel?.commands.map((c) => c.name())).toEqual(["clear"]);
+  });
+});
+
+describe("basou channel clear codex beside a protocols block", () => {
+  async function syncProtocols(): Promise<void> {
+    const source = join(dir, "capture.md");
+    const config = join(dir, "protocols.yaml");
+    await writeFile(source, "Capture decisions.\n");
+    await writeFile(config, `protocols:\n  - source: ${source}\n`);
+    capture("log");
+    await doRunProtocolSync({ config, tool: "codex", target });
+    vi.restoreAllMocks();
+  }
+
+  it("removes only the orientation block, keeps the protocols block, and says so", async () => {
+    await syncOrientationChannel({ body: "# Orientation\n\nold position\n", target });
+    await syncProtocols();
+
+    const out = capture("log");
+    const result = await doRunChannelClear("codex", { target });
+    expect(result.removed).toBe(true);
+    const after = await readFile(target, "utf8");
+    expect(after).not.toContain(ORIENTATION_START);
+    expect(after).toContain(PROTOCOL_START);
+    expect(after).toContain("Capture decisions.");
+    expect(out.join("\n")).toContain("A basou:protocols block there, if any, is left as it is");
+  });
+
+  it("does not take a protocols block for an orientation block", async () => {
+    await syncProtocols();
+    const before = await readFile(target, "utf8");
+    const out = capture("log");
+    const result = await doRunChannelClear("codex", { target });
+    expect(result.removed).toBe(false);
+    expect(await readFile(target, "utf8")).toBe(before);
+    expect(out.join("\n")).toContain("carries no basou:orientation block");
   });
 });

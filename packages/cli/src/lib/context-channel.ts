@@ -13,15 +13,19 @@ import { assertNotSymlink, writeFileDurable } from "./durable-write.js";
 /**
  * The "context channel": basou renders marker-delimited managed blocks into the
  * files an AI coding tool auto-loads at session start. Today that is the
- * standing-protocol block in Claude Code's user-global CLAUDE.md (see
- * `protocols-config`). The orientation block that used to be rendered into
- * Codex's user-global AGENTS.md is retired: that file is read by every project's
- * Codex, so whatever one workspace wrote there sat in the context of every other
- * workspace's next session. A position now reaches Codex through its
- * SessionStart hook (`basou hook install codex`), which computes it from the
- * session's own cwd and stores nothing. What remains here for that face is the
- * ability to REMOVE a block an older basou left behind (`basou channel clear
- * codex`).
+ * standing-protocol block, in Claude Code's user-global CLAUDE.md (see
+ * `protocols-config`) and, when `basou protocol sync codex` is run, in Codex's
+ * user-global AGENTS.md. The protocols are the same text for every workspace,
+ * so a file every project reads is the right place for them.
+ *
+ * The orientation block that used to be rendered into Codex's user-global
+ * AGENTS.md is retired: that file is read by every project's Codex, so whatever
+ * one workspace wrote there sat in the context of every other workspace's next
+ * session. A position now reaches Codex through its SessionStart hook (`basou
+ * hook install codex`), which computes it from the session's own cwd and stores
+ * nothing. What remains here for that block is the ability to REMOVE one an
+ * older basou left behind (`basou channel clear codex`). The two blocks have
+ * different markers, so neither is ever taken for the other.
  *
  * Face paths are HARD-CODED, never config-driven, for the same reason the
  * protocol target is locked: a config-supplied path would let basou append to
@@ -30,9 +34,10 @@ import { assertNotSymlink, writeFileDurable } from "./durable-write.js";
 
 /**
  * Codex's user-global AGENTS.md. Codex auto-loads it at startup for every
- * project on the machine. basou no longer writes to it; the path is kept so
- * `basou channel clear codex` can remove an orientation block rendered there by
- * an earlier basou (0.39 or before).
+ * project on the machine. basou writes only the standing-protocol block there
+ * (`basou protocol sync codex`), never a workspace's position; `basou channel
+ * clear codex` removes an orientation block rendered there by an earlier basou
+ * (0.39 or before).
  */
 export const CODEX_TARGET_PATH = join(homedir(), ".codex", "AGENTS.md");
 

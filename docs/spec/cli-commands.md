@@ -46,8 +46,9 @@ basou decision gaps        # open decisions that no task carries
 
 # Hooks (handlers an AI tool runs at its own lifecycle points)
 basou hook install [claude|codex]    # register the Claude Code Stop + SessionStart hooks
-                                     #   (default) or the Codex SessionStart hook, once, in
-                                     #   the tool's user config
+                                     #   (default) or the Codex SessionStart hook (with
+                                     #   --stop, its Stop hook too), once, in the tool's
+                                     #   user config
 basou hook status [claude|codex]     # is it registered (codex: and has Codex trusted it yet)
 basou hook uninstall [claude|codex]
 basou hook stop | session-start      # the handlers themselves — the tool invokes them, not you
@@ -60,6 +61,9 @@ basou board guide          # print the steps an agent follows to judge and recor
 basou board init           # print a board.yaml to start a board from (writes nothing)
 
 # User-global context faces (files every project's AI tool auto-loads)
+basou protocol sync | list | unsync [claude|codex]
+                           # render the standing protocols into ~/.claude/CLAUDE.md
+                           #   (default) or ~/.codex/AGENTS.md; list reports both
 basou channel clear codex  # remove an orientation block an older basou left in ~/.codex/AGENTS.md
 ```
 
@@ -73,19 +77,34 @@ Two files an AI tool auto-loads at startup are **user-global**: they are read
 for **every** project on the machine, not just the workspace that wrote them.
 Whatever is in them is in the context of the next Codex / Claude Code session
 of any other workspace, including one whose work must never mix with this
-one's. basou therefore writes to exactly one of them, with one kind of content:
+one's. basou therefore writes one kind of content to them, and only when the
+operator syncs it: the operator's declared **standing protocols** (the
+BASOU:PROTOCOLS block). Protocols are operator-authored and global by design;
+keep workspace-specific facts — names, paths, positions — out of them, because
+every workspace's sessions read them.
 
-- `~/.claude/CLAUDE.md` — `basou protocol sync` renders the operator's declared
-  **standing protocols** (the BASOU:PROTOCOLS block). Protocols are
-  operator-authored and global by design; keep workspace-specific facts —
-  names, paths, positions — out of them, because every workspace's sessions
-  read them.
-- `~/.codex/AGENTS.md` — **nothing, from this release on.** Until 0.39 `basou refresh` and
-  `basou run codex` could render the workspace's orientation there (opt-in via
-  the now-retired `channels.codex`). That put one workspace's position in every
+- `~/.claude/CLAUDE.md` — `basou protocol sync` (the tool `claude`, the
+  default) renders the block here.
+- `~/.codex/AGENTS.md` — `basou protocol sync codex` renders the same block
+  here, and nothing else. Codex reads this file at the start of every session.
+  It refuses when `~/.codex` does not exist. Codex reads
+  `AGENTS.override.md` from the same folder instead of `AGENTS.md` when the
+  override holds text (an empty or blank one is passed over); while it does,
+  a Codex session does not read the block at its start (the Stop hook still
+  hands a running one an update), and `protocol list` says so. No
+  workspace's position is written here: until 0.39 `basou refresh` and `basou
+  run codex` could render the workspace's orientation there (opt-in via the
+  now-retired `channels.codex`), which put one workspace's position in every
   other workspace's Codex. `basou channel clear codex` removes a block an older
   basou left there, writing no `.basou-bak` (the block is being removed because
-  it should not be on the machine).
+  it should not be on the machine). The two blocks have different markers
+  (BASOU:ORIENTATION, BASOU:PROTOCOLS), so `channel clear` leaves the protocols
+  block as it is, and `hook install codex` and `hook status codex` do not take
+  it for a leftover.
+
+`sync`, `list` and `unsync` take the tool as a positional argument (`claude`
+or `codex`). `--target <path>` replaces the chosen tool's file for tests; it
+does not choose the tool.
 
 **Reaching a session that is already running.** The protocol block is read at
 SESSION START, so a protocol updated while a session runs never reaches that
@@ -93,7 +112,9 @@ session: the agent goes on following the text it read at the start, which is
 not disobedience — the new text simply never arrived. No SessionStart hook can
 close this, because it fires at the one moment the copy is already fresh. The
 Stop hook does: `basou hook stop` hands a running session the protocols when
-they changed after it started.
+they changed after it started. A Codex session is handed what was synced into
+`~/.codex/AGENTS.md`, the file it read at its start, once `basou hook install
+codex --stop` has registered the Codex Stop hook (see below).
 
 It delivers the protocol TEXT, not a pointer to it. basou is a read-only reader
 and cannot observe whether an agent re-read a file, so a "go re-read this"
@@ -120,9 +141,10 @@ block by hand: the hook hands no session a block whose text does not match its
 stamp (see below). A block written by an older basou carries no stamp, and
 nothing is claimed about it until the next sync.
 Delivery happens once per block STATE, not once per session: the hook finds its
-own earlier delivery in the transcript, where the tool records a hook's output,
-so a second update in one session — usually the correction of the first — still
-lands, and nothing new is written to disk.
+own earlier delivery in the transcript, where the tool records a hook's output
+(Codex records it in the rollout as a message in the user's place), so a second
+update in one session — usually the correction of the first — still lands, and
+nothing new is written to disk.
 
 **An edit made inside the block.** `protocol sync` regenerates everything
 between the markers and `protocol unsync` removes it, so an edit made inside
@@ -139,7 +161,8 @@ write -- it treats the block as one that may hold such an edit, and says it
 
 A sync or an unsync that would discard such text keeps the block as it was --
 the text between the markers, the markers excluded -- in
-`~/.claude/CLAUDE.md.basou-edited-<digest>` beside the file, where `<digest>`
+`<file>.basou-edited-<digest>` beside the file (`~/.claude/CLAUDE.md.basou-edited-<digest>`,
+or `~/.codex/AGENTS.md.basou-edited-<digest>`), where `<digest>`
 is 16 lowercase hex digits of the SHA-256 of that text, before it writes
 anything. The same text is kept once; a different text gets a file of its own;
 no file is overwritten, and a different file already at the name stops the
@@ -157,7 +180,11 @@ the text the stamp described. A session that started after the edit read the
 edited text at its start, and this hands it the synced set once.
 
 **What `protocol list` reports.** Besides the declared protocols, read-only and
-exiting as it always has:
+exiting as it always has, for each file it reports on: with no tool named, both
+-- Claude Code's, then Codex's, each of whose lines starts with `Codex` but
+the indented details under its block line; with a tool, or
+with `--target` alone (Claude Code's file, as before), that one. A Codex file
+that cannot be read is said to be so, and the listing goes on.
 
 - whether the block is installed, not installed, or its markers are malformed
   (sync and unsync refuse a malformed pair until it is fixed or removed);
@@ -174,6 +201,11 @@ exiting as it always has:
 - whether basou's Stop hook is registered in `~/.claude/settings.json`, read as
   `basou hook status` reads it. Without it, running sessions are never handed
   an update;
+- for Codex, whether basou's Stop hook is registered in `~/.codex/hooks.json`
+  in the blocking form (the only one whose message reaches a Codex session),
+  and whether Codex trusts it, read as `basou hook status codex` reads them,
+  and whether `AGENTS.override.md` beside the file holds text, so that Codex
+  reads it instead;
 - each kept copy of an edited block, and when it was kept.
 
 What list cannot show is what depends on a session -- when it started, whether
@@ -286,6 +318,49 @@ is reported as unknown. `basou run codex` says before launch when the hook is
 not registered or not trusted. Both `install` and `status` also say when
 `~/.codex/AGENTS.md` still carries an orientation block an earlier basou
 rendered, and name `basou channel clear codex`.
+
+**The Codex Stop hook.** `basou hook install codex --stop` also registers, in
+the same `~/.codex/hooks.json`, a Stop hook that runs `basou hook stop
+--block`; `--require-review` and `--min-edits <n>` pass through to it as for
+Claude Code. Without `--stop` the install registers the SessionStart hook
+alone, as before, and leaves a Stop hook already there as it is. `basou hook
+uninstall codex` removes both. The hook is always the blocking form: Codex
+takes a Stop hook's message only as a block, which holds the turn once. Codex
+shows the reason as a message in the user's place, so it opens with a line
+saying that it comes from basou's Stop hook, not from the user, and that the
+turn ends once the agent acts on it or stops.
+
+It applies Claude Code's rules to the Codex rollout. A session that changed at
+least `--min-edits` files (2 by default) or answered a `request_user_input`
+question in words other than its options, and ran no capture command, is
+reminded to record its decisions and next step. With `--require-review`, a
+session that shipped after enough edits and recorded no review is reminded
+once per ship. Protocols synced into `~/.codex/AGENTS.md` after the session
+started are handed to it once. The commands are the `exec_command` calls and
+the commands a scripted call runs, as the import reads them; the edits are the
+files each `completed` `FileChange` record lists (one per `apply_patch` call in
+a rollout that holds no such record); a reminder already given is found by its
+mark in the rollout. Codex alone also counts toward the capture reminder the
+files the git observation recorded as changed since the session started, the
+larger of the two counts, since a session that writes through the shell leaves
+only commands in its rollout. The observation covers the workspace's
+repositories, not the session alone: a file someone else changed in that time
+(the operator, another agent) is counted too, so a session that only read can
+be reminded, and when the observed count is the one used the reminder says
+that git shows the files changed rather than that the session edited them. The
+review reminder counts patched files only, as Claude Code's counts the edit
+tools: an observation has no order, so it cannot say which edits came before a
+ship. The order of the calls inside one script is not known either, so a ship
+a script makes is taken to follow every edit the same script made.
+
+Like the SessionStart hook, it speaks only for a workspace registered in
+`~/.basou/portfolio.yaml`, and says nothing elsewhere. It records the
+session's file changes through git against the baseline the SessionStart hook
+took, as in Claude Code. A session the desktop app runs on its own (Codex
+sends it with `transcript_path` null: drafting suggestions for a project,
+predicting the next message) is neither reminded nor observed. `basou hook
+status codex` reports the Stop hook, its mode, and whether Codex has trusted
+it; Codex records that trust apart from the SessionStart hook's.
 
 The face paths stay hard-coded: a configurable path would let basou append to
 arbitrary files.

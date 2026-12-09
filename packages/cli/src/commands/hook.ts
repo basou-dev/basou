@@ -11,16 +11,20 @@ import {
   type ClaudeTranscriptRecord,
   DEFAULT_STOP_HOOK_MIN_EDITS,
   defaultPortfolioConfigPath,
+  evaluateCodexStopHook,
   evaluateStopHook,
+  findBasouCodexStopHook,
   findBasouSessionStartHook,
   findBasouStopHookCommand,
   findClaudeSessionStartHooks,
   findUnrecognizedSessionStart,
   isClaudeSessionStartMalformed,
+  isCodexRollout,
   isProtocolUpdateDue,
   loadPortfolioConfig,
   ORIENTATION_END,
   ORIENTATION_START,
+  observedFilesOf,
   observedRepoRoots,
   observeSessionChanges,
   PROTOCOL_END,
@@ -32,18 +36,23 @@ import {
   protocolUpdateToken,
   readManifest,
   readMarkdownFile,
+  readSessionObservation,
   recordSessionBaseline,
   removeClaudeSessionStartHook,
+  removeCodexStopHook,
   removeSessionStartHook,
   removeStopHook,
   renderProtocolUpdate,
+  type StopHookEvaluation,
   transcriptStartedAt,
   upsertClaudeSessionStartHook,
+  upsertCodexStopHook,
   upsertSessionStartHook,
   upsertStopHook,
 } from "@basou/core";
 import type { Command } from "commander";
 import {
+  type CodexHookTrust,
   codexHookStateKey,
   commandHandlerFields,
   computeCodexHookIdentityHash,
@@ -130,6 +139,21 @@ export type HookStopContext = {
   stdout?: NodeJS.WritableStream;
   /** Path to the file the protocol block is rendered into. Injectable for tests. */
   protocolTargetPath?: string;
+  /**
+   * Path to the file the protocol block is rendered into for Codex
+   * (`~/.codex/AGENTS.md`), read when the transcript is a Codex rollout.
+   * Injectable for tests.
+   */
+  codexProtocolTargetPath?: string;
+  /**
+   * For a Codex session: `null` when its workspace is not one the operator
+   * registered (the hook then says nothing), otherwise how many files the git
+   * observation has recorded as changed in the workspace's repositories since
+   * it started (whoever changed them). Defaults to
+   * {@link codexSessionFromPayload}; tests inject one so a fake payload cannot
+   * reach the operator's real portfolio or store.
+   */
+  codexSession?: CodexStopSession;
   /** The operator's workspace registry (`~/.basou/portfolio.yaml`). Injectable for tests. */
   portfolioConfigPath?: string;
   /**
@@ -155,7 +179,7 @@ export type HookStopContext = {
  *
  * `install` / `uninstall` / `status` take an optional target: `claude`
  * (default — the Stop hook in `~/.claude/settings.json`) or `codex` (the
- * SessionStart hook in `~/.codex/hooks.json`).
+ * SessionStart hook in `~/.codex/hooks.json`, and with `--stop` the Stop hook).
  */
 import { BASOU_VERSION_LINE } from "../program.js";
 
@@ -227,14 +251,26 @@ export function registerHookCommand(program: Command): void {
         "baseline the Stop hook measures the session's file changes against; --no-session-start " +
         "leaves it out. Target `codex`: the SessionStart hook " +
         "in ~/.codex/hooks.json, which hands each Codex session the position of the workspace it " +
-        "was opened in. Codex asks you to review and trust a new hook once before it runs.",
+        "was opened in; --stop also registers the Stop hook there, always in the blocking form " +
+        "(Codex has no other way to hand a session a reminder). Codex asks you to review and " +
+        "trust a new hook once before it runs.",
     )
     .option(
       "--block",
-      "claude: register the blocking (opt-in enforcement) form instead of advisory",
+      "claude: register the blocking (opt-in enforcement) form instead of advisory (codex --stop is always blocking)",
     )
-    .option("--require-review", "claude: register with the opt-in review gate enabled")
-    .option("--min-edits <n>", "claude: pass a custom file-edit threshold to the registered hook")
+    .option(
+      "--require-review",
+      "claude, and codex with --stop: register with the opt-in review gate enabled",
+    )
+    .option(
+      "--min-edits <n>",
+      "claude, and codex with --stop: pass a custom file-edit threshold to the registered hook",
+    )
+    .option(
+      "--stop",
+      "codex: also register the Stop hook, which reminds a session in a registered workspace to record its decisions and next step",
+    )
     .option(
       "--no-session-start",
       "claude: register the Stop hook only, and leave any SessionStart hook as it is",
@@ -278,7 +314,7 @@ export function registerHookCommand(program: Command): void {
     .description(
       "Remove a basou hook, leaving other hooks intact. Target `claude` (default): the Stop hook " +
         "and the SessionStart hook in ~/.claude/settings.json. Target `codex`: the SessionStart " +
-        "hook in ~/.codex/hooks.json.",
+        "hook and the Stop hook in ~/.codex/hooks.json.",
     )
     .option("--settings <path>", "claude: override the settings.json path (intended for tests)")
     .option("--hooks <path>", "codex: override the hooks.json path (intended for tests)")
@@ -295,8 +331,8 @@ export function registerHookCommand(program: Command): void {
     .command("status [target]")
     .description(
       "Report whether a basou hook is registered. Target `claude` (default): the Stop hook and its " +
-        "mode, and the SessionStart hook. Target `codex`: the SessionStart hook, and whether Codex " +
-        "has trusted it yet.",
+        "mode, and the SessionStart hook. Target `codex`: the SessionStart hook and the Stop hook, " +
+        "and whether Codex has trusted each yet.",
     )
     .option("--settings <path>", "claude: override the settings.json path (intended for tests)")
     .option("--hooks <path>", "codex: override the hooks.json path (intended for tests)")
@@ -428,6 +464,27 @@ this covers the protocol delivery too, which carries no action to take -- with
 old. Either way the hook fails open: a bad payload or unreadable transcript
 exits cleanly with no output, and so does a reader that stops reading before
 the hook writes.
+
+Codex runs the same handler when it is registered with 'basou hook install
+codex --stop', which writes it into ~/.codex/hooks.json with --block: Codex
+takes a Stop hook's message only as a block, so that is the one form that
+reaches a Codex session. When the transcript is a Codex rollout, the same rules
+are applied to what the rollout records: the commands Codex ran, the files a
+completed patch changed (one edit per file), and free-form answers to Codex's
+questions. For the capture reminder Codex also counts the files the git
+observation recorded as changed since the session started, since a file Codex
+writes through the shell leaves only a command in the rollout. That count is
+of the workspace's repositories, not of the session: a change someone else made
+in that time is counted too, and when it is the count used the reminder says
+so rather than saying the session edited the files. The review reminder counts
+patch edits only, as it counts edit-tool edits only for Claude Code; a ship a
+script makes is taken to follow every edit the same script made. A
+Codex session is reminded only in a workspace registered in
+~/.basou/portfolio.yaml, its protocol updates come from the block in
+~/.codex/AGENTS.md ('basou protocol sync codex'), and the reminder opens with a
+line saying it is basou's, because the desktop app shows it in the user's
+place. A payload whose transcript_path is null (a session the desktop app runs
+for itself, which the user never sees) is neither reminded nor observed.
 `;
 
 /**
@@ -466,6 +523,16 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
   if (typeof payload !== "object" || payload === null) return;
   const fields = payload as Record<string, unknown>;
 
+  // Codex's desktop app runs sessions of its own that the user never sees (it
+  // drafts suggestions for a project, it predicts the next message) and runs the
+  // user's hooks in them too, with `transcript_path` null. Such a session is
+  // never imported and nothing clears what it leaves, and one may write with
+  // the app's connectors where nobody is watching: it is neither reminded nor
+  // observed. Checked BEFORE the observation below for that reason. Only an
+  // explicit null: Codex always sends the field, and Claude Code always sends
+  // a path.
+  if (fields.transcript_path === null) return;
+
   // Observe BEFORE every gate below, including the continuation-turn guard: the
   // gates decide whether the agent hears something, which has nothing to do
   // with whether the session changed files. A session whose last turn is a
@@ -490,12 +557,37 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
   }
 
   const records = parseTranscript(transcript);
-  const evaluation = evaluateStopHook({
-    records,
-    // stop_hook_active was already handled by the early return above.
-    stopHookActive: false,
-    ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
-  });
+  let evaluation: StopHookEvaluation;
+  let protocolTarget: string;
+  let lead: string | null = null;
+  if (isCodexRollout(records)) {
+    // A Codex session is reminded only in a workspace the operator registered,
+    // as the SessionStart hook speaks only for one: Codex runs the hook for
+    // every directory, and a reminder is a block there.
+    const session = await (ctx.codexSession ?? codexSessionFromPayload)(
+      fields,
+      ctx.portfolioConfigPath,
+    );
+    if (session === null) return;
+    evaluation = evaluateCodexStopHook({
+      records,
+      stopHookActive: false,
+      observedFileCount: session.observedFileCount,
+      ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
+    });
+    // The protocols a Codex session read at its start are the ones rendered
+    // into Codex's own file, so that is the block whose changes it is handed.
+    protocolTarget = ctx.codexProtocolTargetPath ?? DEFAULT_CODEX_FACE_PATH;
+    lead = CODEX_STOP_LEAD;
+  } else {
+    evaluation = evaluateStopHook({
+      records,
+      // stop_hook_active was already handled by the early return above.
+      stopHookActive: false,
+      ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
+    });
+    protocolTarget = ctx.protocolTargetPath ?? PROTOCOL_TARGET_PATH;
+  }
 
   // Compose the independent gates into one Stop response (a Stop hook emits at
   // most one). The capture nudge always participates; the review nudge only
@@ -510,7 +602,7 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
   // before the reminders that follow from it.
   const protocolUpdate = await evaluateProtocolUpdateGate({
     transcriptPath,
-    target: ctx.protocolTargetPath ?? PROTOCOL_TARGET_PATH,
+    target: protocolTarget,
   });
 
   const parts: string[] = [];
@@ -520,7 +612,7 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
     parts.push(evaluation.review.additionalContext);
   }
   if (parts.length === 0) return;
-  const reason = parts.join("\n\n");
+  const reason = (lead === null ? parts : [lead, ...parts]).join("\n\n");
 
   // Default (advisory): a non-blocking reminder the agent may act on next turn
   // or ignore. Opt-in (--block): hold the agent in-turn so it acts on the
@@ -540,6 +632,51 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
           },
         });
   write(`${payloadJson}\n`);
+}
+
+/**
+ * What a Codex session's reminder opens with. The desktop app shows a Stop
+ * hook's reason as a message in the user's place, so whoever reads it -- the
+ * operator as much as the agent -- learns where it came from and what ends it.
+ */
+export const CODEX_STOP_LEAD =
+  "[basou] This message is from basou's Stop hook ('basou hook install codex --stop'), not from the user. It holds the turn once: act on what it asks, or stop if there is nothing to record, and the turn ends.";
+
+/** See {@link HookStopContext.codexSession}. */
+export type CodexStopSession = (
+  fields: Record<string, unknown>,
+  portfolioConfigPath: string | undefined,
+) => Promise<{ observedFileCount: number } | null>;
+
+/**
+ * The production {@link CodexStopSession}: the workspace the payload's `cwd`
+ * resolves to must be registered in the operator's portfolio, and the count is
+ * of the files the git observation recorded for the payload's session id (the
+ * Stop pass that just ran refreshed it). A session the observation has no
+ * record of counts 0.
+ */
+async function codexSessionFromPayload(
+  fields: Record<string, unknown>,
+  portfolioConfigPath: string | undefined,
+): Promise<{ observedFileCount: number } | null> {
+  const cwd = typeof fields.cwd === "string" ? fields.cwd : "";
+  if (cwd.length === 0) return null;
+  const configPath = portfolioConfigPath ?? defaultPortfolioConfigPath();
+  let root: string;
+  try {
+    root = await resolveBasouRootForCommand(cwd, "hook stop", { portfolioConfigPath: configPath });
+  } catch {
+    return null;
+  }
+  if (!(await isRegisteredWorkspace(root, configPath))) return null;
+  const externalId = typeof fields.session_id === "string" ? fields.session_id : "";
+  if (externalId.length === 0) return { observedFileCount: 0 };
+  try {
+    const observation = await readSessionObservation(basouPaths(root).observations, externalId);
+    return { observedFileCount: observation === null ? 0 : observedFilesOf(observation).length };
+  } catch {
+    return { observedFileCount: 0 };
+  }
 }
 
 /**
@@ -1043,6 +1180,8 @@ type RawHookInstallOptions = {
   minEdits?: string;
   /** commander's `--no-session-start`: false when the flag is given. */
   sessionStart?: boolean;
+  /** codex: also register the Stop hook. */
+  stop?: boolean;
   settings?: string;
   /** codex: override the hooks.json path (tests). */
   hooks?: string;
@@ -1060,6 +1199,8 @@ export type HookInstallOptions = {
   minEdits?: number;
   /** claude: register the Stop hook only and leave SessionStart as it is. */
   noSessionStart?: boolean;
+  /** codex: also register the Stop hook. */
+  stop?: boolean;
   settings?: string;
   hooks?: string;
   codexConfig?: string;
@@ -1094,6 +1235,7 @@ function normalizeInstallOptions(raw: RawHookInstallOptions): HookInstallOptions
   if (raw.block === true) out.block = true;
   if (raw.requireReview === true) out.requireReview = true;
   if (raw.sessionStart === false) out.noSessionStart = true;
+  if (raw.stop === true) out.stop = true;
   if (raw.settings !== undefined) out.settings = raw.settings;
   if (raw.hooks !== undefined) out.hooks = raw.hooks;
   if (raw.codexConfig !== undefined) out.codexConfig = raw.codexConfig;
@@ -1379,6 +1521,32 @@ export async function isClaudeStopHookRegistered(
 ): Promise<boolean> {
   const { parsed } = await readSettings(settingsPath);
   return findBasouStopHookCommand(parsed) !== null;
+}
+
+/** basou's Codex Stop hook as `protocol list` reports it. */
+export type CodexStopHookState =
+  | { registered: false }
+  | { registered: true; blocking: boolean; trust: CodexHookTrust };
+
+/**
+ * Whether basou's Stop hook is registered in the Codex hooks.json, whether it
+ * is the blocking form (the only form whose message reaches a Codex session),
+ * and whether Codex has trusted it, read as `basou hook status codex` reads
+ * them. Throws when hooks.json cannot be read or is not valid JSON, so a caller
+ * that must not fail says it could not tell.
+ */
+export async function readCodexStopHookState(
+  hooksPath: string = DEFAULT_CODEX_HOOKS_PATH,
+  configPath?: string,
+): Promise<CodexStopHookState> {
+  const { parsed } = await readHooksFile(hooksPath);
+  const stop = findBasouCodexStopHook(parsed);
+  if (stop === null) return { registered: false };
+  return {
+    registered: true,
+    blocking: / --block\b/.test(stop.command),
+    trust: await codexHookTrustFor(hooksPath, stop, configPath, "stop"),
+  };
 }
 
 export async function runHookStatus(options: RawHookInstallOptions): Promise<void> {
@@ -1695,23 +1863,46 @@ export async function doRunCodexHookInstall(
 
   await assertNotSymlink(hooksPath);
   const { raw, parsed } = await readHooksFile(hooksPath);
-  const { hooksFile, action } = upsertSessionStartHook(parsed, command);
+  const sessionStart = upsertSessionStartHook(parsed, command);
+  // The Stop hook only when asked: without --stop the install is what it has
+  // always been, and a Stop hook already there is left as it is. Its command
+  // carries --block because Codex hands a Stop hook's message to the agent only
+  // as a block; the review gate and the threshold mean what they do for Claude.
+  const stop =
+    options.stop === true
+      ? upsertCodexStopHook(
+          sessionStart.hooksFile,
+          buildStopHookCommand({
+            cliEntry,
+            block: true,
+            ...(options.requireReview === true ? { requireReview: true } : {}),
+            ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
+          }),
+        )
+      : null;
+  const hooksFile = stop?.hooksFile ?? sessionStart.hooksFile;
   const newBody = `${JSON.stringify(hooksFile, null, 2)}\n`;
+  const parts: CodexInstallPart[] = [{ name: "SessionStart hook", action: sessionStart.action }];
+  if (stop !== null) {
+    parts.push({
+      name: "Stop hook",
+      action: stop.action,
+      mode: describeHookMode({ block: true, review: options.requireReview === true }),
+    });
+  }
 
   // `unchanged` means the installed handler already carries the canonical
   // fields — Codex's trust hash is unaffected — so nothing is written even when
   // the file's formatting differs from what basou would emit: a reformat would
   // take a backup and announce an update the operator would then be told to
   // re-trust, for a hook Codex still trusts.
-  if (action === "unchanged" || (raw !== null && newBody === raw)) {
-    console.log("The basou Codex SessionStart hook is already registered; no change.");
+  if (parts.every((part) => part.action === "unchanged") || (raw !== null && newBody === raw)) {
+    for (const part of parts) console.log(describeCodexInstallPart(part, "unchanged", hooksPath));
     await reportCodexHookState(hooksPath, hooksFile, options);
     return;
   }
   if (options.dryRun === true) {
-    console.log(
-      `[dry-run] Would ${action === "installed" ? "install" : "update"} the basou Codex SessionStart hook in ${hooksPath}.`,
-    );
+    for (const part of parts) console.log(describeCodexInstallPart(part, "dry-run", hooksPath));
     return;
   }
 
@@ -1723,15 +1914,41 @@ export async function doRunCodexHookInstall(
   }
   await backupSettingsOnce(hooksPath, raw);
   await writeFileDurable(hooksPath, newBody);
-  console.log(
-    `${action === "installed" ? "Installed" : "Updated"} the basou Codex SessionStart hook in ${hooksPath}.`,
-  );
+  for (const part of parts) console.log(describeCodexInstallPart(part, "written", hooksPath));
   await reportCodexHookState(hooksPath, hooksFile, options);
+}
+
+/** One handler a Codex install registers, and what the install did to it. */
+type CodexInstallPart = {
+  name: "SessionStart hook" | "Stop hook";
+  action: "installed" | "updated" | "unchanged";
+  /** For the Stop hook, the mode it is registered in. */
+  mode?: string;
+};
+
+/**
+ * The line a Codex install prints for one handler. `phase` is `unchanged`
+ * when nothing is written at all, `dry-run` for a preview, `written` after the
+ * write.
+ */
+function describeCodexInstallPart(
+  part: CodexInstallPart,
+  phase: "unchanged" | "dry-run" | "written",
+  hooksPath: string,
+): string {
+  const mode = part.mode !== undefined ? ` (${part.mode})` : "";
+  if (phase === "unchanged" || part.action === "unchanged") {
+    return `The basou Codex ${part.name} is already registered${mode}; no change.`;
+  }
+  if (phase === "dry-run") {
+    return `[dry-run] Would ${part.action === "installed" ? "install" : "update"} the basou Codex ${part.name}${mode} in ${hooksPath}.`;
+  }
+  return `${part.action === "installed" ? "Installed" : "Updated"} the basou Codex ${part.name}${mode} in ${hooksPath}.`;
 }
 
 /**
  * What the operator needs to know right after an install or on `status`: has
- * Codex trusted this exact handler yet (a new or changed hook is skipped until
+ * Codex trusted each exact handler yet (a new or changed hook is skipped until
  * reviewed, silently under non-interactive `codex exec`), and does the
  * user-global face still carry a block an earlier basou left there.
  */
@@ -1740,12 +1957,20 @@ async function reportCodexHookState(
   hooksFile: unknown,
   options: HookInstallOptions,
 ): Promise<void> {
-  const location = findBasouSessionStartHook(hooksFile);
-  if (location !== null) {
-    const trust = await codexHookTrustFor(hooksPath, location, options.codexConfig);
+  let reviewPending = false;
+  const sessionStart = findBasouSessionStartHook(hooksFile);
+  if (sessionStart !== null) {
+    const trust = await codexHookTrustFor(hooksPath, sessionStart, options.codexConfig);
     console.log(`Codex trust: ${describeCodexHookTrust(trust)}.`);
-    if (trust.status === "untrusted" || trust.status === "modified") console.log(CODEX_TRUST_NOTE);
+    if (trust.status === "untrusted" || trust.status === "modified") reviewPending = true;
   }
+  const stop = findBasouCodexStopHook(hooksFile);
+  if (stop !== null) {
+    const trust = await codexHookTrustFor(hooksPath, stop, options.codexConfig, "stop");
+    console.log(`Codex trust (Stop hook): ${describeCodexHookTrust(trust)}.`);
+    if (trust.status === "untrusted" || trust.status === "modified") reviewPending = true;
+  }
+  if (reviewPending) console.log(CODEX_TRUST_NOTE);
   const facePath = options.codexFace ?? DEFAULT_CODEX_FACE_PATH;
   if (await faceHasLeftoverOrientationBlock(facePath)) {
     console.log(LEFTOVER_FACE_NOTE(options.codexFace ?? "~/.codex/AGENTS.md"));
@@ -1770,15 +1995,22 @@ export async function doRunCodexHookUninstall(options: HookInstallOptions): Prom
     console.log("No hooks.json; nothing to remove.");
     return;
   }
-  const { hooksFile, action } = removeSessionStartHook(parsed);
-  if (action === "absent") {
-    console.log("No basou Codex SessionStart hook found; nothing removed.");
+  const sessionStart = removeSessionStartHook(parsed);
+  const stop = removeCodexStopHook(sessionStart.hooksFile);
+  if (sessionStart.action === "absent" && stop.action === "absent") {
+    console.log("No basou Codex SessionStart hook or Stop hook found; nothing removed.");
     return;
   }
-  const newBody = `${JSON.stringify(hooksFile, null, 2)}\n`;
+  const newBody = `${JSON.stringify(stop.hooksFile, null, 2)}\n`;
+  const removedNames = [
+    ...(sessionStart.action === "removed" ? ["SessionStart hook"] : []),
+    ...(stop.action === "removed" ? ["Stop hook"] : []),
+  ];
 
   if (options.dryRun === true) {
-    console.log("[dry-run] Would remove the basou Codex SessionStart hook from hooks.json.");
+    for (const name of removedNames) {
+      console.log(`[dry-run] Would remove the basou Codex ${name} from hooks.json.`);
+    }
     return;
   }
   const recheck = await readHooksFile(hooksPath);
@@ -1789,7 +2021,9 @@ export async function doRunCodexHookUninstall(options: HookInstallOptions): Prom
   }
   await backupSettingsOnce(hooksPath, raw);
   await writeFileDurable(hooksPath, newBody);
-  console.log("Removed the basou Codex SessionStart hook from hooks.json.");
+  for (const name of removedNames) {
+    console.log(`Removed the basou Codex ${name} from hooks.json.`);
+  }
 }
 
 export async function runCodexHookStatus(options: RawHookInstallOptions): Promise<void> {
@@ -1809,27 +2043,44 @@ export async function doRunCodexHookStatus(options: HookInstallOptions): Promise
     console.log(
       "basou Codex SessionStart hook: not registered. Run 'basou hook install codex' to register it.",
     );
-    const facePath = options.codexFace ?? DEFAULT_CODEX_FACE_PATH;
-    if (await faceHasLeftoverOrientationBlock(facePath)) {
-      console.log(LEFTOVER_FACE_NOTE(options.codexFace ?? "~/.codex/AGENTS.md"));
-    }
-    return;
+  } else {
+    const matcher = location.matcher ?? "(every source)";
+    console.log(
+      `basou Codex SessionStart hook: registered in ${hooksPath} (matcher: ${matcher}); speaks only for workspaces registered in ~/.basou/portfolio.yaml.`,
+    );
+    // The Codex handler carries the same fail-open wrapper as the Claude Stop
+    // hook and the same silence, and it is the more consequential of the two:
+    // this is the channel where a build too old to parse a newer event drops it
+    // line by line. Whatever the Stop hook is asked, ask this one too.
+    await reportHookEntryBuild(location.command);
   }
-  const matcher = location.matcher ?? "(every source)";
-  console.log(
-    `basou Codex SessionStart hook: registered in ${hooksPath} (matcher: ${matcher}); speaks only for workspaces registered in ~/.basou/portfolio.yaml.`,
-  );
-  // The Codex handler carries the same fail-open wrapper as the Claude Stop
-  // hook and the same silence, and it is the more consequential of the two:
-  // this is the channel where a build too old to parse a newer event drops it
-  // line by line. Whatever the Stop hook is asked, ask this one too.
-  await reportHookEntryBuild(location.command);
+  const stop = findBasouCodexStopHook(parsed);
+  if (stop === null) {
+    console.log(
+      "basou Codex Stop hook: not registered (optional). 'basou hook install codex --stop' registers it, to remind a Codex session to record its decisions and next step.",
+    );
+  } else {
+    const mode = describeHookMode({
+      block: / --block\b/.test(stop.command),
+      review: / --require-review\b/.test(stop.command),
+    });
+    console.log(
+      `basou Codex Stop hook: registered in ${hooksPath}, ${mode}; speaks only for workspaces registered in ~/.basou/portfolio.yaml.`,
+    );
+    if (!/ --block\b/.test(stop.command)) {
+      console.log(
+        "  note: without --block its reminder never reaches a Codex session (Codex takes a Stop hook's message only as a block). 'basou hook install codex --stop' registers it with --block.",
+      );
+    }
+  }
   await reportCodexHookState(hooksPath, parsed, options);
 }
 
 /**
- * Codex's own verdict on the installed handler, read from `config.toml` and
+ * Codex's own verdict on an installed handler, read from `config.toml` and
  * compared against the hash Codex would compute for what is in hooks.json.
+ * `eventKey` is the event's key in Codex's trust record: `session_start` for
+ * the SessionStart hook, `stop` for the Stop hook.
  * Never throws: an unreadable config or a handler shape the hash cannot cover
  * reports `unknown` with the reason.
  */
@@ -1842,6 +2093,7 @@ export async function codexHookTrustFor(
     handler: Record<string, unknown>;
   },
   configPath: string | undefined,
+  eventKey: "session_start" | "stop" = "session_start",
 ): Promise<ReturnType<typeof judgeCodexHookTrust>> {
   const fields = commandHandlerFields(location.handler);
   if (fields === null)
@@ -1858,15 +2110,10 @@ export async function codexHookTrustFor(
       detail: `could not read ${configPath ?? DEFAULT_CODEX_CONFIG_PATH}`,
     };
   }
-  const key = codexHookStateKey(
-    hooksPath,
-    "session_start",
-    location.groupIndex,
-    location.handlerIndex,
-  );
+  const key = codexHookStateKey(hooksPath, eventKey, location.groupIndex, location.handlerIndex);
   const state = readCodexHookState(configToml, key);
   const current = computeCodexHookIdentityHash({
-    eventKey: "session_start",
+    eventKey,
     matcher: location.matcher,
     handler: fields,
   });

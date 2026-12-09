@@ -64,6 +64,58 @@ All notable changes to **basou** are recorded here. The project follows
   anyone else changed or committed in the same repository meanwhile (the
   operator, a Claude Code session) is in it too (`docs/spec/schemas.md`
   §5.2).
+- **`basou hook install codex --stop` registers a Codex Stop hook.** It runs
+  `basou hook stop --block` from `~/.codex/hooks.json`, beside the SessionStart
+  hook, and reminds a Codex session to record its decisions and next step as
+  the Claude Code Stop hook does: a session that changed at least
+  `--min-edits` files (2 by default) or answered a `request_user_input`
+  question in words other than its options, and ran no capture command.
+  `--require-review` and `--min-edits` pass through to it. It is always the
+  blocking form, since Codex takes a Stop hook's message only as a block, and
+  the message opens with a line saying it comes from basou's Stop hook, not
+  from the user. The rollout is read as the import reads it: commands, the
+  files each `completed` `FileChange` lists, and the free-form answers. A
+  review reminder is given once per ship, found again by its mark in the
+  rollout, where Codex records what the hook said. Codex alone also counts
+  toward the capture reminder the files the git observation recorded as
+  changed since the session started, since a session that writes through the
+  shell leaves only commands in its rollout. That count covers the workspace's
+  repositories, so a change someone else made in that time is counted too and
+  a session that only read can be reminded; the reminder then says git shows
+  the files changed, not that the session edited them. The review reminder
+  counts patched files only, and a ship a script makes is taken to follow the
+  edits the same script made. Protocols
+  synced into `~/.codex/AGENTS.md` after a session started are handed to it
+  once. The hook speaks only for a workspace registered in
+  `~/.basou/portfolio.yaml`, records the session's file changes through git
+  as in Claude Code, and passes a session the desktop app runs on its own
+  (`transcript_path` null) without reminding or observing it. `basou hook
+  status codex` reports the Stop hook, its mode and whether Codex has trusted
+  it, and `basou hook uninstall codex` removes it with the SessionStart hook.
+  Codex asks you to review and trust the new hook once. Without `--stop`, the
+  install does what it did and leaves a Stop hook already there as it is.
+- **`basou protocol sync codex` renders the standing protocols into
+  `~/.codex/AGENTS.md`.** `basou protocol sync`, `list` and `unsync` take the
+  tool as a positional argument: `claude` (the default, `~/.claude/CLAUDE.md`,
+  as before) or `codex`. The block is the one Claude Code's file gets, so a
+  Codex session reads the same protocols at its start. `--target` still
+  replaces the file only, now of the tool chosen. `basou protocol list` with
+  no tool reports both files, Claude Code's first as before, then Codex's on
+  lines that start with `Codex` (the indented details under its block line
+  aside), with whether the Codex Stop hook is registered in the blocking form
+  and trusted; a tool, or `--target` alone (Claude Code's file), lists one. It
+  also says when `AGENTS.override.md` beside Codex's file holds text: Codex
+  then reads that file instead, so a Codex session does not read the block at
+  its start (checked against Codex 0.169.1, which passes over an empty or blank
+  override). `protocol sync codex` refuses when
+  `~/.codex` does not exist. `basou channel clear codex` leaves a protocols
+  block in the file as it is, and its message no longer says that nothing
+  basou wrote remains there. `docs/spec/schemas.md` §4.2 no longer says that
+  nothing renders into that file, and neither does the published
+  `manifest.schema.json` in the description of the retired `channels.codex`;
+  the description of `policies.confidential` there now names a future writer
+  of a workspace's provenance as the one that must consult it. Both are
+  descriptions only, so the schema keeps its `$id`.
 
 ### Changed
 

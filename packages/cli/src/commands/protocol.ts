@@ -1,8 +1,10 @@
 import { readFile, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   carryForwardProtocolStamp,
   type MarkerSection,
+  ORIENTATION_END,
+  ORIENTATION_START,
   PROTOCOL_END,
   PROTOCOL_START,
   type ProtocolStamp,
@@ -16,7 +18,13 @@ import {
   unstampedProtocolSectionsFrom,
 } from "@basou/core";
 import type { Command } from "commander";
-import { assertNoMarkerLine, removeMarkerBlock, syncMarkerBlock } from "../lib/context-channel.js";
+import { describeCodexHookTrust } from "../lib/codex-hook-trust.js";
+import {
+  assertNoMarkerLine,
+  CODEX_TARGET_PATH,
+  removeMarkerBlock,
+  syncMarkerBlock,
+} from "../lib/context-channel.js";
 import { assertNotSymlink } from "../lib/durable-write.js";
 import { isVerbose, renderCliError } from "../lib/error-render.js";
 import {
@@ -42,10 +50,16 @@ import {
   loadProtocolsConfig,
   type ProtocolEntry,
 } from "../lib/protocols-config.js";
-import { isClaudeStopHookRegistered } from "./hook.js";
+import {
+  type CodexStopHookState,
+  isClaudeStopHookRegistered,
+  readCodexStopHookState,
+} from "./hook.js";
 
 /** Marker pair that delimits the basou-managed protocol block in the target. */
 const PROTOCOL_MARKERS = { start: PROTOCOL_START, end: PROTOCOL_END };
+/** The retired orientation block's markers (see {@link readProtocolSources}). */
+const ORIENTATION_MARKERS = { start: ORIENTATION_START, end: ORIENTATION_END };
 
 /**
  * Note rendered at the top of the managed block so a reader knows not to edit
@@ -58,6 +72,8 @@ export const MANAGED_NOTE =
 
 export type ProtocolCommonOptions = {
   config?: string;
+  /** The tool whose file to write or report (`claude` or `codex`); see {@link ProtocolTool}. */
+  tool?: string;
   target?: string;
   verbose?: boolean;
 };
@@ -74,57 +90,133 @@ export type ProtocolSyncContext = {
 export type ProtocolListContext = {
   /** Override path to the Claude settings file the Stop hook is registered in. */
   claudeSettingsPath?: string;
+  /**
+   * Override the file a list reads for each tool when no `--target` is given
+   * (`--target` names one tool's file and lists that tool only).
+   */
+  claudeTargetPath?: string;
+  codexTargetPath?: string;
+  /** Override path to the Codex hooks.json the Codex Stop hook is registered in. */
+  codexHooksPath?: string;
+  /** Override path to the Codex config.toml that records whether Codex trusts that hook. */
+  codexConfigPath?: string;
 };
+
+/**
+ * The tools whose user-global instructions file can carry the protocol block.
+ * `claude` is the default when the tool is omitted, as it always was.
+ */
+export type ProtocolTool = "claude" | "codex";
+
+/**
+ * One tool's file and how the output names it. The paths are fixed, never read
+ * from a config, for the reason `protocols-config` gives: a config-supplied
+ * path would let basou append to arbitrary files. `--target` replaces the path
+ * of the tool chosen, and exists for tests.
+ */
+type ProtocolFace = {
+  tool: ProtocolTool;
+  defaultPath: string;
+  /** How a sentence names the file ("the global CLAUDE.md"). */
+  label: string;
+  /** The file's bare name, for the refusal to remove a malformed block. */
+  fileLabel: string;
+  /** What `protocol list` puts before "block:" and "Stop hook:" for this tool. */
+  listPrefix: string;
+};
+
+const FACES: Record<ProtocolTool, ProtocolFace> = {
+  claude: {
+    tool: "claude",
+    defaultPath: DEFAULT_TARGET_PATH,
+    label: "the global CLAUDE.md",
+    fileLabel: "CLAUDE.md",
+    listPrefix: "",
+  },
+  codex: {
+    tool: "codex",
+    defaultPath: CODEX_TARGET_PATH,
+    label: "the global Codex AGENTS.md",
+    fileLabel: "AGENTS.md",
+    listPrefix: "Codex ",
+  },
+};
+
+/** The face of the tool named on the command line. An unknown tool is a usage error. */
+function faceOf(tool: string | undefined): ProtocolFace {
+  const resolved = tool ?? "claude";
+  if (resolved !== "claude" && resolved !== "codex") {
+    throw new Error(`Unknown protocol tool '${tool}'. Tools: claude (default), codex.`);
+  }
+  return FACES[resolved];
+}
+
+/** Commander hands the positional separately; the run functions take it in the options. */
+function withTool<T extends ProtocolCommonOptions>(tool: string | undefined, opts: T): T {
+  return tool === undefined ? opts : { ...opts, tool };
+}
 
 /**
  * Wire `basou protocol` (sync / list / unsync) onto `program`. The command
  * renders operator-declared standing protocols into a marker-delimited block
- * inside the user-global Claude Code instructions file (~/.claude/CLAUDE.md),
- * which Claude Code auto-loads every session. It only ever touches the bytes
- * between the BASOU:PROTOCOLS markers; everything else in the file is preserved.
+ * inside a tool's user-global instructions file: Claude Code's ~/.claude/CLAUDE.md
+ * (the default) or Codex's ~/.codex/AGENTS.md, each read at the start of every
+ * session of that tool. It only ever touches the bytes between the
+ * BASOU:PROTOCOLS markers; everything else in the file is preserved.
  */
 export function registerProtocolCommand(program: Command): void {
   const protocol = program
     .command("protocol")
-    .description("Manage the basou-managed standing-protocol block in the global CLAUDE.md");
+    .description(
+      "Manage the basou-managed standing-protocol block in the global CLAUDE.md and the global Codex AGENTS.md",
+    );
+
+  const targetHelp =
+    "Override the chosen tool's file (intended for tests); it replaces the path only, and does not choose the tool";
 
   protocol
-    .command("sync")
+    .command("sync [tool]")
     .description(
-      "Render declared protocols into ~/.claude/CLAUDE.md (creates/updates the block). That file is user-global: " +
-        "Claude Code auto-loads it for every project on the machine, so what the protocols say is in the context of " +
-        "every workspace's sessions — keep workspace-specific facts out of them.",
+      "Render declared protocols into a tool's user-global instructions file (creates/updates the block). " +
+        "Tool `claude` (default): ~/.claude/CLAUDE.md, which Claude Code auto-loads for every project on the machine. " +
+        "Tool `codex`: ~/.codex/AGENTS.md, which Codex reads at the start of every session on the machine. " +
+        "Either way what the protocols say is in the context of every workspace's sessions — keep " +
+        "workspace-specific facts out of them.",
     )
     .option("--config <path>", "Path to protocols.yaml (default ~/.basou/protocols.yaml)")
-    .option("--target <path>", "Override the target file (intended for tests)")
+    .option("--target <path>", targetHelp)
     .option("--dry-run", "Print what would change without writing")
     .option("-v, --verbose", "Show error causes")
-    .action(async (opts: ProtocolSyncOptions) => {
-      await runProtocolSync(opts);
+    .action(async (tool: string | undefined, opts: ProtocolSyncOptions) => {
+      await runProtocolSync(withTool(tool, opts));
     });
 
   protocol
-    .command("list")
+    .command("list [tool]")
     .description(
       "List declared protocols and the block's state: whether it is installed, when its text last " +
         "changed, whether it holds an edit a sync would discard, whether the sources match it, " +
-        "and whether running sessions are handed updates",
+        "and whether running sessions are handed updates. With no tool, report both: `claude` " +
+        "(~/.claude/CLAUDE.md) and `codex` (~/.codex/AGENTS.md)",
     )
     .option("--config <path>", "Path to protocols.yaml (default ~/.basou/protocols.yaml)")
-    .option("--target <path>", "Override the target file (intended for tests)")
+    .option("--target <path>", `${targetHelp} (with no tool given, the tool is claude)`)
     .option("-v, --verbose", "Show error causes")
-    .action(async (opts: ProtocolCommonOptions) => {
-      await runProtocolList(opts);
+    .action(async (tool: string | undefined, opts: ProtocolCommonOptions) => {
+      await runProtocolList(withTool(tool, opts));
     });
 
   protocol
-    .command("unsync")
-    .description("Remove the basou-managed protocol block from the global CLAUDE.md")
-    .option("--target <path>", "Override the target file (intended for tests)")
+    .command("unsync [tool]")
+    .description(
+      "Remove the basou-managed protocol block from a tool's user-global instructions file. " +
+        "Tool `claude` (default): ~/.claude/CLAUDE.md. Tool `codex`: ~/.codex/AGENTS.md.",
+    )
+    .option("--target <path>", targetHelp)
     .option("--dry-run", "Print what would change without writing")
     .option("-v, --verbose", "Show error causes")
-    .action(async (opts: ProtocolSyncOptions) => {
-      await runProtocolUnsync(opts);
+    .action(async (tool: string | undefined, opts: ProtocolSyncOptions) => {
+      await runProtocolUnsync(withTool(tool, opts));
     });
 }
 
@@ -162,9 +254,16 @@ export async function runProtocolUnsync(options: ProtocolSyncOptions): Promise<v
  * Read each protocol source and refuse if a source body contains a marker line
  * (which would corrupt the managed block on the next parse). Returns the
  * entries paired with their file contents, in declared order.
+ *
+ * `face` is the file the text is about to be written to. Codex's file is also
+ * where an earlier basou rendered a workspace's orientation, and `hook install
+ * codex` and `hook status codex` take an orientation marker line anywhere in it
+ * for that block's leftover, which `channel clear codex` cannot then remove.
+ * So a source written there must not hold one of those lines either.
  */
 async function readProtocolSources(
   entries: ProtocolEntry[],
+  face?: ProtocolFace,
 ): Promise<{ entry: ProtocolEntry; content: string }[]> {
   const out: { entry: ProtocolEntry; content: string }[] = [];
   for (const entry of entries) {
@@ -181,6 +280,7 @@ async function readProtocolSources(
       throw new Error("Failed to read a protocol source file.", { cause: error });
     }
     assertNoMarkerLine(content, PROTOCOL_MARKERS);
+    if (face?.tool === "codex") assertNoMarkerLine(content, ORIENTATION_MARKERS);
     out.push({ entry, content });
   }
   return out;
@@ -353,17 +453,41 @@ async function remindKeptCopies(target: string, except: string | null): Promise<
   }
 }
 
+/**
+ * Refuse a sync into Codex's file when its folder does not exist, before
+ * anything is read or written. Codex creates ~/.codex when it is first set up,
+ * so a missing folder means there is no Codex here to read the block; writing
+ * would also fail on the folder with an error that names the absolute path.
+ */
+async function assertCodexFolder(target: string, overridden: boolean): Promise<void> {
+  try {
+    if ((await stat(dirname(target))).isDirectory()) return;
+  } catch (error: unknown) {
+    const code = error instanceof Error ? (error as { code?: string }).code : undefined;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      throw new Error("Failed to read the folder of the Codex AGENTS.md.", { cause: error });
+    }
+  }
+  throw new Error(
+    overridden
+      ? "The folder of the --target file does not exist; nothing was written."
+      : "~/.codex does not exist, so Codex is not set up on this machine; nothing was written.",
+  );
+}
+
 export async function doRunProtocolSync(
   options: ProtocolSyncOptions,
   ctx: ProtocolSyncContext = {},
 ): Promise<void> {
+  const face = faceOf(options.tool);
   const configPath = options.config ?? DEFAULT_PROTOCOLS_CONFIG_PATH;
   // Absolute once, so a kept copy's path is spelled the same wherever it is
   // derived or compared.
-  const target = resolve(options.target ?? DEFAULT_TARGET_PATH);
+  const target = resolve(options.target ?? face.defaultPath);
+  if (face.tool === "codex") await assertCodexFolder(target, options.target !== undefined);
 
   const entries = await loadProtocolsConfig(configPath);
-  const sources = await readProtocolSources(entries);
+  const sources = await readProtocolSources(entries, face);
   const sections = buildSections(sources);
 
   // One read of the target decides everything below -- the previous stamp,
@@ -386,7 +510,7 @@ export async function doRunProtocolSync(
   const block = buildBlock(sections, stamp);
 
   // Content check (advisory): this block is the one thing basou still renders
-  // into a USER-GLOBAL file, and it reads no manifest, so nothing else in the
+  // into USER-GLOBAL files, and it reads no manifest, so nothing else in the
   // pipeline would notice a standing protocol that names one workspace. The
   // block is written either way — a standing protocol naming a workspace can be
   // exactly what the operator meant — but the warning is printed only once the
@@ -444,7 +568,7 @@ export async function doRunProtocolSync(
   }
 
   console.log(
-    `${result.action === "updated" ? "Updated" : "Installed"} the basou:protocols block in the global CLAUDE.md (${entries.length} protocol(s)).`,
+    `${result.action === "updated" ? "Updated" : "Installed"} the basou:protocols block in ${face.label} (${entries.length} protocol(s)).`,
   );
   if (discard !== null && kept.result !== undefined) {
     console.error(discardNotice(discard.reading, kept.result, "replaced"));
@@ -558,47 +682,177 @@ async function describeStopHook(settingsPath: string | undefined): Promise<strin
   }
 }
 
+/**
+ * The Codex Stop hook line of `protocol list`. Codex takes a Stop hook's
+ * message only as a block, and runs a hook only once it is trusted, so the
+ * line says whether both hold.
+ */
+async function describeCodexStopHook(
+  hooksPath: string | undefined,
+  configPath: string | undefined,
+): Promise<string> {
+  let state: CodexStopHookState;
+  try {
+    state = await readCodexStopHookState(hooksPath, configPath);
+  } catch {
+    return "Codex Stop hook: could not tell whether it is registered (the Codex hooks.json could not be read).";
+  }
+  const handed =
+    "a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text when it changed after the session started";
+  if (!state.registered) {
+    return "Codex Stop hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.";
+  }
+  if (!state.blocking) {
+    return "Codex Stop hook: registered without --block, so nothing it says reaches a Codex session. Run 'basou hook install codex --stop' to register it with --block.";
+  }
+  switch (state.trust.status) {
+    case "trusted":
+      return `Codex Stop hook: registered and trusted by Codex, so ${handed}.`;
+    case "unknown":
+      return `Codex Stop hook: registered; ${describeCodexHookTrust(state.trust)}, so basou cannot tell whether Codex runs it. While it runs, ${handed}.`;
+    default:
+      return `Codex Stop hook: registered, but ${describeCodexHookTrust(state.trust)}; until Codex runs it, running Codex sessions are never handed an update.`;
+  }
+}
+
+/**
+ * Codex reads AGENTS.override.md instead of AGENTS.md from the same folder
+ * when the override has text (an empty or blank one is passed over, and
+ * AGENTS.md is read), so while the override has text a Codex session does not
+ * read the block in AGENTS.md at its start. The Stop hook still hands a running
+ * session the block's text when it changed, since it reads AGENTS.md itself.
+ * Measured on Codex 0.169.1. `null` when there is nothing to say.
+ */
+async function codexOverrideNote(target: string): Promise<string | null> {
+  const override = join(dirname(target), "AGENTS.override.md");
+  let content: string;
+  try {
+    content = await readFile(override, "utf8");
+  } catch (error: unknown) {
+    if (error instanceof Error && (error as { code?: string }).code === "ENOENT") return null;
+    return `Codex block: ${shownPath(override)} could not be read, so basou cannot tell whether Codex reads it instead of AGENTS.md.`;
+  }
+  if (content.trim().length === 0) return null;
+  return (
+    `Codex block: ${shownPath(override)} has text, so Codex reads that file instead of AGENTS.md; ` +
+    "while it does, a Codex session does not read the block in AGENTS.md at its start."
+  );
+}
+
+/**
+ * The file a list reads for `face`: `--target` when given (it names one tool),
+ * otherwise the tool's fixed path or its test override.
+ */
+function listTargetOf(
+  face: ProtocolFace,
+  options: ProtocolCommonOptions,
+  ctx: ProtocolListContext,
+): string {
+  if (options.target !== undefined) return resolve(options.target);
+  const override = face.tool === "codex" ? ctx.codexTargetPath : ctx.claudeTargetPath;
+  return resolve(override ?? face.defaultPath);
+}
+
 export async function doRunProtocolList(
   options: ProtocolCommonOptions,
   ctx: ProtocolListContext = {},
 ): Promise<void> {
+  // A tool or a --target names one file; with neither, both tools are reported.
+  // `--target` alone keeps the meaning it always had: claude's file.
+  const faces =
+    options.tool !== undefined || options.target !== undefined
+      ? [faceOf(options.tool)]
+      : [FACES.claude, FACES.codex];
   const configPath = options.config ?? DEFAULT_PROTOCOLS_CONFIG_PATH;
-  const target = resolve(options.target ?? DEFAULT_TARGET_PATH);
 
   const entries = await loadProtocolsConfig(configPath);
-  const existing = await readMarkdownFile(target);
-  const section = existing === null ? null : parseMarkers(existing, PROTOCOL_MARKERS);
 
   console.log(`Declared protocols (${entries.length}):`);
   for (const entry of entries) {
     console.log(`  - ${entry.title ?? entry.source}`);
   }
 
-  // Everything below only reads, and a part that cannot be read is said to be
-  // so rather than failing the command: list exits as it always has.
-  if (section === null || section.kind === "no_markers") {
-    console.log("Block: not installed.");
-  } else if (section.kind !== "ok") {
-    console.log(
-      "Block: markers malformed (a marker is missing, duplicated, or out of order); sync and unsync refuse until they are fixed or removed.",
-    );
+  // The sources are read at most once, and only when a block is installed.
+  let sources: Promise<SourcesReading> | undefined;
+  const readSources = (): Promise<SourcesReading> => {
+    sources ??= readSourcesForComparison(entries);
+    return sources;
+  };
+  for (const face of faces) {
+    await listFace(face, listTargetOf(face, options, ctx), readSources, ctx);
+  }
+}
+
+/**
+ * The listed file's content (`null` when it does not exist), or `undefined`
+ * when Codex's file could not be read. A failed read of Claude's file throws.
+ */
+async function readListedFile(
+  face: ProtocolFace,
+  target: string,
+): Promise<{ content: string | null } | undefined> {
+  try {
+    return { content: await readMarkdownFile(target) };
+  } catch (error: unknown) {
+    if (face.tool === "claude") throw error;
+    return undefined;
+  }
+}
+
+/**
+ * The lines `protocol list` prints for one tool's file. Everything here only
+ * reads, and a part that cannot be read is said to be so rather than failing
+ * the command: list exits as it always has. Claude's file is the exception it
+ * always was: a read that fails there fails the command. Codex's does not, so
+ * listing both never fails where listing Claude's alone did not.
+ */
+async function listFace(
+  face: ProtocolFace,
+  target: string,
+  readSources: () => Promise<SourcesReading>,
+  ctx: ProtocolListContext,
+): Promise<void> {
+  // Each line this face prints that is not indented under another opens with
+  // the face's prefix, so the Codex lines stay told apart from Claude's.
+  const headed = (text: string): string =>
+    face.listPrefix === "" ? text : `${face.listPrefix}${text[0]?.toLowerCase()}${text.slice(1)}`;
+  const blockWord = headed("Block");
+
+  const read = await readListedFile(face, target);
+  if (read === undefined) {
+    console.log(`${blockWord}: the file could not be read.`);
   } else {
-    console.log("Block: installed in the global CLAUDE.md.");
-    const sources = await readSourcesForComparison(entries);
-    for (const line of describeInstalledBlock(section.generated, sources)) {
-      console.log(`  ${line}`);
+    const existing = read.content;
+    const section = existing === null ? null : parseMarkers(existing, PROTOCOL_MARKERS);
+    if (section === null || section.kind === "no_markers") {
+      console.log(`${blockWord}: not installed.`);
+    } else if (section.kind !== "ok") {
+      console.log(
+        `${blockWord}: markers malformed (a marker is missing, duplicated, or out of order); sync and unsync refuse until they are fixed or removed.`,
+      );
+    } else {
+      console.log(`${blockWord}: installed in ${face.label}.`);
+      for (const line of describeInstalledBlock(section.generated, await readSources())) {
+        console.log(`  ${line}`);
+      }
     }
   }
 
-  console.log(await describeStopHook(ctx.claudeSettingsPath));
+  if (face.tool === "codex") {
+    const note = await codexOverrideNote(target);
+    if (note !== null) console.log(note);
+    console.log(await describeCodexStopHook(ctx.codexHooksPath, ctx.codexConfigPath));
+  } else {
+    console.log(await describeStopHook(ctx.claudeSettingsPath));
+  }
 
   const copies = await findEditedCopies(target);
   if (copies === null) {
-    console.log("Kept copies of edited blocks: could not look for them beside the file.");
+    console.log(headed("Kept copies of edited blocks: could not look for them beside the file."));
   } else {
     for (const copy of copies) {
       console.log(
-        `Kept copy of an edited block: ${shownPath(copy.path)} (kept ${copy.keptAt}). ` +
+        headed(`Kept copy of an edited block: ${shownPath(copy.path)} (kept ${copy.keptAt}). `) +
           "Remove it once its change is in the source file, or when it is no longer needed.",
       );
     }
@@ -606,7 +860,8 @@ export async function doRunProtocolList(
 }
 
 export async function doRunProtocolUnsync(options: ProtocolSyncOptions): Promise<void> {
-  const target = resolve(options.target ?? DEFAULT_TARGET_PATH);
+  const face = faceOf(options.tool);
+  const target = resolve(options.target ?? face.defaultPath);
 
   // As in sync: judged from one read, which the writer's re-read is checked
   // against, and the copy is kept before the block is removed.
@@ -619,7 +874,7 @@ export async function doRunProtocolUnsync(options: ProtocolSyncOptions): Promise
   const result = await removeMarkerBlock({
     target,
     markers: PROTOCOL_MARKERS,
-    fileLabel: "CLAUDE.md",
+    fileLabel: face.fileLabel,
     existing,
     ...(options.dryRun === true ? { dryRun: true } : {}),
     ...(discard !== null
@@ -636,14 +891,14 @@ export async function doRunProtocolUnsync(options: ProtocolSyncOptions): Promise
     return;
   }
   if (options.dryRun === true) {
-    console.log("[dry-run] Would remove the basou:protocols block from the global CLAUDE.md.");
+    console.log(`[dry-run] Would remove the basou:protocols block from ${face.label}.`);
     if (discard !== null) {
       const already = await alreadyKept(target, discard.copy.content);
       console.log(dryRunDiscardLine(discard.reading, discard.copy.path, "unsync", already));
     }
     return;
   }
-  console.log("Removed the basou:protocols block from the global CLAUDE.md.");
+  console.log(`Removed the basou:protocols block from ${face.label}.`);
   if (discard !== null && kept.result !== undefined) {
     console.error(discardNotice(discard.reading, kept.result, "removed"));
   }

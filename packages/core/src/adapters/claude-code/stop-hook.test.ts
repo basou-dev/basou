@@ -66,6 +66,12 @@ describe("evaluateStopHook (content-aware trigger)", () => {
     expect(result.kind).toBe("nudge");
     if (result.kind !== "nudge") throw new Error("expected nudge");
     expect(result.fileCount).toBe(2);
+    expect(result.additionalContext).toContain(
+      "This session edited 2 files but recorded no decisions or next step.",
+    );
+    // Only a Codex reading counts files git observed; a Claude Code count is
+    // the transcript's own edits.
+    expect(result.additionalContext).not.toContain("git shows");
     expect(result.additionalContext).toContain("basou decision capture");
     expect(result.additionalContext).toContain("basou note");
     // It must give the model an out so it does not fabricate decisions.
