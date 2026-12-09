@@ -145,6 +145,24 @@ zstd that Node.js has from 22.15; on an older Node.js no compressed rollout is
 read, and the import counts them as unreadable and says so. `basou refresh
 --watch` notices a newly compressed rollout as it notices a new log.
 
+Besides the commands a Codex session ran, `basou import codex` derives a
+`file_changed` event for each file a completed `FileChange` record lists, the
+record Codex writes when `apply_patch` changes files
+([`file_changed.change_type`](schemas.md#file_changedchange_type)), and a
+decision for each `request_user_input` question whose answer is one of the
+question's own options, word for word, titled `<question> -> <answer>`. An
+answer given in other words is not recorded as a decision. A rollout from
+which none of these is derived is not imported. The session's
+`related_files` joins the paths of its `file_changed` events and the files its
+observation names ([schemas §5.2](schemas.md#52-notes)), and its label counts
+commands and files apart, as a Claude Code session's does. A Codex session
+imported by an earlier release holds no file changes and no such decisions.
+It gains them only when it is re-derived: in place, when its rollout grows,
+when the re-derivation covers the whole session and keeps the session id and
+the ids of the events it derived before; or under `--force`, which replaces
+the session and every event in it under new ids, so it is not a way to fill
+in past sessions.
+
 `basou import codex` also says what the Codex sessions tree held, so a change
 in how Codex stores rollouts shows as a count rather than as sessions that stop
 arriving. It prints a `Codex rollouts:` line, and `--json` carries the counts
@@ -163,19 +181,34 @@ as `rollouts`:
   source root.
 - `below_roots`: rollouts whose session started in a directory inside a
   source root, not the root itself. They are not imported: a session is
-  imported only when its cwd is a source root itself. Declaring that
+  imported only when its cwd is a source root itself (§14.3). Declaring that
   directory as a source root captures them.
 - `newer_than_checked`: rollouts in the source roots recorded by a Codex
   newer than the newest version basou was checked against, and
   `newest_version`, the newest Codex version among the rollouts in the source
   roots (`null` when none records one).
+- `unread_file_changes`: file changes in a `FileChange` record that were not
+  recorded, because the record is not completed or the change is in a shape
+  basou was not checked against.
+- `patches_without_file_changes`: rollouts that call `apply_patch` but hold
+  no `FileChange` record, so the files those patches changed are not
+  recorded. An older Codex, or Codex run from another tool, may write none,
+  and a patch that failed leaves none.
+- `unread_user_inputs`: `request_user_input` calls that were not read, or
+  only in part, being in a shape basou was not checked against. No decision
+  is recorded from what was not read.
 
-The counts cover the whole tree, also under `--session`. A count of
-unreadable, unrecognized or newer rollouts that is not zero is also said on a
-line of its own. `basou refresh` prints the counts on a `codex rollouts:` line
-with those lines below it, and `basou refresh --json` carries them as
-`rollouts` on the Codex import's result, with the keys in camelCase
-(`outsideRoots`, `belowRoots`, `newerThanChecked`, `newestVersion`). The
+The counts cover the whole tree, also under `--session`, except the last
+three, which count only within the rollouts the import read this time: one
+not imported yet, one that grew, and any under `--force`. A rollout already
+imported and unchanged is not read again, and adds nothing to them. A count
+of unreadable, unrecognized or newer rollouts, or one of the last three, that
+is not zero is also said on a line of its own. `basou refresh` prints the counts
+on a `codex rollouts:` line with those lines below it, and `basou refresh
+--json` carries them as `rollouts` on the Codex import's result, with the keys
+in camelCase (`outsideRoots`, `belowRoots`, `newerThanChecked`,
+`newestVersion`, `unreadFileChanges`, `patchesWithoutFileChanges`,
+`unreadUserInputs`). The
 Claude Code import's
 result carries no `rollouts`.
 
@@ -271,6 +304,17 @@ Discovery therefore accepts a set of **source roots** instead of one:
   `basou import codex`, and `basou refresh`. Each path is a source root;
   several paths union their sessions into the workspace. Resolved against
   the cwd, then de-duplicated.
+- A session is imported only when the cwd it recorded is a source root
+  itself, not a directory inside one. A Claude Code transcript's cwd must be
+  the root's path, string for string. A Codex rollout's cwd is the root also
+  when the two are spelled differently but both resolve, through `realpath`,
+  to the same folder: Codex records the cwd as it was given, a symlink not
+  followed, so a root declared as `/private/tmp/x` takes a session started in
+  `/tmp/x`. The string match needs nothing to exist, so a root that no longer
+  resolves still takes the sessions recorded under its path. Each path is
+  resolved when the import runs, not when the session ran; a cwd recorded as
+  a relative path is not resolved, and is compared string for string only.
+  The session keeps the cwd as it was recorded.
 - `manifest.import.source_roots` is an optional, ordered list of roots
   **relative to the repository root** (e.g. `[".", "../basou-workspace"]`).
   `basou refresh` with no `--project` reads it. The list is complete —

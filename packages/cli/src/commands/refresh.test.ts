@@ -819,7 +819,7 @@ describe.skipIf(process.platform === "win32")(
     }
 
     function noticeFor(repo: string): string {
-      return `basou: .basou/tmp is a symlink; refusing to operate (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript names.`;
+      return `basou: .basou/tmp is a symlink; refusing to operate (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript or rollout names.`;
     }
 
     /** A second initialized workspace in its own temp directory. */
@@ -1036,6 +1036,9 @@ describe("basou refresh: what the Codex sessions tree held", () => {
       belowRoots: 0,
       newerThanChecked: 0,
       newestVersion: null,
+      unreadFileChanges: 0,
+      patchesWithoutFileChanges: 0,
+      unreadUserInputs: 0,
     });
     expect(json.claudeCode?.rollouts).toBeUndefined();
   });

@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import { type PrefixedId, prefixedUlid } from "../../ids/ulid.js";
 import type { Event } from "../../schemas/event.schema.js";
 import { EVENT_SCHEMA_VERSION } from "../../schemas/event.schema.js";
@@ -6,6 +7,7 @@ import type { Manifest } from "../../schemas/manifest.schema.js";
 import { writeObservedDuration } from "../../schemas/observed-duration.js";
 import type { SessionImportPayload } from "../../schemas/session-import.schema.js";
 import { SESSION_IMPORT_SCHEMA_VERSION } from "../../schemas/session-import.schema.js";
+import type { ObservedFile } from "../../session/observation.js";
 import {
   ACTIVE_GAP_CAP_MS,
   activeTimeFromTimestamps,
@@ -16,6 +18,11 @@ import {
   unionDurationMs,
 } from "../../stats/active-time.js";
 import { sessionLabelDateSpan } from "../session-label.js";
+import {
+  indexUserInputOutputs,
+  REQUEST_USER_INPUT_TOOL,
+  readUserInputCall,
+} from "./request-user-input.js";
 
 /**
  * The `source` string stamped on every event derived from an OpenAI Codex
@@ -52,6 +59,51 @@ export type CodexRolloutToPayloadOptions = {
    * imported content. Omitted => the field is not recorded.
    */
   sourceSizeBytes?: number;
+  /**
+   * Files this session changed, observed through git while it ran (see
+   * `session/observe.ts`), as for the Claude Code import. A rollout records an
+   * edit Codex made with `apply_patch`; one made through the shell leaves only
+   * the command. These observations join `related_files` and nothing else:
+   * they are snapshots each pass recomputes, not events (see the Claude Code
+   * importer's `observedFiles` for why).
+   */
+  observedFiles?: ReadonlyArray<ObservedFile>;
+};
+
+/**
+ * Records a rollout holds that were not read, being in a shape there is no
+ * sample of, counted rather than guessed at.
+ */
+export type CodexUnreadRecords = {
+  /**
+   * File changes left out of a `FileChange` record: one whose status is not
+   * `completed`, a change whose kind is not `add`, `update` or `delete`, a
+   * move whose destination is not a path, or a path that is not absolute. One
+   * per changed file (one per record when its changes cannot be listed).
+   */
+  fileChanges: number;
+  /**
+   * 1 when the rollout calls `apply_patch`, directly or from inside a script,
+   * and holds no `FileChange` record at all, so the files those calls changed
+   * are not known; 0 otherwise. An older Codex, or Codex run from another
+   * tool, may write none. A call that failed leaves no record either, so this
+   * can also be a rollout whose every patch failed.
+   */
+  patchesWithoutFileChanges: number;
+  /**
+   * `request_user_input` calls not read, or read only in part: one in another
+   * shape, a question whose answer is not exactly one string, or a call made
+   * from inside a script. One per call.
+   */
+  userInputs: number;
+};
+
+/** What {@link codexRolloutToImportDerivation} derived, and what it left unread. */
+export type CodexRolloutDerivation = {
+  /** As {@link codexRolloutToImportPayload} returns it. */
+  payload: SessionImportPayload | null;
+  /** Counted whether or not a payload was derived. */
+  unread: CodexUnreadRecords;
 };
 
 /**
@@ -79,6 +131,23 @@ export type CodexRolloutToPayloadOptions = {
  *   Reading only the first shape made every session recorded by a CLI that had
  *   moved to the second derive ZERO commands, so the whole session was dropped
  *   as "no actions" — capture went silently blind rather than degrading.
+ * - `file_changed` from each `FileChange` record (an `event_msg` of type
+ *   `item_completed` whose `item.type` is `FileChange`) whose status is
+ *   `completed`, one per file it lists: `add` is `added`, `update` is
+ *   `modified`, `delete` is `deleted`, and an `update` with a `move_path` is
+ *   `renamed`, at the `move_path`, with the listed path as `old_path`. Codex
+ *   writes the record when an `apply_patch` call has applied its patch; a call
+ *   that failed leaves none. Every sampled record is `completed`; any other
+ *   status, kind or shape is not derived, and is counted in
+ *   {@link CodexUnreadRecords} instead. The same paths join `related_files`,
+ *   with the files observed through git ({@link CodexRolloutToPayloadOptions.observedFiles}).
+ *   An edit made through the shell is in neither: the rollout holds only its
+ *   command.
+ * - `decision_recorded` from each answer to a `request_user_input` call that
+ *   is a confirmed SELECTION — it exactly matches an option the question
+ *   offered — titled `<question> -> <chosen answer>`, as the Claude Code
+ *   importer derives them from `AskUserQuestion` (see `request-user-input.ts`
+ *   for the rule and the shape read).
  *
  * Per-session `metrics` are also derived: token totals from the cumulative
  * `token_count` events; active time from the real `task_started` ->
@@ -87,16 +156,13 @@ export type CodexRolloutToPayloadOptions = {
  * `machine_active_time_ms` from the summed `task_complete.duration_ms` (model
  * compute time, a subset of active time).
  *
- * Unlike the Claude importer this derives no `file_changed`: Codex has no
- * dedicated edit tool and applies edits inside `exec_command` (e.g.
- * `apply_patch`), so there is no clean file-change signal to map. Decisions
- * and approvals are likewise not derivable — Codex records an `approval_policy`
- * (a policy, not a per-action approval) and has no structured question/answer
- * record. Both are deferred.
+ * Approvals are not derivable — Codex records an `approval_policy` (a policy,
+ * not a per-action approval).
  *
- * Returns `null` when the rollout has no timestamped records or no observable
- * `exec_command` — such sessions carry no provenance worth importing and are
- * skipped by the caller.
+ * Returns `null` when the rollout has no timestamped records, or no observable
+ * command, file change or decision — such sessions carry no provenance worth
+ * importing and are skipped by the caller. Files observed through git do not
+ * count: an observation enriches a session that exists, and never makes one.
  *
  * Event `id` / `session_id` are placeholders; `importSessionFromJson` mints
  * fresh ids on the way in. They are valid-by-construction so the payload still
@@ -106,11 +172,32 @@ export function codexRolloutToImportPayload(
   records: ReadonlyArray<CodexRolloutRecord>,
   options: CodexRolloutToPayloadOptions,
 ): SessionImportPayload | null {
+  return codexRolloutToImportDerivation(records, options).payload;
+}
+
+/**
+ * {@link codexRolloutToImportPayload}, together with the records it left
+ * unread (see {@link CodexRolloutDerivation}).
+ */
+export function codexRolloutToImportDerivation(
+  records: ReadonlyArray<CodexRolloutRecord>,
+  options: CodexRolloutToPayloadOptions,
+): CodexRolloutDerivation {
   const placeholderSessionId = prefixedUlid("ses");
   // A command's exit code and duration live on its `function_call_output`,
   // which arrives after the originating `function_call`; pre-index outputs by
   // call_id so commands can be completed in the single forward pass below.
   const outputsByCallId = indexOutputs(records);
+  // So do the answers to a `request_user_input` call.
+  const userInputOutputs = indexUserInputOutputs(records);
+  const unread: CodexUnreadRecords = {
+    fileChanges: 0,
+    patchesWithoutFileChanges: 0,
+    userInputs: 0,
+  };
+  const relatedFiles = new Set<string>();
+  let fileChangeRecords = 0;
+  let applyPatchCalls = 0;
   // A turn's start lives on its `task_started`; pair it with the matching
   // `task_complete` by turn_id so each turn yields a real wall-clock interval.
   // Pre-indexed (rather than matched inline) so it is robust to record order.
@@ -199,6 +286,18 @@ export function codexRolloutToImportPayload(
           });
         }
       }
+      if (pt === "item_completed") {
+        const item = isObject(payload.item) ? payload.item : undefined;
+        if (item !== undefined && readString(item.type) === FILE_CHANGE_ITEM) {
+          fileChangeRecords++;
+          const changes = readFileChanges(item);
+          unread.fileChanges += changes.unread;
+          for (const change of changes.read) {
+            relatedFiles.add(change.path);
+            derived.push(fileChangedEvent(ts, placeholderSessionId, change));
+          }
+        }
+      }
       // event_msg records are never response_items; skip the rest.
       continue;
     }
@@ -213,8 +312,24 @@ export function codexRolloutToImportPayload(
     // script tool, this fails closed to "no actions", which `basou refresh` now
     // reports rather than hiding.
     if (readString(payload.type) === "custom_tool_call") {
-      if (readString(payload.name) !== SCRIPT_TOOL_NAME) continue;
+      const toolName = readString(payload.name);
+      if (toolName === APPLY_PATCH_TOOL) {
+        applyPatchCalls++;
+        continue;
+      }
+      // Only the `function_call` form has samples; any other is not read.
+      if (toolName === REQUEST_USER_INPUT_TOOL) {
+        unread.userInputs++;
+        continue;
+      }
+      if (toolName !== SCRIPT_TOOL_NAME) continue;
       const scan = scanScript(readString(payload.input));
+      // A script can apply a patch or ask a question too. Neither is read from
+      // a script: a patch's files come from the `FileChange` record Codex
+      // writes for a scripted patch as for a direct one, and a question asked
+      // from a script has no sample.
+      applyPatchCalls += countName(scan.toolNames, APPLY_PATCH_TOOL);
+      unread.userInputs += countName(scan.toolNames, REQUEST_USER_INPUT_TOOL);
       if (scan.commands.length === 0) continue;
       const output = readCallId(payload.call_id, outputsByCallId);
       // The output reports ONE wall time for the whole program, so it is only
@@ -252,7 +367,25 @@ export function codexRolloutToImportPayload(
     }
 
     if (readString(payload.type) !== "function_call") continue;
-    if (readString(payload.name) !== "exec_command") continue;
+    const functionName = readString(payload.name);
+    if (functionName === APPLY_PATCH_TOOL) {
+      applyPatchCalls++;
+      continue;
+    }
+    if (functionName === REQUEST_USER_INPUT_TOOL) {
+      const call = readUserInputCall(payload, userInputOutputs);
+      // No answer yet: nothing to derive, and nothing unread either.
+      if (call === undefined) continue;
+      if (call.unread) unread.userInputs++;
+      for (const { question, answer, selection } of call.answers) {
+        // Only a CONFIRMED selection is a decision; a free-form reply is not
+        // (the same rule the Claude Code importer applies to AskUserQuestion).
+        if (!selection) continue;
+        derived.push(decisionRecordedEvent(ts, placeholderSessionId, `${question} -> ${answer}`));
+      }
+      continue;
+    }
+    if (functionName !== "exec_command") continue;
 
     const command = readExecCommand(payload.arguments);
     if (command === undefined) continue;
@@ -275,8 +408,18 @@ export function codexRolloutToImportPayload(
     );
   }
 
-  if (minTs === undefined || maxTs === undefined) return null;
-  if (derived.length === 0) return null;
+  if (applyPatchCalls > 0 && fileChangeRecords === 0) unread.patchesWithoutFileChanges = 1;
+  if (minTs === undefined || maxTs === undefined) return { payload: null, unread };
+  // Decided on the rollout alone, before observations are merged: an
+  // observation enriches a session that exists, and never makes one.
+  if (derived.length === 0) return { payload: null, unread };
+
+  // Git-observed changes join the session's related files and nothing else,
+  // spelled as git reports them; the same file named by a `FileChange` under
+  // another spelling is listed under both (see the Claude Code importer).
+  for (const observed of options.observedFiles ?? []) {
+    relatedFiles.add(observed.path);
+  }
 
   // Order derived events by occurred_at so the assembled stream is
   // non-decreasing — importSessionFromJson rejects out-of-order events.
@@ -295,9 +438,11 @@ export function codexRolloutToImportPayload(
   // `basou session list` / handoff rather than an opaque id. The source id is
   // kept structurally in `source.external_id` (not the label), and paths are
   // deliberately excluded — the label is NOT path-sanitized downstream, so a
-  // raw file path here would leak an operator-private prefix.
-  const commandCount = derived.length;
-  const label = `codex ${sessionLabelDateSpan(minTs, maxTs)}: ${commandCount} ${commandCount === 1 ? "command" : "commands"}`;
+  // raw file path here would leak an operator-private prefix. Commands and
+  // files are counted apart, as the Claude Code importer's label does.
+  const commandCount = derived.reduce((n, e) => (e.type === "command_executed" ? n + 1 : n), 0);
+  const fileCount = relatedFiles.size;
+  const label = `codex ${sessionLabelDateSpan(minTs, maxTs)}: ${commandCount} ${commandCount === 1 ? "command" : "commands"}, ${fileCount} ${fileCount === 1 ? "file" : "files"}`;
 
   // Resolve per-turn intervals + machine compute now that `minTs` is known.
   // A turn whose `task_started` is absent has its start reconstructed as
@@ -393,13 +538,13 @@ export function codexRolloutToImportPayload(
       status: "imported",
       working_directory: workingDir ?? ".",
       invocation: { command: "codex", args: [], exit_code: null },
-      related_files: [],
+      related_files: [...relatedFiles].sort(),
       summary: null,
       ...(metrics !== undefined ? { metrics } : {}),
     },
     events,
   };
-  return payload;
+  return { payload, unread };
 }
 
 // --- event builders -------------------------------------------------------
@@ -454,6 +599,92 @@ function commandExecutedEvent(
     exit_code: outcome.exitCode,
     duration_ms: outcome.durationMs,
   };
+}
+
+function fileChangedEvent(
+  occurredAt: string,
+  sessionId: PrefixedId<"ses">,
+  change: FileChangeRead,
+): Event {
+  return {
+    ...baseEvent(occurredAt, sessionId),
+    type: "file_changed",
+    path: change.path,
+    change_type: change.changeType,
+    ...(change.oldPath !== undefined ? { old_path: change.oldPath } : {}),
+  };
+}
+
+function decisionRecordedEvent(
+  occurredAt: string,
+  sessionId: PrefixedId<"ses">,
+  title: string,
+): Event {
+  return {
+    ...baseEvent(occurredAt, sessionId),
+    type: "decision_recorded",
+    decision_id: prefixedUlid("decision"),
+    title,
+  };
+}
+
+// --- file changes ---------------------------------------------------------
+
+/** The `item.type` of the record Codex writes when a patch was applied. */
+const FILE_CHANGE_ITEM = "FileChange";
+
+/** The tool Codex applies a patch with. */
+const APPLY_PATCH_TOOL = "apply_patch";
+
+/** One file a `FileChange` record says the patch changed. */
+type FileChangeRead = {
+  path: string;
+  changeType: "added" | "modified" | "deleted" | "renamed";
+  /** For `renamed`, the path the file was moved from. */
+  oldPath?: string;
+};
+
+/**
+ * The files a `FileChange` record lists, and how many it lists that are not
+ * read. The sampled shape: `status` is `completed`, and `changes` maps each
+ * file's absolute path to `{ type: "add" | "delete", content }` or
+ * `{ type: "update", unified_diff, move_path }`, where `move_path` is `null`
+ * for an edit in place or the absolute path the file was moved to. Anything
+ * else is counted, not read: a record that is not `completed` may not have
+ * changed what it lists.
+ */
+function readFileChanges(item: Record<string, unknown>): {
+  read: FileChangeRead[];
+  unread: number;
+} {
+  const changes = isObject(item.changes) ? item.changes : undefined;
+  if (changes === undefined) return { read: [], unread: 1 };
+  const entries = Object.entries(changes);
+  if (readString(item.status) !== "completed") return { read: [], unread: entries.length };
+  const read: FileChangeRead[] = [];
+  let unread = 0;
+  for (const [path, change] of entries) {
+    const kind = isObject(change) ? readString(change.type) : undefined;
+    if (!isObject(change) || kind === undefined || !isAbsolute(path)) {
+      unread++;
+      continue;
+    }
+    if (kind === "add") read.push({ path, changeType: "added" });
+    else if (kind === "delete") read.push({ path, changeType: "deleted" });
+    else if (kind === "update") {
+      const moved = change.move_path;
+      if (moved === null || moved === undefined) read.push({ path, changeType: "modified" });
+      else if (typeof moved === "string" && isAbsolute(moved)) {
+        read.push({ path: moved, changeType: "renamed", oldPath: path });
+      } else unread++;
+    } else unread++;
+  }
+  return { read, unread };
+}
+
+/** How many entries of `names` are `name`. */
+function countName(names: ReadonlyArray<string>, name: string): number {
+  return names.reduce((n, entry) => (entry === name ? n + 1 : n), 0);
 }
 
 // --- defensive readers ----------------------------------------------------
@@ -521,6 +752,8 @@ type ScriptScan = {
   commands: ScriptedCommand[];
   /** Every `tools.<name>(` call site found at code level, exec or not. */
   toolCallCount: number;
+  /** The `<name>` of each of those call sites, in script order. */
+  toolNames: string[];
 };
 
 /**
@@ -558,7 +791,7 @@ type ScriptScan = {
  * the import.
  */
 function scanScript(script: string | undefined): ScriptScan {
-  const scan: ScriptScan = { commands: [], toolCallCount: 0 };
+  const scan: ScriptScan = { commands: [], toolCallCount: 0, toolNames: [] };
   if (script === undefined) return scan;
   try {
     collectScriptCalls(script, scan);
@@ -594,6 +827,7 @@ function collectScriptCalls(script: string, scan: ScriptScan): void {
       continue;
     }
     scan.toolCallCount++;
+    scan.toolNames.push(script.slice(nameStart, nameEnd));
     const argsStart = skipWhitespaceAndComments(script, open + 1);
     i = open + 1;
     if (argsStart === -1 || script[argsStart] !== "{") continue;

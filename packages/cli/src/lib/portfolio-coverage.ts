@@ -6,10 +6,12 @@ import { createInterface } from "node:readline";
 import { basouPaths, displayPath, readManifest } from "@basou/core";
 import { encodeProjectDir, resolveSourceRoots } from "../commands/import.js";
 import {
+  CodexRootMatcher,
   inspectRollout,
   nodeZstd,
   onePerRollout,
   type RolloutEncoding,
+  type RootPlacement,
   rolloutEncoding,
   type ZstdApi,
 } from "./codex-rollouts.js";
@@ -27,8 +29,8 @@ export type CoverageSource = "claude-code" | "codex";
  * because their remedies differ, and coverage must not describe one as another:
  *
  * - `below_declared_root`: the cwd sits INSIDE a declared source root without
- *   equalling it, so the exact-match rule drops it. The enclosing declaration
- *   does not cover it; declaring the subdirectory itself as a further
+ *   being it, so the importers' rule drops it. The enclosing declaration does
+ *   not cover it; declaring the subdirectory itself as a further
  *   `import.source_roots` entry does.
  * - `dir_not_listed`: Claude Code only. The cwd IS a declared root, but the
  *   transcript sits in a per-project directory that no declared root encodes
@@ -40,7 +42,12 @@ export type CoverageSource = "claude-code" | "codex";
  */
 export type UnattributedKind = "below_declared_root" | "dir_not_listed" | "no_declared_root";
 
-/** Source logs sharing one recorded cwd that no registered workspace imports. */
+/**
+ * Source logs sharing one recorded cwd, and one reason, that no registered
+ * workspace imports. The two importers place a cwd by their own rules, so the
+ * same cwd can be one group for each reason they give (a Codex rollout below a
+ * root reached through a symlink, a Claude Code transcript under no root).
+ */
 export type UnattributedGroup = {
   /**
    * The cwd the source logs recorded, verbatim (never canonicalized). The
@@ -75,7 +82,7 @@ export type InertWorkspace = {
 export type CoverageResult = {
   /** Source logs seen across both adapter trees. */
   logsScanned: number;
-  /** Logs both guards would take: their cwd equals a declared root AND import lists the file. */
+  /** Logs both guards would take: their cwd is a declared root AND import lists the file. */
   attributed: number;
   /** Logs import would not take, grouped by recorded cwd. */
   groups: UnattributedGroup[];
@@ -128,8 +135,9 @@ export function uncapturedTotal(result: CoverageResult): number {
  * registered workspace — the blind spot behind the import guards.
  *
  * Both importers attribute a source log by its own recorded cwd and require
- * that cwd to EQUAL a declared source root; a log that matches nothing is
- * dropped. Dropping is usually correct (a log belonging to a sibling workspace
+ * that cwd to BE a declared source root -- equal to it, or for a Codex rollout
+ * also the same folder under another spelling ({@link CodexRootMatcher}); a
+ * log that matches nothing is dropped. Dropping is usually correct (a log belonging to a sibling workspace
  * must not be imported here), and that is exactly why the drop cannot be
  * reported from inside one workspace's import: "this log belongs to no
  * workspace at all" is only answerable across the whole registry. So it is
@@ -137,7 +145,8 @@ export function uncapturedTotal(result: CoverageResult): number {
  *
  * Every attribution decision runs through the importers' OWN guards, shared
  * rather than re-derived: {@link resolveSourceRoots} for the roots, {@link
- * inspectRollout} for a rollout's cwd, {@link encodeProjectDir} for which
+ * inspectRollout} for a rollout's cwd and {@link CodexRootMatcher} for where
+ * it stands, {@link encodeProjectDir} for which
  * transcript directories the Claude importer will even list. Coverage claims
  * "import would not take this log", and that claim is only checkable while both
  * sides apply the same rules.
@@ -180,10 +189,18 @@ export async function checkPortfolioCoverage(
   if (codexFiles === undefined) absentTrees.push(codexSessionsDir);
   else {
     // The Codex importer walks the whole sessions tree, so every rollout is
-    // listed; its only guard is the `session_meta` shape, applied by the reader.
+    // listed; its guards are the `session_meta` shape, applied by the reader,
+    // and the importer's rule for placing a cwd against the roots.
     const zstd = ctx.zstd !== undefined ? ctx.zstd : nodeZstd();
+    const codexRoots = new CodexRootMatcher(roots);
     for (const { file, encoding } of codexFiles) {
-      await tally.add(file, "codex", (f) => codexRolloutCwd(f, encoding, zstd), true);
+      await tally.add(
+        file,
+        "codex",
+        (f) => codexRolloutCwd(f, encoding, zstd),
+        true,
+        (cwd) => codexRoots.place(cwd),
+      );
     }
   }
 
@@ -249,8 +266,17 @@ async function collectDeclaredRoots(
 
 /** Accumulates one scan; `finish` orders the groups for reporting. */
 class Tally {
-  private readonly groups = new Map<string, { logs: number; sources: Set<CoverageSource> }>();
-  private readonly kinds = new Map<string, UnattributedKind>();
+  /** Keyed by cwd, kind and enclosing root together: one group per reason. */
+  private readonly groups = new Map<
+    string,
+    {
+      cwd: string;
+      kind: UnattributedKind;
+      declaredRoot: string | undefined;
+      logs: number;
+      sources: Set<CoverageSource>;
+    }
+  >();
   private attributed = 0;
   private scanned = 0;
   private unplaceable = 0;
@@ -261,13 +287,16 @@ class Tally {
   /**
    * Record one source log. `listedByImport` is whether the importer would even
    * read this file (the Claude directory guard); a cwd match on a file import
-   * never lists is not capture.
+   * never lists is not capture. `place` is the importer's rule for where a cwd
+   * stands against the roots; absent, the cwd must equal a root (the Claude
+   * Code import's rule).
    */
   async add(
     file: string,
     source: CoverageSource,
     readCwd: (file: string) => Promise<string | undefined | null>,
     listedByImport: boolean,
+    place?: (cwd: string) => Promise<RootPlacement>,
   ): Promise<void> {
     this.scanned++;
     // `null` = the file could not be read; `undefined` = read fine, but carries
@@ -281,20 +310,24 @@ class Tally {
       this.unplaceable++;
       return;
     }
-    const declared = this.declaredRoots.has(cwd);
+    const placement =
+      place !== undefined ? await place(cwd) : exactPlacement(cwd, this.declaredRoots);
+    const declared = placement.kind === "root";
     if (declared && listedByImport) {
       this.attributed++;
       return;
     }
     const kind: UnattributedKind = declared
       ? "dir_not_listed"
-      : enclosingRoot(cwd, this.declaredRoots) !== undefined
+      : placement.kind === "below"
         ? "below_declared_root"
         : "no_declared_root";
-    this.kinds.set(cwd, kind);
-    const group = this.groups.get(cwd);
-    if (group === undefined) this.groups.set(cwd, { logs: 1, sources: new Set([source]) });
-    else {
+    const declaredRoot = placement.kind === "below" ? placement.root : undefined;
+    const key = JSON.stringify([cwd, kind, declaredRoot ?? null]);
+    const group = this.groups.get(key);
+    if (group === undefined) {
+      this.groups.set(key, { cwd, kind, declaredRoot, logs: 1, sources: new Set([source]) });
+    } else {
       group.logs++;
       group.sources.add(source);
     }
@@ -302,10 +335,7 @@ class Tally {
 
   finish(absentTrees: string[], inertWorkspaces: InertWorkspace[]): CoverageResult {
     const groups: UnattributedGroup[] = [];
-    for (const [cwd, { logs, sources }] of this.groups) {
-      const kind = this.kinds.get(cwd) ?? "no_declared_root";
-      const declaredRoot =
-        kind === "below_declared_root" ? enclosingRoot(cwd, this.declaredRoots) : undefined;
+    for (const { cwd, kind, declaredRoot, logs, sources } of this.groups.values()) {
       groups.push({
         cwd,
         logs,
@@ -315,14 +345,17 @@ class Tally {
       });
     }
     // The two kinds that name a declared root come first (a declaration is in
-    // place and provenance is still dropped), then by size, then by cwd so the
-    // report is deterministic.
+    // place and provenance is still dropped), then by size, then by cwd and
+    // enclosing root so the report is deterministic.
     const rank = (k: UnattributedKind): number =>
       k === "dir_not_listed" ? 0 : k === "below_declared_root" ? 1 : 2;
     groups.sort((a, b) => {
       if (a.kind !== b.kind) return rank(a.kind) - rank(b.kind);
       if (a.logs !== b.logs) return b.logs - a.logs;
-      return a.cwd < b.cwd ? -1 : a.cwd > b.cwd ? 1 : 0;
+      if (a.cwd !== b.cwd) return a.cwd < b.cwd ? -1 : 1;
+      const ra = a.declaredRoot ?? "";
+      const rb = b.declaredRoot ?? "";
+      return ra < rb ? -1 : ra > rb ? 1 : 0;
     });
     return {
       logsScanned: this.scanned,
@@ -337,15 +370,17 @@ class Tally {
 }
 
 /**
- * The declared root that `cwd` sits strictly inside, or undefined. Compared as
- * path strings with an explicit separator so `/a/bc` is never read as being
- * inside `/a/b`. Purely lexical, matching the guards it reports on.
+ * Where `cwd` stands by the Claude Code import's rule: a root when it equals
+ * one, inside the root it sits strictly within otherwise. Compared as path
+ * strings with an explicit separator so `/a/bc` is never read as being inside
+ * `/a/b`. Purely lexical, matching the guard it reports on.
  */
-function enclosingRoot(cwd: string, roots: Set<string>): string | undefined {
+function exactPlacement(cwd: string, roots: Set<string>): RootPlacement {
+  if (roots.has(cwd)) return { kind: "root" };
   for (const root of roots) {
-    if (cwd.startsWith(root.endsWith("/") ? root : `${root}/`)) return root;
+    if (cwd.startsWith(root.endsWith("/") ? root : `${root}/`)) return { kind: "below", root };
   }
-  return undefined;
+  return { kind: "outside" };
 }
 
 /** Whether `entry` is a directory, following a symlink the importer would follow. */
@@ -495,7 +530,7 @@ const GROUP_LIST_CAP = 10;
  */
 function groupNote(group: UnattributedGroup): string {
   if (group.kind === "below_declared_root") {
-    return ` — inside declared root ${displayPath(group.declaredRoot ?? "")}, and the recorded cwd must EQUAL a source root`;
+    return ` — inside declared root ${displayPath(group.declaredRoot ?? "")}, and the recorded cwd must BE a source root`;
   }
   if (group.kind === "dir_not_listed") {
     return " — this cwd IS a declared root, but the transcript's per-project directory is not one import lists";
@@ -562,7 +597,7 @@ export function formatCoverageReport(result: CoverageResult): string[] {
   }
   if (result.groups.some((g) => g.kind === "below_declared_root")) {
     lines.push(
-      "A cwd inside a declared root is dropped by the exact-match rule: the enclosing declaration does not cover it. Declaring that subdirectory itself as a further import.source_roots entry captures it.",
+      "A cwd inside a declared root is dropped: a session is imported only when its cwd is a source root itself, and the enclosing declaration does not cover it. Declaring that subdirectory itself as a further import.source_roots entry captures it.",
     );
   }
   if (result.groups.some((g) => g.kind === "dir_not_listed")) {

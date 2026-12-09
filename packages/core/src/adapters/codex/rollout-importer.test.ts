@@ -3,6 +3,7 @@ import { SessionImportPayloadSchema } from "../../schemas/session-import.schema.
 import {
   CODEX_IMPORT_SOURCE,
   type CodexRolloutRecord,
+  codexRolloutToImportDerivation,
   codexRolloutToImportPayload,
 } from "./rollout-importer.js";
 
@@ -138,7 +139,7 @@ describe("codexRolloutToImportPayload", () => {
     expect(payload.session.invocation.command).toBe("codex");
     // File changes are deferred for Codex, so related_files stays empty.
     expect(payload.session.related_files).toEqual([]);
-    expect(payload.session.label).toBe("codex 2026-05-10: 1 command");
+    expect(payload.session.label).toBe("codex 2026-05-10: 1 command, 0 files");
 
     expect(payload.events.map((e) => e.type)).toEqual([
       "session_started",
@@ -297,7 +298,7 @@ describe("codexRolloutToImportPayload", () => {
     expect(payload.session.started_at).toBe("2026-05-10T22:00:00.000Z");
     expect(payload.session.ended_at).toBe("2026-05-11T01:00:00.000Z");
     // The label surfaces the most recent day instead of burying it under the start.
-    expect(payload.session.label).toBe("codex 2026-05-10..2026-05-11: 1 command");
+    expect(payload.session.label).toBe("codex 2026-05-10..2026-05-11: 1 command, 0 files");
   });
 
   it("returns null when no exec_command exists", () => {
@@ -619,7 +620,7 @@ describe("codexRolloutToImportPayload (scripted tool calls)", () => {
     // command, so both record it as UNOBSERVED rather than as 0ms.
     expect(first.duration_ms).toBeNull();
     expect(second.duration_ms).toBeNull();
-    expect(payload.session.label).toBe("codex 2026-07-31: 2 commands");
+    expect(payload.session.label).toBe("codex 2026-07-31: 2 commands, 0 files");
   });
 
   it("decodes escapes and reads a command containing braces and quotes", () => {
@@ -1014,5 +1015,553 @@ describe("codexRolloutToImportPayload (scripted tool calls)", () => {
       "git status",
       "git commit -m x",
     ]);
+  });
+});
+
+// --- file changes, answered questions, and what is left unread ------------
+
+/**
+ * A `FileChange` record, the shape Codex writes when an `apply_patch` call has
+ * applied its patch: an `item_completed` event whose `changes` map each
+ * absolute path to what happened to it. The content here is made up; only the
+ * shape follows the samples.
+ */
+function fileChange(
+  ts: string,
+  changes: Record<string, unknown>,
+  status: unknown = "completed",
+): CodexRolloutRecord {
+  return {
+    type: "event_msg",
+    timestamp: ts,
+    payload: {
+      type: "item_completed",
+      thread_id: "thread-1",
+      turn_id: "turn-1",
+      item: { type: "FileChange", id: `fc-${ts}`, changes, status, stdout: "Success." },
+    },
+  };
+}
+
+const update = (move_path: string | null = null) => ({
+  type: "update",
+  unified_diff: "@@ -1 +1 @@\n-a\n+b\n",
+  move_path,
+});
+const add = () => ({ type: "add", content: "new\n" });
+const del = () => ({ type: "delete", content: "old\n" });
+
+/** A `request_user_input` call and, when given, its answer: the sampled shapes, made-up content. */
+function userInput(
+  ts: string,
+  callId: string,
+  questions: Array<{ id: string; question: string; labels: string[] }>,
+): CodexRolloutRecord {
+  return {
+    type: "response_item",
+    timestamp: ts,
+    payload: {
+      type: "function_call",
+      name: "request_user_input",
+      call_id: callId,
+      arguments: JSON.stringify({
+        questions: questions.map(({ id, question, labels }) => ({
+          id,
+          header: "Choice",
+          question,
+          options: labels.map((label) => ({ label, description: `About ${label}` })),
+        })),
+      }),
+    },
+  };
+}
+
+function userInputAnswer(
+  ts: string,
+  callId: string,
+  answers: Record<string, unknown>,
+): CodexRolloutRecord {
+  return execOutput(ts, callId, JSON.stringify({ answers }));
+}
+
+function applyPatchCall(ts: string, callId: string, form: "custom" | "function" = "custom") {
+  return {
+    type: "response_item",
+    timestamp: ts,
+    payload:
+      form === "custom"
+        ? {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: callId,
+            input: "*** Begin Patch",
+          }
+        : { type: "function_call", name: "apply_patch", call_id: callId, arguments: "{}" },
+  } satisfies CodexRolloutRecord;
+}
+
+function derive(records: CodexRolloutRecord[], observed?: Array<{ path: string }>) {
+  return codexRolloutToImportDerivation(records, {
+    workspaceId: WS_ID,
+    ...(observed !== undefined
+      ? { observedFiles: observed.map(({ path }) => ({ path, change_type: "modified" as const })) }
+      : {}),
+  });
+}
+
+describe("codexRolloutToImportDerivation (FileChange records)", () => {
+  it("derives one file_changed per file of a completed FileChange, by its kind", () => {
+    const { payload, unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      fileChange("2026-12-01T10:00:05.000Z", {
+        [`${CWD}/a.ts`]: update(),
+        [`${CWD}/b.ts`]: add(),
+      }),
+      fileChange("2026-12-01T10:00:06.000Z", {
+        [`${CWD}/c.ts`]: del(),
+        [`${CWD}/old.ts`]: update(`${CWD}/new.ts`),
+      }),
+    ]);
+    expect(payload).not.toBeNull();
+    if (payload === null) return;
+    expect(SessionImportPayloadSchema.safeParse(payload).success).toBe(true);
+    const files = payload.events
+      .filter((e) => e.type === "file_changed")
+      .map((e) =>
+        e.type === "file_changed"
+          ? {
+              at: e.occurred_at,
+              path: e.path,
+              change: e.change_type,
+              old: e.old_path,
+              src: e.source,
+            }
+          : null,
+      );
+    expect(files).toEqual([
+      {
+        at: "2026-12-01T10:00:05.000Z",
+        path: `${CWD}/a.ts`,
+        change: "modified",
+        old: undefined,
+        src: CODEX_IMPORT_SOURCE,
+      },
+      {
+        at: "2026-12-01T10:00:05.000Z",
+        path: `${CWD}/b.ts`,
+        change: "added",
+        old: undefined,
+        src: CODEX_IMPORT_SOURCE,
+      },
+      {
+        at: "2026-12-01T10:00:06.000Z",
+        path: `${CWD}/c.ts`,
+        change: "deleted",
+        old: undefined,
+        src: CODEX_IMPORT_SOURCE,
+      },
+      // A move: the event stands at the path the file was moved TO.
+      {
+        at: "2026-12-01T10:00:06.000Z",
+        path: `${CWD}/new.ts`,
+        change: "renamed",
+        old: `${CWD}/old.ts`,
+        src: CODEX_IMPORT_SOURCE,
+      },
+    ]);
+    // An event that is not a rename carries no old_path key at all.
+    const modified = payload.events.find(
+      (e) => e.type === "file_changed" && e.change_type === "modified",
+    );
+    expect(modified !== undefined && "old_path" in modified).toBe(false);
+    expect(payload.session.related_files).toEqual([
+      `${CWD}/a.ts`,
+      `${CWD}/b.ts`,
+      `${CWD}/c.ts`,
+      `${CWD}/new.ts`,
+    ]);
+    expect(unread).toEqual({ fileChanges: 0, patchesWithoutFileChanges: 0, userInputs: 0 });
+  });
+
+  it("imports a session whose only action is a file change (it used to be dropped as no actions)", () => {
+    const { payload } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      applyPatchCall("2026-12-01T10:00:04.000Z", "call-p"),
+      fileChange("2026-12-01T10:00:05.000Z", { [`${CWD}/a.ts`]: update() }),
+    ]);
+    expect(payload).not.toBeNull();
+    expect(payload?.session.label).toBe("codex 2026-12-01: 0 commands, 1 file");
+    expect(payload?.events.map((e) => e.type)).toEqual([
+      "session_started",
+      "file_changed",
+      "session_ended",
+    ]);
+  });
+
+  it("counts commands and files apart in the label", () => {
+    const { payload } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      execCall("2026-12-01T10:00:01.000Z", "call-1", "git status"),
+      fileChange("2026-12-01T10:00:05.000Z", {
+        [`${CWD}/a.ts`]: update(),
+        [`${CWD}/b.ts`]: add(),
+      }),
+      // The same file again counts once among the files.
+      fileChange("2026-12-01T10:00:06.000Z", { [`${CWD}/a.ts`]: update() }),
+    ]);
+    expect(payload?.session.label).toBe("codex 2026-12-01: 1 command, 2 files");
+    expect(payload?.events.filter((e) => e.type === "file_changed")).toHaveLength(3);
+  });
+
+  it("records nothing from a FileChange that is not completed, and counts its files as unread", () => {
+    for (const status of ["failed", "in_progress", null, 3, "absent"]) {
+      const record = fileChange(
+        "2026-12-01T10:00:05.000Z",
+        { [`${CWD}/a.ts`]: update(), [`${CWD}/b.ts`]: add() },
+        status,
+      );
+      if (status === "absent")
+        delete (record.payload as { item: Record<string, unknown> }).item.status;
+      const { payload, unread } = derive([
+        sessionMeta("2026-12-01T10:00:00.000Z"),
+        execCall("2026-12-01T10:00:01.000Z", "call-1", "ls"),
+        record,
+      ]);
+      expect(payload?.events.some((e) => e.type === "file_changed")).toBe(false);
+      expect(payload?.session.related_files).toEqual([]);
+      expect(unread.fileChanges).toBe(2);
+    }
+  });
+
+  it("does not derive a session from a FileChange that is not completed", () => {
+    const { payload, unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      fileChange("2026-12-01T10:00:05.000Z", { [`${CWD}/a.ts`]: update() }, "failed"),
+    ]);
+    expect(payload).toBeNull();
+    expect(unread.fileChanges).toBe(1);
+  });
+
+  it("reads the changes it has samples of and counts the rest of the record as unread", () => {
+    const { payload, unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      fileChange("2026-12-01T10:00:05.000Z", {
+        [`${CWD}/kept.ts`]: update(),
+        [`${CWD}/kind.ts`]: { type: "copy", content: "x" },
+        [`${CWD}/nokind.ts`]: { content: "x" },
+        [`${CWD}/notobject.ts`]: "update",
+        "relative/path.ts": add(),
+        [`${CWD}/move-relative.ts`]: update("elsewhere.ts"),
+        [`${CWD}/move-number.ts`]: { type: "update", unified_diff: "", move_path: 7 },
+      }),
+    ]);
+    expect(
+      payload?.events
+        .filter((e) => e.type === "file_changed")
+        .map((e) => (e.type === "file_changed" ? e.path : "")),
+    ).toEqual([`${CWD}/kept.ts`]);
+    expect(payload?.session.related_files).toEqual([`${CWD}/kept.ts`]);
+    expect(unread.fileChanges).toBe(6);
+  });
+
+  it("counts a FileChange whose changes cannot be listed as one unread change", () => {
+    for (const changes of [undefined, null, [], "a.ts"]) {
+      const record = fileChange("2026-12-01T10:00:05.000Z", {});
+      (record.payload as { item: Record<string, unknown> }).item.changes = changes;
+      const { unread } = derive([sessionMeta("2026-12-01T10:00:00.000Z"), record]);
+      expect(unread.fileChanges).toBe(1);
+    }
+  });
+
+  it("ignores an item_completed that is not a FileChange", () => {
+    const record = fileChange("2026-12-01T10:00:05.000Z", { [`${CWD}/a.ts`]: update() });
+    (record.payload as { item: Record<string, unknown> }).item.type = "CommandExecution";
+    const { payload, unread } = derive([sessionMeta("2026-12-01T10:00:00.000Z"), record]);
+    expect(payload).toBeNull();
+    expect(unread).toEqual({ fileChanges: 0, patchesWithoutFileChanges: 0, userInputs: 0 });
+  });
+
+  it("joins observed files to related_files, and never makes a session from them alone", () => {
+    const withAction = derive(
+      [
+        sessionMeta("2026-12-01T10:00:00.000Z"),
+        fileChange("2026-12-01T10:00:05.000Z", { [`${CWD}/a.ts`]: update() }),
+      ],
+      [{ path: `${CWD}/shell-written.txt` }, { path: `${CWD}/a.ts` }],
+    );
+    expect(withAction.payload?.session.related_files).toEqual([
+      `${CWD}/a.ts`,
+      `${CWD}/shell-written.txt`,
+    ]);
+    // An observation joins related_files only: no event is derived from it.
+    expect(withAction.payload?.events.filter((e) => e.type === "file_changed")).toHaveLength(1);
+    expect(withAction.payload?.session.label).toBe("codex 2026-12-01: 0 commands, 2 files");
+
+    const observedOnly = derive(
+      [
+        sessionMeta("2026-12-01T10:00:00.000Z"),
+        eventMsg("2026-12-01T10:00:05.000Z", "agent_message"),
+      ],
+      [{ path: `${CWD}/shell-written.txt` }],
+    );
+    expect(observedOnly.payload).toBeNull();
+  });
+});
+
+describe("codexRolloutToImportDerivation (apply_patch without a FileChange)", () => {
+  it("counts a rollout that calls apply_patch, in any form, and holds no FileChange", () => {
+    const forms: CodexRolloutRecord[] = [
+      applyPatchCall("2026-12-01T10:00:01.000Z", "call-p"),
+      applyPatchCall("2026-12-01T10:00:01.000Z", "call-p", "function"),
+      scriptCall(
+        "2026-12-01T10:00:01.000Z",
+        "call-s",
+        'await tools.apply_patch({ patch: "*** Begin Patch" });',
+      ),
+    ];
+    for (const call of forms) {
+      const { payload, unread } = derive([sessionMeta("2026-12-01T10:00:00.000Z"), call]);
+      // Nothing is derived from the patch itself: its files are not known.
+      expect(payload).toBeNull();
+      expect(unread.patchesWithoutFileChanges).toBe(1);
+    }
+  });
+
+  it("counts the rollout once however many patches it applies", () => {
+    const { unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      applyPatchCall("2026-12-01T10:00:01.000Z", "call-1"),
+      applyPatchCall("2026-12-01T10:00:02.000Z", "call-2"),
+    ]);
+    expect(unread.patchesWithoutFileChanges).toBe(1);
+  });
+
+  it("does not count a rollout whose patches left a FileChange", () => {
+    const { unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      applyPatchCall("2026-12-01T10:00:01.000Z", "call-1"),
+      // A patch that failed leaves no record; one that applied does.
+      applyPatchCall("2026-12-01T10:00:02.000Z", "call-2"),
+      fileChange("2026-12-01T10:00:03.000Z", { [`${CWD}/a.ts`]: update() }),
+    ]);
+    expect(unread.patchesWithoutFileChanges).toBe(0);
+  });
+
+  it("does not read apply_patch named only inside a string of a script", () => {
+    const { unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      scriptCall(
+        "2026-12-01T10:00:01.000Z",
+        "call-s",
+        'await tools.exec_command({ cmd: "echo tools.apply_patch(x)" });',
+      ),
+    ]);
+    expect(unread.patchesWithoutFileChanges).toBe(0);
+  });
+});
+
+describe("codexRolloutToImportDerivation (request_user_input)", () => {
+  it("derives a decision from an answer that exactly matches an offered label", () => {
+    const { payload, unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      userInput("2026-12-01T10:00:02.000Z", "call-q", [
+        { id: "storage", question: "Where should the cache live?", labels: ["Memory", "Disk"] },
+        { id: "naming", question: "Which name?", labels: ["alpha", "beta"] },
+      ]),
+      userInputAnswer("2026-12-01T10:00:09.000Z", "call-q", {
+        storage: { answers: ["Disk"] },
+        // Free-form: matches no label, so it is not a decision.
+        naming: { answers: ["neither, ask me later"] },
+      }),
+    ]);
+    expect(payload).not.toBeNull();
+    if (payload === null) return;
+    expect(SessionImportPayloadSchema.safeParse(payload).success).toBe(true);
+    const decisions = payload.events.filter((e) => e.type === "decision_recorded");
+    expect(decisions).toHaveLength(1);
+    const [decision] = decisions;
+    expect(decision?.type === "decision_recorded" && decision.title).toBe(
+      "Where should the cache live? -> Disk",
+    );
+    // Stamped at the question, as the Claude Code importer stamps AskUserQuestion.
+    expect(decision?.occurred_at).toBe("2026-12-01T10:00:02.000Z");
+    expect(decision?.source).toBe(CODEX_IMPORT_SOURCE);
+    expect(payload.session.label).toBe("codex 2026-12-01: 0 commands, 0 files");
+    expect(unread.userInputs).toBe(0);
+  });
+
+  it("matches on the trimmed answer and label, and keeps the answer as recorded in the title", () => {
+    const { payload } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      userInput("2026-12-01T10:00:02.000Z", "call-q", [
+        { id: "q", question: "Pick one", labels: [" Disk "] },
+      ]),
+      userInputAnswer("2026-12-01T10:00:09.000Z", "call-q", { q: { answers: ["Disk "] } }),
+    ]);
+    const decision = payload?.events.find((e) => e.type === "decision_recorded");
+    expect(decision?.type === "decision_recorded" && decision.title).toBe("Pick one -> Disk ");
+  });
+
+  it("derives nothing, and counts nothing unread, from a call with no answer yet", () => {
+    const { payload, unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      userInput("2026-12-01T10:00:02.000Z", "call-q", [
+        { id: "q", question: "Pick one", labels: ["A", "B"] },
+      ]),
+    ]);
+    expect(payload).toBeNull();
+    expect(unread.userInputs).toBe(0);
+  });
+
+  it("does not derive a decision from a free-form, empty or blank answer", () => {
+    for (const answer of ["something else", "", "   "]) {
+      const { payload, unread } = derive([
+        sessionMeta("2026-12-01T10:00:00.000Z"),
+        userInput("2026-12-01T10:00:02.000Z", "call-q", [
+          { id: "q", question: "Pick one", labels: ["A", "B"] },
+        ]),
+        userInputAnswer("2026-12-01T10:00:09.000Z", "call-q", { q: { answers: [answer] } }),
+      ]);
+      expect(payload).toBeNull();
+      expect(unread.userInputs).toBe(0);
+    }
+  });
+
+  it("does not read a question whose answer is not exactly one string, and counts the call once", () => {
+    const { payload, unread } = derive([
+      sessionMeta("2026-12-01T10:00:00.000Z"),
+      userInput("2026-12-01T10:00:02.000Z", "call-q", [
+        { id: "two", question: "Pick some", labels: ["A", "B"] },
+        { id: "none", question: "Pick one", labels: ["A", "B"] },
+        { id: "missing", question: "Pick one more", labels: ["A", "B"] },
+        { id: "number", question: "Pick a number", labels: ["1"] },
+        { id: "fine", question: "Pick a side", labels: ["Left", "Right"] },
+      ]),
+      userInputAnswer("2026-12-01T10:00:09.000Z", "call-q", {
+        two: { answers: ["A", "B"] },
+        none: { answers: [] },
+        number: { answers: [1] },
+        fine: { answers: ["Left"] },
+      }),
+    ]);
+    const titles = (payload?.events ?? [])
+      .filter((e) => e.type === "decision_recorded")
+      .map((e) => (e.type === "decision_recorded" ? e.title : ""));
+    // The question it can read still derives.
+    expect(titles).toEqual(["Pick a side -> Left"]);
+    expect(unread.userInputs).toBe(1);
+  });
+
+  it("counts a call in a shape there is no sample of, and derives nothing from it", () => {
+    const shapes: CodexRolloutRecord[][] = [
+      // Arguments that are not JSON, or hold no questions array.
+      [
+        {
+          ...userInput("2026-12-01T10:00:02.000Z", "c", []),
+          payload: {
+            type: "function_call",
+            name: "request_user_input",
+            call_id: "c",
+            arguments: "not json",
+          },
+        },
+        userInputAnswer("2026-12-01T10:00:09.000Z", "c", { q: { answers: ["A"] } }),
+      ],
+      [
+        {
+          ...userInput("2026-12-01T10:00:02.000Z", "c", []),
+          payload: {
+            type: "function_call",
+            name: "request_user_input",
+            call_id: "c",
+            arguments: JSON.stringify({ question: "x" }),
+          },
+        },
+        userInputAnswer("2026-12-01T10:00:09.000Z", "c", { q: { answers: ["A"] } }),
+      ],
+      // An output that is not the answers map.
+      [
+        userInput("2026-12-01T10:00:02.000Z", "c", [{ id: "q", question: "Pick", labels: ["A"] }]),
+        execOutput("2026-12-01T10:00:09.000Z", "c", "A"),
+      ],
+      [
+        userInput("2026-12-01T10:00:02.000Z", "c", [{ id: "q", question: "Pick", labels: ["A"] }]),
+        execOutput("2026-12-01T10:00:09.000Z", "c", JSON.stringify({ q: ["A"] })),
+      ],
+      // An answer recorded in an output that is not a string.
+      [
+        userInput("2026-12-01T10:00:02.000Z", "c", [{ id: "q", question: "Pick", labels: ["A"] }]),
+        {
+          type: "response_item",
+          timestamp: "2026-12-01T10:00:09.000Z",
+          payload: {
+            type: "function_call_output",
+            call_id: "c",
+            output: [
+              { type: "input_text", text: JSON.stringify({ answers: { q: { answers: ["A"] } } }) },
+            ],
+          },
+        },
+      ],
+      // A call that names no call id.
+      [
+        {
+          ...userInput("2026-12-01T10:00:02.000Z", "c", []),
+          payload: {
+            type: "function_call",
+            name: "request_user_input",
+            arguments: JSON.stringify({
+              questions: [{ id: "q", question: "Pick", options: [{ label: "A" }] }],
+            }),
+          },
+        },
+        userInputAnswer("2026-12-01T10:00:09.000Z", "c", { q: { answers: ["A"] } }),
+      ],
+      // A question with no id.
+      [
+        {
+          ...userInput("2026-12-01T10:00:02.000Z", "c", []),
+          payload: {
+            type: "function_call",
+            name: "request_user_input",
+            call_id: "c",
+            arguments: JSON.stringify({
+              questions: [{ question: "Pick", options: [{ label: "A" }] }],
+            }),
+          },
+        },
+        userInputAnswer("2026-12-01T10:00:09.000Z", "c", { q: { answers: ["A"] } }),
+      ],
+      // Asked from a script, or as a custom tool call.
+      [
+        scriptCall(
+          "2026-12-01T10:00:02.000Z",
+          "c",
+          "const r = await tools.request_user_input({ questions: [] });",
+        ),
+      ],
+      [scriptCall("2026-12-01T10:00:02.000Z", "c", "{}", "request_user_input")],
+    ];
+    for (const records of shapes) {
+      const { payload, unread } = derive([sessionMeta("2026-12-01T10:00:00.000Z"), ...records]);
+      expect(payload).toBeNull();
+      expect(unread.userInputs).toBe(1);
+    }
+  });
+
+  it("derives a decision only from an answer that, trimmed, is an offered label, case and all", () => {
+    const answers = ["A", "B ", "other", "", "a", "B"];
+    const derived = answers.map(
+      (answer) =>
+        derive([
+          sessionMeta("2026-12-01T10:00:00.000Z"),
+          userInput("2026-12-01T10:00:02.000Z", "c", [
+            { id: "q", question: "Pick", labels: ["A", "B"] },
+          ]),
+          userInputAnswer("2026-12-01T10:00:09.000Z", "c", { q: { answers: [answer] } }),
+        ]).payload !== null,
+    );
+    // "A", "B " and "B" are selections; "other" and "a" are free-form; "" is neither.
+    expect(derived).toEqual([true, true, false, false, false, true]);
   });
 });

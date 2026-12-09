@@ -21,6 +21,49 @@ All notable changes to **basou** are recorded here. The project follows
   `newer_than_checked`, `newest_version`), and `basou refresh --json` as `rollouts` on the Codex
   import's result, with the keys in camelCase. Before, nothing said how many
   rollouts the import passed over, or why.
+- **`basou import codex` (and `basou refresh`) records the files a Codex
+  session changed with `apply_patch`, and the decisions its questions
+  settled.** Codex writes a `FileChange` record when `apply_patch` changes
+  files; from each one whose status is `completed` the import derives a
+  `file_changed` event for every file it lists: an `add` is `added`, an
+  `update` is `modified`, a `delete` is `deleted`, and an `update` with a
+  `move_path` is `renamed`, its `old_path` the previous path
+  (`docs/spec/schemas.md` §7.2). The paths join the session's
+  `related_files`, so the import's warning about files outside the source
+  roots, `basou orient`, the handoff and the report see what Codex edited. A
+  `request_user_input` question whose answer is one of its own options, word
+  for word, becomes a decision titled `<question> -> <answer>`, as a Claude
+  Code question does; an answer given in other words does not. The Codex
+  import also reads the hooks' observations now, so a file a Codex session
+  changed through the shell joins its `related_files` once its hooks observed
+  it, and when `.basou/tmp` is refused it says so, as the Claude Code import
+  does. A Codex session's label counts commands and files apart
+  (`codex <span>: N commands, M files`). Before, a Codex session recorded only
+  its commands, and a rollout with no command was not imported.
+  `rollouts` gains three counts, each said on a line of its own when it is not
+  zero: `unread_file_changes` (file changes a record held that were not
+  recorded: the record is not completed, or the change is in a shape basou was
+  not checked against), `patches_without_file_changes` (rollouts that call
+  `apply_patch` with no `FileChange` record, as an older Codex, or Codex run
+  from another tool, may write none, and a patch that failed leaves none) and
+  `unread_user_inputs`
+  (`request_user_input` calls that were not read, or only in part), in
+  camelCase in `basou refresh --json`. They count within the rollouts the
+  import read that time.
+  Past sessions can change on the next refresh. A rollout passed over before
+  for having no command is imported when it holds such a file change or
+  decision. A Codex session already imported gains them only when it is
+  re-derived: in place, when its rollout grows, keeping its ids, or under
+  `--force`, which replaces it and its events under new ids, breaking every
+  reference to them, and is not a way to fill in past sessions. Nothing on
+  disk tells a session imported before from one that changed no file. The
+  counts drawn from sessions (`basou stats`, a board's effort) can grow for
+  past days as these sessions arrive.
+  A Codex desktop-app thread can go on under one session id for days, until
+  it is archived. Its observation is measured from its first start, so what
+  anyone else changed or committed in the same repository meanwhile (the
+  operator, a Claude Code session) is in it too (`docs/spec/schemas.md`
+  §5.2).
 
 ### Changed
 
@@ -97,6 +140,19 @@ All notable changes to **basou** are recorded here. The project follows
   so the coverage withholds its verdict on it instead. When it is the one
   `basou import codex --session <id>` asks for, the import fails, as it does
   for one not found.
+- **`basou import codex` takes a session started in a source root spelled
+  another way.** Codex records the cwd as it was given, a symlink not
+  followed, and the import took a rollout only when that cwd equalled a
+  source root string for string, so a session started in `/tmp/x` was passed
+  over without a word for a root declared as `/private/tmp/x`. A rollout's cwd
+  is now a source root also when both resolve, through `realpath`, to the
+  same folder; `--project` follows the same rule. A cwd inside a source root
+  is still not imported, and the string match still takes a root that no
+  longer resolves. A session passed over this way is imported on the next
+  refresh, keeping the cwd as Codex recorded it. The capture coverage of
+  `basou view --portfolio --check` applies the same rule to Codex rollouts,
+  and a Claude Code transcript is still matched string for string; a cwd the
+  two place differently is reported once for each reason.
 
 ## 1.7.0 — 2026-12-07
 

@@ -1,10 +1,11 @@
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as zlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CODEX_CHECKED_VERSION,
+  CodexRootMatcher,
   compareCodexVersions,
   describeRolloutCounts,
   emptyRolloutCounts,
@@ -362,6 +363,9 @@ describe("rollout counts", () => {
       belowRoots: 1,
       newerThanChecked: 1,
       newestVersion: "0.170.0",
+      unreadFileChanges: 4,
+      patchesWithoutFileChanges: 5,
+      unreadUserInputs: 6,
     };
     expect(rolloutCountsJson(counts)).toEqual({
       plain: 2,
@@ -372,6 +376,9 @@ describe("rollout counts", () => {
       below_roots: 1,
       newer_than_checked: 1,
       newest_version: "0.170.0",
+      unread_file_changes: 4,
+      patches_without_file_changes: 5,
+      unread_user_inputs: 6,
     });
     expect(rolloutCountsFromJson(rolloutCountsJson(counts))).toEqual(counts);
     expect(rolloutCountsFromJson(undefined)).toBeUndefined();
@@ -424,5 +431,115 @@ describe("rollout counts", () => {
     expect(notes[1]).toContain(
       `4 rollout(s) in the source roots were recorded by a Codex newer than ${CODEX_CHECKED_VERSION} (newest 0.171.0)`,
     );
+  });
+});
+
+describe("rollout counts: what an import read but could not record", () => {
+  it("says file changes it left out, patches with no FileChange record, and questions it did not read", () => {
+    const notes = rolloutNotes(
+      {
+        ...emptyRolloutCounts(),
+        plain: 3,
+        unreadFileChanges: 2,
+        patchesWithoutFileChanges: 1,
+        unreadUserInputs: 4,
+      },
+      true,
+    );
+    expect(notes).toEqual([
+      "2 file change(s) in a FileChange record were not recorded: the record is not completed, or a change is in a shape basou was not checked against; the rollout format may have changed",
+      "1 rollout(s) call apply_patch but hold no FileChange record, so the files those patches changed are not recorded; an older Codex, or Codex run from another tool, may write none, and a patch that failed leaves none",
+      "4 request_user_input call(s) were not read, or only in part, being in a shape basou was not checked against, so no decision was recorded from what they did not read; the rollout format may have changed",
+    ]);
+    expect(rolloutNotes({ ...emptyRolloutCounts(), plain: 3 }, true)).toEqual([]);
+  });
+});
+
+describe("CodexRootMatcher", () => {
+  /** A resolver over a fixed table; a path not in it does not resolve. */
+  function table(entries: Record<string, string>): (path: string) => Promise<string> {
+    return async (path) => {
+      const real = entries[path];
+      if (real === undefined) throw new Error("ENOENT");
+      return real;
+    };
+  }
+
+  it("takes a cwd that is a root by its own spelling, even when nothing resolves", async () => {
+    const matcher = new CodexRootMatcher(["/gone/project"], table({}));
+    expect(await matcher.place("/gone/project")).toEqual({ kind: "root" });
+    expect(await matcher.place("/gone/project/sub")).toEqual({
+      kind: "below",
+      root: "/gone/project",
+    });
+    expect(await matcher.place("/gone/projectx")).toEqual({ kind: "outside" });
+    expect(await matcher.place("/elsewhere")).toEqual({ kind: "outside" });
+  });
+
+  it("takes a cwd spelled another way when both resolve to the root's folder", async () => {
+    const matcher = new CodexRootMatcher(
+      ["/private/tmp/work"],
+      table({
+        "/private/tmp/work": "/private/tmp/work",
+        "/tmp/work": "/private/tmp/work",
+        "/tmp/work/sub": "/private/tmp/work/sub",
+        "/tmp/other": "/private/tmp/other",
+      }),
+    );
+    expect(await matcher.place("/tmp/work")).toEqual({ kind: "root" });
+    expect(await matcher.place("/tmp/work/sub")).toEqual({
+      kind: "below",
+      root: "/private/tmp/work",
+    });
+    expect(await matcher.place("/tmp/other")).toEqual({ kind: "outside" });
+    // A cwd that no longer resolves is matched by its spelling alone.
+    expect(await matcher.place("/tmp/gone")).toEqual({ kind: "outside" });
+  });
+
+  it("takes the folder a root declared through a link resolves to", async () => {
+    const matcher = new CodexRootMatcher(
+      ["/home/me/link"],
+      table({ "/home/me/link": "/data/project", "/data/project": "/data/project" }),
+    );
+    expect(await matcher.place("/data/project")).toEqual({ kind: "root" });
+  });
+
+  it("does not resolve a relative cwd, which names no folder on its own", async () => {
+    const asked: string[] = [];
+    const matcher = new CodexRootMatcher(["/r"], async (path) => {
+      asked.push(path);
+      // Were it asked, every path would resolve into the root.
+      return "/r";
+    });
+    expect(await matcher.place(".")).toEqual({ kind: "outside" });
+    expect(await matcher.place("sub")).toEqual({ kind: "outside" });
+    expect(asked).toEqual(["/r"]);
+    // Through the file system too: this process's own directory is not where
+    // a relative cwd was relative to.
+    const here = new CodexRootMatcher([process.cwd()]);
+    expect(await here.place(".")).toEqual({ kind: "outside" });
+  });
+
+  it("resolves each path once", async () => {
+    const asked: string[] = [];
+    const matcher = new CodexRootMatcher(["/r"], async (path) => {
+      asked.push(path);
+      return path;
+    });
+    await matcher.place("/a");
+    await matcher.place("/a");
+    await matcher.place("/r/b");
+    expect(asked.sort()).toEqual(["/a", "/r", "/r/b"]);
+  });
+
+  it("resolves through the file system by default", async () => {
+    const real = join(dir, "real");
+    const link = join(dir, "link");
+    await mkdir(real);
+    await symlink(real, link);
+    const matcher = new CodexRootMatcher([real]);
+    expect(await matcher.place(link)).toEqual({ kind: "root" });
+    const fromLink = new CodexRootMatcher([link]);
+    expect(await fromLink.place(real)).toEqual({ kind: "root" });
   });
 });
