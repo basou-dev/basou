@@ -46,7 +46,10 @@ export function parseWindow(value: string): number {
 /**
  * Wire `basou review-gaps` onto `program`. A read-only, advisory check for the
  * "external adversarial review before commit" protocol: it surfaces units of
- * work that landed commits with NO bound cross-model (Codex) review trail. It
+ * work that landed commits with NO bound cross-model (Codex) review trail. A
+ * Codex session that ran its own `git commit` within the window, in the repo or
+ * in one its command line does not let basou read, is not taken as a review
+ * there: it may be the session that wrote the work. It
  * never claims a unit WAS reviewed — temporal proximity is not binding — so it
  * surfaces suspicion and leaves the final call to the operator. It writes
  * nothing and enforces nothing.
@@ -55,7 +58,7 @@ export function registerReviewGapsCommand(program: Command): void {
   program
     .command("review-gaps")
     .description(
-      "Surface units of work committed without a bound cross-model review trail (read-only, advisory)",
+      "Surface units of work committed without a bound cross-model review trail (a Codex session that ran no commit of its own within the window, in that repo or in one basou could not tell; read-only, advisory)",
     )
     .option(
       "--repo <name>",
@@ -203,12 +206,37 @@ function unobservedOutcomeSuffix(u: ReviewGapUnit): string {
   return ` · ${scope}exited with no recorded status — landing assumed, not observed`;
 }
 
+/** Marks a cited review session that ran a commit of its own in the window. */
+const ALSO_AUTHOR_MARK = "(also committed)";
+
+/** Where such a commit was: this repo, or one the command line did not name readably. */
+const ALSO_AUTHOR_WHERE = "within the window, in this repo or in one basou could not tell";
+
+/**
+ * Why a nearby review binds nothing. A session that also committed may well
+ * have examined the diff, so "the diff was not examined" would be false of it;
+ * the reason is said per kind of session cited.
+ */
+function nearUnboundReason(u: ReviewGapUnit): string {
+  const authors = u.reviews.filter((r) => r.alsoAuthor).length;
+  if (authors === 0)
+    return "a nearby review exists, but the diff / changed files were not examined";
+  if (authors === u.reviews.length) {
+    return authors === 1
+      ? `a nearby review exists, but that session also committed ${ALSO_AUTHOR_WHERE}, so it is not counted as a review`
+      : `nearby reviews exist, but each session also committed ${ALSO_AUTHOR_WHERE}, so none is counted as a review`;
+  }
+  return `nearby reviews exist, but none is bound: those marked ${ALSO_AUTHOR_MARK} committed ${ALSO_AUTHOR_WHERE}, and the others did not examine the diff / changed files`;
+}
+
 function unitLine(u: ReviewGapUnit, now: Date): string {
   const when = relAge(u.lastCommitAt, now);
   const head = `- ${displayText(u.repo)} ${when} (${u.commitCount} commit${u.commitCount === 1 ? "" : "s"})`;
   if (u.verdict === "near_unbound") {
-    const ids = u.reviews.map((r) => r.sessionId.slice(0, 14)).join(", ");
-    return `${head} — a nearby review exists, but the diff / changed files were not examined [${ids}]${selfReportSuffix(u, true)}${unobservedOutcomeSuffix(u)}`;
+    const ids = u.reviews
+      .map((r) => `${r.sessionId.slice(0, 14)}${r.alsoAuthor ? ` ${ALSO_AUTHOR_MARK}` : ""}`)
+      .join(", ");
+    return `${head} — ${nearUnboundReason(u)} [${ids}]${selfReportSuffix(u, true)}${unobservedOutcomeSuffix(u)}`;
   }
   return `${head} — no bound cross-model review${selfReportSuffix(u, true)}${unobservedOutcomeSuffix(u)}`;
 }
@@ -292,6 +320,12 @@ export function renderReviewGaps(summary: ReviewGapsSummary): string {
   lines.push(
     `Note: read-only advisory. Only captured commits are in scope (newest captured commit: ${summary.newestCommitAt === null ? "none" : relAge(summary.newestCommitAt, now)}). It never auto-judges that a review "happened", and temporal proximity alone is not a pass. It does not enforce.`,
   );
+  // A candidate never cites such a session, so only a gap can carry the mark.
+  if (summary.gaps.some((u) => u.reviews.some((r) => r.alsoAuthor))) {
+    lines.push(
+      `Note: a review session marked ${ALSO_AUTHOR_MARK} ran a command of its own that basou counts as a \`git commit\` (a line containing those words, as for the work's own commits) ${ALSO_AUTHOR_WHERE}, so it may be the session that wrote the work. It is listed, but it never makes a unit a candidate.`,
+    );
+  }
   // Only claimed for a unit the count above actually contains. A candidate can
   // carry a record too, and saying it "stays in the count" would be false there.
   if (summary.gaps.some((u) => u.selfReports.length > 0)) {

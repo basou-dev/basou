@@ -50,6 +50,7 @@ describe("measureReviewGaps", () => {
       generatedAt: "2026-10-06T00:00:00.000Z",
       windowHours: 24,
       scope: null,
+      reviewerRule: { sources: ["codex-import"], alsoAuthorBinds: false },
       repos: [],
       gaps: [unit("omission"), unit("waived")],
       candidates: [unit("candidate")],

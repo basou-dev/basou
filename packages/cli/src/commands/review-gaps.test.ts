@@ -115,6 +115,8 @@ describe("basou review-gaps", () => {
     expect(logs[0]).toContain("Review-trail gaps");
     const parsed = JSON.parse(logs[1] ?? "{}");
     expect(parsed.gaps[0].repo).toBe("alpha");
+    // The payload says which sessions it counted as a review.
+    expect(parsed.reviewerRule).toEqual({ sources: ["codex-import"], alsoAuthorBinds: false });
   });
 
   it("scope restricts the report to the named repo", async () => {
@@ -159,6 +161,7 @@ function summaryOf(
     generatedAt: NOW.toISOString(),
     windowHours: 24,
     scope: null,
+    reviewerRule: { sources: ["codex-import"], alsoAuthorBinds: false },
     repos: [
       {
         repo: "alpha",
@@ -296,7 +299,13 @@ describe("renderReviewGaps", () => {
     const candidate = gapUnit({
       verdict: "candidate",
       reviews: [
-        { sessionId: SES("R1"), examinedDiff: true, files: [], endedAt: NOW.toISOString() },
+        {
+          sessionId: SES("R1"),
+          examinedDiff: true,
+          files: [],
+          endedAt: NOW.toISOString(),
+          alsoAuthor: false,
+        },
       ],
       selfReports: [selfReport()],
     });
@@ -322,7 +331,13 @@ describe("renderReviewGaps", () => {
     const candidate = gapUnit({
       verdict: "candidate",
       reviews: [
-        { sessionId: SES("R1"), examinedDiff: true, files: [], endedAt: NOW.toISOString() },
+        {
+          sessionId: SES("R1"),
+          examinedDiff: true,
+          files: [],
+          endedAt: NOW.toISOString(),
+          alsoAuthor: false,
+        },
       ],
       selfReports: [selfReport({ reviewer: "codex" })],
     });
@@ -432,5 +447,65 @@ describe("renderReviewGaps — the unobserved-outcome caveat", () => {
   it("stays silent when every commit's outcome WAS observed", () => {
     const out = renderReviewGaps(summaryOf([gapUnit({ commitsWithUnobservedOutcome: 0 })]));
     expect(out).not.toContain("no recorded status");
+  });
+});
+
+describe("renderReviewGaps — a review session that also committed", () => {
+  function cited(id: string, alsoAuthor: boolean): ReviewGapUnit["reviews"][number] {
+    return {
+      sessionId: SES(id),
+      // A session that binds nothing without being an author examined nothing.
+      examinedDiff: alsoAuthor,
+      files: [],
+      endedAt: "2026-05-09T09:00:00.000Z",
+      alsoAuthor,
+    };
+  }
+
+  it("does not say the diff went unexamined when the session committed itself", () => {
+    const out = renderReviewGaps(
+      summaryOf([gapUnit({ verdict: "near_unbound", reviews: [cited("A1", true)] })]),
+    );
+    expect(out).toContain(
+      "a nearby review exists, but that session also committed within the window, in this repo or in one basou could not tell, so it is not counted as a review",
+    );
+    expect(out).toContain(`[${SES("A1").slice(0, 14)} (also committed)]`);
+    expect(out).not.toContain("the diff / changed files were not examined");
+    expect(out).toContain(
+      "Note: a review session marked (also committed) ran a command of its own that basou counts as a `git commit` (a line containing those words, as for the work's own commits) within the window, in this repo or in one basou could not tell, so it may be the session that wrote the work. It is listed, but it never makes a unit a candidate.",
+    );
+  });
+
+  it("says why for each kind when authors and other sessions are cited together", () => {
+    const out = renderReviewGaps(
+      summaryOf([
+        gapUnit({ verdict: "near_unbound", reviews: [cited("A1", true), cited("R2", false)] }),
+      ]),
+    );
+    expect(out).toContain(
+      "nearby reviews exist, but none is bound: those marked (also committed) committed within the window, in this repo or in one basou could not tell, and the others did not examine the diff / changed files",
+    );
+    expect(out).toContain(
+      `[${SES("A1").slice(0, 14)} (also committed), ${SES("R2").slice(0, 14)}]`,
+    );
+  });
+
+  it("speaks of each session when every cited one committed", () => {
+    const out = renderReviewGaps(
+      summaryOf([
+        gapUnit({ verdict: "near_unbound", reviews: [cited("A1", true), cited("A2", true)] }),
+      ]),
+    );
+    expect(out).toContain(
+      "nearby reviews exist, but each session also committed within the window, in this repo or in one basou could not tell, so none is counted as a review",
+    );
+  });
+
+  it("keeps the wording and leaves out the note when no cited session committed", () => {
+    const out = renderReviewGaps(
+      summaryOf([gapUnit({ verdict: "near_unbound", reviews: [cited("R2", false)] })]),
+    );
+    expect(out).toContain("a nearby review exists, but the diff / changed files were not examined");
+    expect(out).not.toContain("also committed");
   });
 });

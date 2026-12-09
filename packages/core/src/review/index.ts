@@ -5,6 +5,7 @@ export {
   normalizeRepoKey,
   normalizeRepoPath,
   type RepoPathProblem,
+  type ReviewerRule,
   type ReviewGapRepoSummary,
   type ReviewGapsInput,
   type ReviewGapsSummary,

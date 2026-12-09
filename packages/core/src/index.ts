@@ -444,6 +444,7 @@ export { renderReport } from "./report/index.js";
 export type {
   CitedReview,
   RepoPathProblem,
+  ReviewerRule,
   ReviewGapRepoSummary,
   ReviewGapsInput,
   ReviewGapsSummary,

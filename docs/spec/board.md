@@ -1294,7 +1294,11 @@ page draws it (the repos, the components, the effort, and the tiles of the
 trail and the integrity). In 0.71.0
 they are `portfolio` 1 and every other section 2. From basou 0.73.0 `repos`
 is 3: its `files` leaves out a symlink that leaves the repository
-([5.2](#52-repos)).
+([5.2](#52-repos)). From basou 1.8.0 `review_gaps` is 3: a Codex session that
+ran a `git commit` of its own within the window, in a unit's repository or in
+one basou could not read from the command line, no longer binds that unit, so
+a unit can move from `candidate` to `near_unbound` for the same trail
+([5.6](#56-review_gaps)).
 
 ### 5.2 `repos`
 

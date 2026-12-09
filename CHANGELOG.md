@@ -119,6 +119,33 @@ All notable changes to **basou** are recorded here. The project follows
 
 ### Changed
 
+- **`basou review-gaps` no longer binds a unit of work to a Codex session
+  that committed in the same repository itself.** A Codex session is read as
+  a cross-model review and its own commits form no unit of work, so one that
+  examined the diff and then committed its own work was taken as a review of
+  a later Claude Code commit in the same repository: the unit was listed to
+  confirm (`candidate`) with no review having happened, and the more code
+  Codex wrote, the further the gap count fell. A Codex session that ran a
+  `git commit` of its own within the window (the `--window` hours up to the
+  unit's first commit) in the unit's repository now never binds that unit. A
+  commit is recognised as a committing session's is, by a line containing
+  `git commit`; one observed to fail does not count, one whose outcome was
+  never recorded does, and one whose repository basou cannot read from the
+  command line (a heredoc, a `$(...)`), which a committing session would
+  report as `unknown`, counts in every repository the session examined. Such
+  a session is still cited when it is nearby, having ended before the unit's
+  first commit as a review must: when no other session binds the unit, the
+  unit is `near_unbound`, a gap, and the session is cited with `alsoAuthor:
+  true`; the text report marks it `(also committed)` and says why. When
+  another session binds the unit, it stays a `candidate` and its reviews
+  cite only the sessions that bind it, so such a session drops out of them.
+  Every `--json` payload states the rule as `reviewerRule`: `sources`, the
+  session sources read as a review (`codex-import`, as before), and
+  `alsoAuthorBinds` (`false`). No count is renamed; for the same trail a unit
+  can move from `candidate` to `near_unbound`. The `review_gaps` method of
+  `basou board measure` is now 3, so on every board the next measure fires
+  the axis review's trigger (e) once, as a raised method does, and the next
+  record marks the `review_gaps` section `method_changed`.
 - **`docs/spec/generated-markdown.md` now describes open tracks and voided
   decisions.** Its templates showed neither, though `decisions.md` has
   rendered a voided decision since 0.18.0 and the generated views have

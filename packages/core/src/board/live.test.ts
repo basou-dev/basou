@@ -134,7 +134,7 @@ describe("measureBoardLive", () => {
       repos: 3,
       trail: 2,
       integrity: 2,
-      review_gaps: 2,
+      review_gaps: 3,
       freshness: 2,
       effort: 2,
       components: 2,
