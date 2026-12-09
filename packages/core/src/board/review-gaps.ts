@@ -10,9 +10,10 @@ import { listSessions, lostAmong } from "./sessions.js";
  * The version of how the `review_gaps` section measures. Raised whenever a
  * value of the section would change for the same trail, as when `basou
  * review-gaps` judges a unit of work differently, gains a verdict or changes
- * its default window.
+ * its default window. 3 since a Codex session that committed in a unit's repo
+ * within the window stopped binding that unit.
  */
-export const BOARD_REVIEW_GAPS_METHOD = 2;
+export const BOARD_REVIEW_GAPS_METHOD = 3;
 
 // Every verdict `basou review-gaps` gives, in the order its type lists them.
 // A Record keyed by the union, so a verdict added to the surfacer fails to

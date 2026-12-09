@@ -1615,3 +1615,438 @@ describe("findReviewGaps — a cwd that was never recorded", () => {
     expect(s.gaps[0]?.repo).toBe("alpha");
   });
 });
+
+describe("findReviewGaps — a review session that is also an author", () => {
+  const BETA = "/home/u/projects/beta";
+
+  /** A Claude Code session that committed once in alpha at 2026-05-09T11:00. */
+  async function placeWork(paths: BasouPaths): Promise<void> {
+    await placeSession(
+      paths,
+      { id: SES("W1"), source: "claude-code-import", startedAt: "2026-05-09T10:50:00.000Z" },
+      [
+        cmd(
+          SES("W1"),
+          "claude-code-import",
+          "2026-05-09T11:00:00.000Z",
+          ["-c", "git commit -m work"],
+          ALPHA,
+        ),
+      ],
+    );
+  }
+
+  it("does not bind a Codex session that committed in the repo itself in the window", async () => {
+    const paths = await setup();
+    // It examined the diff, then committed its own work in the same repo.
+    await placeSession(
+      paths,
+      { id: SES("A1"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("A1"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(
+          SES("A1"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(0);
+    expect(s.gaps).toHaveLength(1);
+    expect(s.gaps[0]?.verdict).toBe("near_unbound");
+    expect(s.gaps[0]?.sessionId).toBe(SES("W1"));
+    // Cited, so the operator can see which session it was, and flagged.
+    expect(s.gaps[0]?.reviews).toEqual([
+      {
+        sessionId: SES("A1"),
+        examinedDiff: true,
+        files: [],
+        endedAt: "2026-05-09T10:05:00.000Z",
+        alsoAuthor: true,
+      },
+    ]);
+    // A Codex commit still forms no unit of work of its own.
+    expect(s.repos).toEqual([
+      expect.objectContaining({ repo: "alpha", units: 1, nearUnboundUnits: 1, candidateUnits: 0 }),
+    ]);
+  });
+
+  it("states the rule it applied in the payload", async () => {
+    const paths = await setup();
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.reviewerRule).toEqual({ sources: ["codex-import"], alsoAuthorBinds: false });
+  });
+
+  it("still binds a Codex session whose own commit was in another repo", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("A2"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("A2"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(SES("A2"), "codex-import", "2026-05-09T10:05:00.000Z", ["-c", "git commit -m b"], BETA),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.gaps).toHaveLength(0);
+    expect(s.candidates).toHaveLength(1);
+    expect(s.candidates[0]?.reviews[0]).toMatchObject({ sessionId: SES("A2"), alsoAuthor: false });
+  });
+
+  it("binds a Codex session whose own commit in the repo fell before the window", async () => {
+    const paths = await setup();
+    // The commit is two hours before the unit's first commit; the diff, half an hour.
+    await placeSession(
+      paths,
+      { id: SES("A3"), source: "codex-import", startedAt: "2026-05-09T08:55:00.000Z" },
+      [
+        cmd(
+          SES("A3"),
+          "codex-import",
+          "2026-05-09T09:00:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+        ),
+        cmd(SES("A3"), "codex-import", "2026-05-09T10:30:00.000Z", ["-c", "git diff"], ALPHA),
+      ],
+    );
+    await placeWork(paths);
+    // The window is the run's, not a fixed 24 hours.
+    const narrow = await findReviewGaps({ paths, nowIso: NOW, windowHours: 1 });
+    expect(narrow.candidates).toHaveLength(1);
+    expect(narrow.candidates[0]?.reviews[0]).toMatchObject({
+      sessionId: SES("A3"),
+      alsoAuthor: false,
+    });
+    const wide = await findReviewGaps({ paths, nowIso: NOW, windowHours: 2 });
+    expect(wide.candidates).toHaveLength(0);
+    expect(wide.gaps[0]?.verdict).toBe("near_unbound");
+    expect(wide.gaps[0]?.reviews[0]).toMatchObject({ sessionId: SES("A3"), alsoAuthor: true });
+  });
+
+  it("does not count a commit observed to fail as authorship", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("A4"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("A4"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(
+          SES("A4"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+          1,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(1);
+    expect(s.candidates[0]?.reviews[0]).toMatchObject({ sessionId: SES("A4"), alsoAuthor: false });
+  });
+
+  it("counts a commit whose outcome was never recorded as authorship", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("A5"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("A5"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(
+          SES("A5"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+          null,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(0);
+    expect(s.gaps[0]?.verdict).toBe("near_unbound");
+    expect(s.gaps[0]?.reviews[0]).toMatchObject({ sessionId: SES("A5"), alsoAuthor: true });
+  });
+
+  it("binds through another review session, and cites only that one", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("A6"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("A6"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(
+          SES("A6"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeSession(
+      paths,
+      { id: SES("R7"), source: "codex-import", startedAt: "2026-05-09T10:25:00.000Z" },
+      [cmd(SES("R7"), "codex-import", "2026-05-09T10:30:00.000Z", ["-c", "git diff"], ALPHA)],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.gaps).toHaveLength(0);
+    expect(s.candidates).toHaveLength(1);
+    expect(s.candidates[0]?.reviews).toHaveLength(1);
+    expect(s.candidates[0]?.reviews[0]).toMatchObject({ sessionId: SES("R7"), alsoAuthor: false });
+  });
+
+  it("reads the commit's repo from its `cd`, not from the session's cwd", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("AC"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(
+          SES("AC"),
+          "codex-import",
+          "2026-05-09T10:00:00.000Z",
+          ["-c", `cd ${ALPHA} && git diff`],
+          BETA,
+        ),
+        cmd(
+          SES("AC"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", `cd ${ALPHA} && git commit -m own`],
+          BETA,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(0);
+    expect(s.gaps[0]?.reviews[0]).toMatchObject({ sessionId: SES("AC"), alsoAuthor: true });
+  });
+
+  it("measures the window from the unit's FIRST commit", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("AD"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(
+          SES("AD"),
+          "codex-import",
+          "2026-05-09T10:00:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+        ),
+        cmd(SES("AD"), "codex-import", "2026-05-09T10:30:00.000Z", ["-c", "git diff"], ALPHA),
+      ],
+    );
+    // A unit of two commits, nine hours apart: the window hangs off the first.
+    await placeSession(
+      paths,
+      { id: SES("W2"), source: "claude-code-import", startedAt: "2026-05-09T10:50:00.000Z" },
+      [
+        cmd(
+          SES("W2"),
+          "claude-code-import",
+          "2026-05-09T11:00:00.000Z",
+          ["-c", "git commit -m a"],
+          ALPHA,
+        ),
+        cmd(
+          SES("W2"),
+          "claude-code-import",
+          "2026-05-09T20:00:00.000Z",
+          ["-c", "git commit -m b"],
+          ALPHA,
+        ),
+      ],
+    );
+    const s = await findReviewGaps({ paths, nowIso: NOW, windowHours: 2 });
+    expect(s.candidates).toHaveLength(0);
+    expect(s.gaps[0]?.reviews[0]).toMatchObject({ sessionId: SES("AD"), alsoAuthor: true });
+  });
+
+  it("counts a commit at the very instant of the unit's first commit", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("AE"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("AE"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(
+          SES("AE"),
+          "codex-import",
+          "2026-05-09T11:00:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(0);
+    expect(s.gaps[0]?.reviews[0]).toMatchObject({ sessionId: SES("AE"), alsoAuthor: true });
+  });
+
+  it("measures the window from the unit, not from the review's end", async () => {
+    const paths = await setup();
+    // 09:45 is inside an hour of the review's end (10:30), outside an hour of the unit (11:00).
+    await placeSession(
+      paths,
+      { id: SES("AF"), source: "codex-import", startedAt: "2026-05-09T09:40:00.000Z" },
+      [
+        cmd(
+          SES("AF"),
+          "codex-import",
+          "2026-05-09T09:45:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+        ),
+        cmd(SES("AF"), "codex-import", "2026-05-09T10:30:00.000Z", ["-c", "git diff"], ALPHA),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW, windowHours: 1 });
+    expect(s.candidates).toHaveLength(1);
+    expect(s.candidates[0]?.reviews[0]).toMatchObject({ sessionId: SES("AF"), alsoAuthor: false });
+  });
+
+  it("counts a commit whose repo the command line does not let it read", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("AG"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("AG"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        // A heredoc: where it ran cannot be read, as for a committing session.
+        cmd(
+          SES("AG"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", "git commit -F - <<'EOF'\nown\nEOF"],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(0);
+    expect(s.gaps[0]?.verdict).toBe("near_unbound");
+    expect(s.gaps[0]?.reviews[0]).toMatchObject({
+      sessionId: SES("AG"),
+      examinedDiff: true,
+      alsoAuthor: true,
+    });
+  });
+
+  it("puts such a commit under every repo the session examined", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("AH"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("AH"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(SES("AH"), "codex-import", "2026-05-09T10:01:00.000Z", ["-c", "git diff"], BETA),
+        cmd(
+          SES("AH"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", 'git commit -m "$(cat msg.txt)"'],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    await placeSession(
+      paths,
+      { id: SES("W3"), source: "claude-code-import", startedAt: "2026-05-09T10:50:00.000Z" },
+      [
+        cmd(
+          SES("W3"),
+          "claude-code-import",
+          "2026-05-09T11:00:00.000Z",
+          ["-c", "git commit -m b"],
+          BETA,
+        ),
+      ],
+    );
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(0);
+    expect(s.gaps.map((u) => [u.repo, u.verdict, u.reviews[0]?.alsoAuthor]).sort()).toEqual([
+      ["alpha", "near_unbound", true],
+      ["beta", "near_unbound", true],
+    ]);
+  });
+
+  it("does not count such a commit made after the unit's first commit", async () => {
+    const paths = await setup();
+    // Not among the commands that end the session in alpha, so it can fall later.
+    await placeSession(
+      paths,
+      { id: SES("AJ"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(SES("AJ"), "codex-import", "2026-05-09T10:00:00.000Z", ["-c", "git diff"], ALPHA),
+        cmd(
+          SES("AJ"),
+          "codex-import",
+          "2026-05-09T11:30:00.000Z",
+          ["-c", "git commit -F - <<'EOF'\nlater\nEOF"],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.candidates).toHaveLength(1);
+    expect(s.candidates[0]?.reviews[0]).toMatchObject({ sessionId: SES("AJ"), alsoAuthor: false });
+  });
+
+  it("cites an author beside a session that did not examine the change", async () => {
+    const paths = await setup();
+    await placeSession(
+      paths,
+      { id: SES("A8"), source: "codex-import", startedAt: "2026-05-09T09:55:00.000Z" },
+      [
+        cmd(
+          SES("A8"),
+          "codex-import",
+          "2026-05-09T10:05:00.000Z",
+          ["-c", "git commit -m own"],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeSession(
+      paths,
+      { id: SES("R9"), source: "codex-import", startedAt: "2026-05-09T10:25:00.000Z" },
+      [
+        cmd(
+          SES("R9"),
+          "codex-import",
+          "2026-05-09T10:30:00.000Z",
+          ["-c", "sed -n '1,5p' NOTES.md"],
+          ALPHA,
+        ),
+      ],
+    );
+    await placeWork(paths);
+    const s = await findReviewGaps({ paths, nowIso: NOW });
+    expect(s.gaps[0]?.verdict).toBe("near_unbound");
+    const cited = new Map(s.gaps[0]?.reviews.map((r) => [r.sessionId, r.alsoAuthor]));
+    expect(cited).toEqual(
+      new Map([
+        [SES("A8"), true],
+        [SES("R9"), false],
+      ]),
+    );
+  });
+});

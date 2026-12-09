@@ -13,6 +13,17 @@ import { deriveCommandWorkdir } from "./command-workdir.js";
  * the one that wrote the code — here: Codex) actually examined that repo's diff
  * before the commit.
  *
+ * Who counts as the reviewer is a rule the payload states ({@link ReviewerRule}):
+ * a Codex session, and only one that did not itself commit in that repo within
+ * the unit's window. A Codex session that ran its own `git commit` there may be
+ * the session that wrote the work rather than one that reviewed it, so it never
+ * binds the unit: when it is nearby it is cited on a `near_unbound` unit,
+ * flagged `alsoAuthor`. A commit of its own whose repo cannot be read from the
+ * command line counts in every repo the session examined, since it may have
+ * been in any of them. Codex writing code as well as reviewing it is what made
+ * this necessary — counting such a session would let the gap count fall with
+ * no review having happened.
+ *
  * Hard design rule, learned from killing the naive time-window v1 (which
  * false-cleared the very omission that motivated this): it NEVER emits a
  * confident "reviewed / clear" verdict. Temporal proximity is not binding. The
@@ -22,10 +33,11 @@ import { deriveCommandWorkdir } from "./command-workdir.js";
  *
  *  - `omission`      no cross-model review of this repo in the preceding window.
  *  - `near_unbound`  a review session was nearby but did not examine this repo's
- *                    diff or any changed file (the exact class naive v1 cleared).
- *  - `candidate`     a review session examined this repo's diff / overlapping
- *                    files — listed for the human to confirm it covered THIS
- *                    change. NOT an automatic pass.
+ *                    diff or any changed file (the exact class naive v1 cleared),
+ *                    or committed in this repo itself within the window.
+ *  - `candidate`     a review session that is not itself an author examined
+ *                    this repo's diff / overlapping files — listed for the human
+ *                    to confirm it covered THIS change. NOT an automatic pass.
  *  - `unknown`       the repo or time could not be derived; abstain rather than
  *                    guess (an abstention is never counted as a clear).
  *
@@ -61,6 +73,32 @@ export type CitedReview = {
   /** Basenames of files the session read/inspected in the repo (capped). */
   files: string[];
   endedAt: string | null;
+  /**
+   * The session ran a `git commit` of its own within the window a review is
+   * looked for in (the window hours up to the unit's first commit), in this
+   * repo or in one its command line did not name readably, so it may be the
+   * session that wrote the work rather than a review of it. Such a session
+   * never binds a unit, whatever it examined: it is cited on a `near_unbound`
+   * unit only, and is always false on a `candidate`'s reviews.
+   */
+  alsoAuthor: boolean;
+};
+
+/**
+ * Which sessions the run counted as a review of a unit of work. Reported in the
+ * payload so a consumer reads the run's own rule rather than assuming a
+ * release's.
+ */
+export type ReviewerRule = {
+  /** The session sources (`source.kind`) whose sessions are read as a review. */
+  sources: string[];
+  /**
+   * Whether a review session that ran its own `git commit` in a unit's repo
+   * within the window can bind that unit. When false, such a session never
+   * makes a unit a `candidate`; when it is nearby (it ended within the window,
+   * before the unit's first commit) it is cited with `alsoAuthor: true`.
+   */
+  alsoAuthorBinds: boolean;
 };
 
 /**
@@ -152,6 +190,8 @@ export type ReviewGapsSummary = {
   windowHours: number;
   /** Repos the scope was restricted to, or null when every repo was considered. */
   scope: string[] | null;
+  /** Which sessions counted as a review in this run. */
+  reviewerRule: ReviewerRule;
   repos: ReviewGapRepoSummary[];
   /** Units WITHOUT a binding review trail (omission + near_unbound), recent-first. */
   gaps: ReviewGapUnit[];
@@ -509,6 +549,15 @@ type ReviewRec = {
   endedAt: number | null;
   /** repo key -> what the review touched in it. */
   repos: Map<string, { examinedDiff: boolean; files: Set<string> }>;
+  /**
+   * repo key -> when the session ran a `git commit` of its own there. A commit
+   * is recognised as a committing session's is, an unobserved outcome
+   * included. One whose repo cannot be read from the command line — which a
+   * committing session would report as `unknown` — is put under every repo the
+   * session examined. Either way counting it can only keep a session from
+   * binding, never make one bind.
+   */
+  commits: Map<string, number[]>;
 };
 /**
  * A `review_recorded` event reduced to what binding and display need.
@@ -521,8 +570,26 @@ type SelfReportRec = Omit<SelfReportedReview, "recordedAfterCommit"> & {
   repos: Set<string>;
 };
 
-const REVIEW_SOURCE = "codex-import"; // the cross-model reviewer vendor (v1)
+// The cross-model reviewer vendor. Only its sessions are read as reviews, and
+// their commits never form units of work. One of them that also committed in a
+// unit's repo within the window does not bind that unit (`alsoAuthor`).
+const REVIEW_SOURCE = "codex-import";
 const DEFAULT_WINDOW_HOURS = 24;
+
+/** The rule this release applies; stated in every payload as `reviewerRule`. */
+function reviewerRule(): ReviewerRule {
+  return { sources: [REVIEW_SOURCE], alsoAuthorBinds: false };
+}
+
+/**
+ * Whether a captured command is a `git commit`: a line containing the words,
+ * which is a heuristic in both directions. One test for both sides — the
+ * committing session's units and a review session's own commits — so what
+ * counts as a commit of one session counts as a commit of the other.
+ */
+function isCommitCommand(args: string[]): boolean {
+  return args.join(" ").includes("git commit");
+}
 
 export type ReviewGapsInput = {
   paths: BasouPaths;
@@ -563,6 +630,9 @@ export async function findReviewGaps(input: ReviewGapsInput): Promise<ReviewGaps
   for (const entry of entries) {
     const isReview = entry.session.session.source.kind === REVIEW_SOURCE;
     const reviewRepos = new Map<string, { examinedDiff: boolean; files: Set<string> }>();
+    const reviewCommits = new Map<string, number[]>();
+    // Own commits whose repo the command line does not let basou read.
+    const unplacedCommits: number[] = [];
     let reviewEnd: number | null = null;
 
     try {
@@ -627,18 +697,30 @@ export async function findReviewGaps(input: ReviewGapsInput): Promise<ReviewGaps
           // wins over cwd), symmetric with commit derivation, so `cd other &&
           // git diff` is not credited to the session's starting cwd.
           const repo = commandRepo(ev.command, ev.args, ev.cwd);
-          if (repo === null) continue;
+          if (repo === null) {
+            // Not evidence of a review anywhere, but still a commit of its own
+            // somewhere: kept, so it can mark the session as an author below.
+            if (isCommitCommand(ev.args) && !Number.isNaN(at)) unplacedCommits.push(at);
+            continue;
+          }
           const ins = inspectCommand(ev.args);
           const slot = reviewRepos.get(repo) ?? { examinedDiff: false, files: new Set() };
           if (ins.examinedDiff) slot.examinedDiff = true;
           for (const f of ins.files) slot.files.add(f);
           reviewRepos.set(repo, slot);
+          // Its own commit still forms no unit of work; it is kept to tell,
+          // per unit, whether this session is also an author in that repo.
+          if (isCommitCommand(ev.args) && !Number.isNaN(at)) {
+            const times = reviewCommits.get(repo) ?? [];
+            times.push(at);
+            reviewCommits.set(repo, times);
+          }
           if (!Number.isNaN(at)) reviewEnd = reviewEnd === null ? at : Math.max(reviewEnd, at);
           continue;
         }
 
         // committing (code-author) session: collect git-commit events
-        if (!ev.args.join(" ").includes("git commit")) continue;
+        if (!isCommitCommand(ev.args)) continue;
         const { key: repo, resolved: keyResolved } = commandRepoWithProvenance(
           ev.command,
           ev.args,
@@ -669,7 +751,19 @@ export async function findReviewGaps(input: ReviewGapsInput): Promise<ReviewGaps
     }
 
     if (isReview && reviewRepos.size > 0) {
-      reviews.push({ sessionId: entry.sessionId, endedAt: reviewEnd, repos: reviewRepos });
+      // A commit that could have been in any repo is counted in each repo the
+      // session examined: the side that can only withhold a binding.
+      if (unplacedCommits.length > 0) {
+        for (const repo of reviewRepos.keys()) {
+          reviewCommits.set(repo, [...(reviewCommits.get(repo) ?? []), ...unplacedCommits]);
+        }
+      }
+      reviews.push({
+        sessionId: entry.sessionId,
+        endedAt: reviewEnd,
+        repos: reviewRepos,
+        commits: reviewCommits,
+      });
     }
   }
 
@@ -742,7 +836,20 @@ export async function findReviewGaps(input: ReviewGapsInput): Promise<ReviewGaps
         if (!r.repos.has(repoPath) || r.endedAt === null) return false;
         return r.endedAt <= earliest && r.endedAt >= earliest - windowMs;
       });
+      // A nearby review session that committed in this repo itself, within the
+      // same window, may be the session that wrote the work it appears to
+      // review, so it never binds; it stays nearby and is cited as an author.
+      // The window ends at `earliest`, as the search for a review does. A commit
+      // in this repo cannot fall later (the session's last command in a repo
+      // ended by `earliest` for it to be nearby), but one whose repo could not
+      // be read is not among those commands and can.
+      const authors = new Set(
+        nearby.filter((r) =>
+          (r.commits.get(repoPath) ?? []).some((t) => t >= earliest - windowMs && t <= earliest),
+        ),
+      );
       const bound = nearby.filter((r) => {
+        if (authors.has(r)) return false;
         const touched = r.repos.get(repoPath);
         if (touched === undefined) return false;
         if (touched.examinedDiff) return true;
@@ -770,6 +877,7 @@ export async function findReviewGaps(input: ReviewGapsInput): Promise<ReviewGaps
           examinedDiff: r.repos.get(repoPath)?.examinedDiff ?? false,
           files: [...(r.repos.get(repoPath)?.files ?? [])].slice(0, 8),
           endedAt: r.endedAt === null ? null : new Date(r.endedAt).toISOString(),
+          alsoAuthor: authors.has(r),
         })),
       });
     }
@@ -833,6 +941,7 @@ export async function findReviewGaps(input: ReviewGapsInput): Promise<ReviewGaps
     generatedAt: input.nowIso,
     windowHours,
     scope,
+    reviewerRule: reviewerRule(),
     repos,
     gaps: units.filter(isGap).sort(recentFirst),
     candidates: units.filter((u) => u.verdict === "candidate").sort(recentFirst),
