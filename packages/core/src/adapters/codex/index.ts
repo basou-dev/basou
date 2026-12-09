@@ -17,5 +17,14 @@ export {
   SESSION_START_HOOK_TIMEOUT_SECONDS,
   upsertSessionStartHook,
 } from "./hooks-json.js";
-export type { CodexRolloutRecord, CodexRolloutToPayloadOptions } from "./rollout-importer.js";
-export { CODEX_IMPORT_SOURCE, codexRolloutToImportPayload } from "./rollout-importer.js";
+export type {
+  CodexRolloutDerivation,
+  CodexRolloutRecord,
+  CodexRolloutToPayloadOptions,
+  CodexUnreadRecords,
+} from "./rollout-importer.js";
+export {
+  CODEX_IMPORT_SOURCE,
+  codexRolloutToImportDerivation,
+  codexRolloutToImportPayload,
+} from "./rollout-importer.js";

@@ -21,7 +21,7 @@ export async function warnIfObservationsRefused(paths: BasouPaths): Promise<void
     console.error(
       `basou: ${reason} (in ${displayPath(dirname(paths.root))}). ` +
         "The files a session changes through the shell are not observed there, " +
-        "so a session imported now records only the files its transcript names.",
+        "so a session imported now records only the files its transcript or rollout names.",
     );
   }
 }

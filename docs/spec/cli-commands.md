@@ -397,7 +397,11 @@ register only the planning master and drop the view / member entry.
 Capture coverage. `basou view --portfolio --check` also reports which native
 session logs on this machine are imported by **no** registered workspace. Both
 importers attribute a source log by its own recorded `cwd` and require that
-`cwd` to **equal** a declared source root; a log matching nothing is dropped,
+`cwd` to **be** a declared source root: for the Claude Code importer, equal to
+it string for string; for the Codex importer, equal to it or resolving through
+`realpath` to the same folder, since Codex records the `cwd` as it was given, a
+symlink not followed. The check applies the same rule per importer. A log
+matching nothing is dropped,
 and the drop is invisible from inside any single workspace — dropping a sibling
 workspace's log is correct there, so only the whole registry can tell "no
 workspace imports this" from "not this one". It therefore runs only for
@@ -405,16 +409,18 @@ workspace imports this" from "not this one". It therefore runs only for
 the registry, so a registry-wide claim would be false against it.
 
 The report groups the unattributed logs by recorded `cwd` and separates three
-cases, whose remedies differ:
+cases, whose remedies differ. A `cwd` the two importers place differently (a
+Codex rollout inside a root reached through a symlink, a Claude Code transcript
+under no root) is one group for each case:
 
 - `no_declared_root` — the `cwd` is under no declared root of any registered
   workspace. Usually a project nobody registered. A scratch directory, a temp
   path, or a GUI tool's own working directory has no repo to declare and is
   expected to stay here.
 - `below_declared_root` — the `cwd` sits **inside** a declared root without
-  equalling it, so the exact-match rule drops it: the enclosing declaration does
-  not cover it. Declaring that subdirectory itself as a further
-  `import.source_roots` entry does capture it.
+  being it (for a Codex rollout, under either spelling), so the rule above drops
+  it: the enclosing declaration does not cover it. Declaring that subdirectory
+  itself as a further `import.source_roots` entry does capture it.
 - `dir_not_listed` — Claude Code only. The `cwd` **is** a declared root, but the
   transcript sits in a per-project directory that no declared root encodes to,
   and the importer only ever lists `encodeProjectDir(root)` directories, so the
@@ -440,9 +446,10 @@ directory walk is coverage's own) and its `inspectRollout` for a rollout's
 `cwd` (so a rollout whose first record is not a usable `session_meta` is
 reported as uncaptured, not attributed to a `cwd` appearing later in the file,
 and a compressed rollout this Node.js cannot read is unreadable, its verdict
-unknown), and `encodeProjectDir` for which transcript directories the Claude
-importer will list. Claude's per-project listing is flat, so nested subagent
-transcripts are not imported and are not counted. A log carrying no usable `cwd`
+unknown), the Codex importer's `CodexRootMatcher` for whether that `cwd` is a
+declared root, inside one, or under none, and `encodeProjectDir` for which
+transcript directories the Claude importer will list. Claude's per-project
+listing is flat, so nested subagent transcripts are not imported and are not counted. A log carrying no usable `cwd`
 is dropped by both importers and is counted as uncaptured — just with no
 directory to name — so the report never says "OK" on the strength of a log it
 could not place.

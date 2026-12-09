@@ -18,7 +18,7 @@ import {
   claudeTranscriptOwnRecords,
   claudeTranscriptRecordUuid,
   claudeTranscriptToImportDerivation,
-  codexRolloutToImportPayload,
+  codexRolloutToImportDerivation,
   displayPath,
   type Event,
   enumerateSessionEntries,
@@ -41,6 +41,7 @@ import {
 import type { Command } from "commander";
 import {
   CODEX_CHECKED_VERSION,
+  CodexRootMatcher,
   describeRolloutCounts,
   emptyRolloutCounts,
   inspectRollout,
@@ -352,7 +353,7 @@ export async function doRunImportClaudeCode(
 ): Promise<void> {
   assertSelector(options);
   const { repositoryRoot, paths, manifest } = await resolveImportTarget(ctx);
-  // Only this adapter reads observations. Said once per run, not per session
+  // Both adapters read observations. Said once per run, not per session
   // (a refused directory costs every session imported here its observed
   // files), and before the transcripts are looked for, so a run that finds
   // none still says it.
@@ -381,8 +382,9 @@ export async function doRunImportClaudeCode(
   // Attribute each transcript by its OWN recorded cwd and skip any that does not
   // belong to a requested project — mirroring the Codex adapter's cwd guard —
   // so a colliding sibling project's transcripts are not imported under this one.
-  // (Equality matches the Codex adapter: the recorded cwd must equal a resolved
-  // source root verbatim.)
+  // (Equality, string for string. The Codex import also takes a cwd that
+  // resolves to a root's own folder (`CodexRootMatcher`); this one does not,
+  // since it lists transcripts only under the encoding of a root's own path.)
   const projectSet = new Set(projectPaths);
   const candidates: ImportCandidate[] = files.map((file) => {
     // The transcript filename is the Claude session id; it is both the dedup
@@ -449,6 +451,8 @@ export async function doRunImportCodex(
 ): Promise<void> {
   assertSelector(options);
   const { repositoryRoot, paths, manifest } = await resolveImportTarget(ctx);
+  // As for the Claude Code import (see there).
+  await warnIfObservationsRefused(paths);
 
   const projectPaths = resolveSourceRoots({
     projectFlags: options.project ?? [],
@@ -500,17 +504,22 @@ export async function doRunImportCodex(
         unreadable();
         return { payload: null, leftOutCopies: false, withheldDerived: [], unreadable: true };
       }
-      return {
-        payload: codexRolloutToImportPayload(read.records as CodexRolloutRecord[], {
-          workspaceId: manifest.workspace.id,
-          externalId,
-          // A compressed rollout records its decompressed size, the size a later
-          // import measures it by.
-          sourceSizeBytes: read.sizeBytes,
-        }),
-        leftOutCopies: false,
-        withheldDerived: [],
-      };
+      // What the hooks observed through git while this session ran, as for
+      // the Claude Code import. Absent until a hook has observed it.
+      const observation = await readSessionObservation(paths.observations, externalId);
+      const observedFiles = observation === null ? [] : observedFilesOf(observation);
+      const derivation = codexRolloutToImportDerivation(read.records as CodexRolloutRecord[], {
+        workspaceId: manifest.workspace.id,
+        externalId,
+        // A compressed rollout records its decompressed size, the size a later
+        // import measures it by.
+        sourceSizeBytes: read.sizeBytes,
+        ...(observedFiles.length > 0 ? { observedFiles } : {}),
+      });
+      counts.unreadFileChanges += derivation.unread.fileChanges;
+      counts.patchesWithoutFileChanges += derivation.unread.patchesWithoutFileChanges;
+      counts.unreadUserInputs += derivation.unread.userInputs;
+      return { payload: derivation.payload, leftOutCopies: false, withheldDerived: [] };
     },
   }));
 
@@ -1366,8 +1375,10 @@ async function statSize(file: string): Promise<number | undefined> {
  * Discover the Codex rollouts that belong to any of `projectPaths`. Codex
  * stores rollouts under date directories (not per-project like Claude), so the
  * whole tree is walked once and each rollout's `session_meta.cwd` is matched
- * against the set of requested roots. The exact-match is also the safety
- * boundary: only sessions started in a requested root are ever imported.
+ * against the set of requested roots. The match is also the safety boundary:
+ * only sessions started in a requested root itself are ever imported, the
+ * root's own path or the same folder under another spelling
+ * ({@link CodexRootMatcher}), never a directory inside it.
  * `--session` narrows to a single rollout by its Codex session id within those
  * roots; a session id that matches no rollout is an error, mirroring how the
  * Claude path fails on a missing `--session` transcript rather than reporting a
@@ -1384,7 +1395,7 @@ async function discoverCodexRollouts(
   options: ImportCodexOptions,
   zstd: ZstdApi | null,
 ): Promise<{ rollouts: DiscoveredRollout[]; counts: RolloutCounts }> {
-  const projectSet = new Set(projectPaths);
+  const roots = new CodexRootMatcher(projectPaths);
   const counts = emptyRolloutCounts();
   const matched: DiscoveredRollout[] = [];
   for (const { file, encoding } of await findRolloutFiles(sessionsRoot)) {
@@ -1398,9 +1409,10 @@ async function discoverCodexRollouts(
       counts.unrecognized++;
       continue;
     }
-    if (!projectSet.has(meta.cwd)) {
+    const placement = await roots.place(meta.cwd);
+    if (placement.kind !== "root") {
       // Only a session started in a source root itself is imported.
-      if (isBelowARoot(meta.cwd, projectSet)) counts.belowRoots++;
+      if (placement.kind === "below") counts.belowRoots++;
       else counts.outsideRoots++;
       continue;
     }
@@ -1418,17 +1430,6 @@ async function discoverCodexRollouts(
     throw new Error("Codex rollout not found for session id in project");
   }
   return { rollouts: matched, counts };
-}
-
-/**
- * Whether `cwd` sits inside one of `roots` without being it, by the rule the
- * capture coverage reports `below_declared_root` with.
- */
-function isBelowARoot(cwd: string, roots: ReadonlySet<string>): boolean {
-  for (const root of roots) {
-    if (cwd.startsWith(root.endsWith("/") ? root : `${root}/`)) return true;
-  }
-  return false;
 }
 
 /** A rollout whose `session_meta` puts it in a requested root. */

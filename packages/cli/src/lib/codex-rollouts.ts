@@ -1,5 +1,6 @@
 import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import type { Transform } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import * as zlib from "node:zlib";
@@ -234,6 +235,88 @@ export async function rolloutContentSize(
   return size;
 }
 
+/** Where a Codex session's recorded cwd stands against a set of source roots. */
+export type RootPlacement =
+  /** The cwd is a source root: the session is imported. */
+  | { kind: "root" }
+  /** The cwd is a directory inside `root` without being it: not imported. */
+  | { kind: "below"; root: string }
+  /** The cwd is under no source root. */
+  | { kind: "outside" };
+
+/**
+ * Places a Codex session's recorded cwd against source roots, by the one rule
+ * the importer and the capture-coverage check share. The cwd is in a root when
+ * it is the root's own path, string for string, or when both resolve, through
+ * `realpath` from `node:fs/promises`, to the same directory. Codex records the
+ * cwd as it was spelled when the session started, a symlink not followed, so
+ * one folder can arrive under another spelling (`/tmp/x` for a root declared as
+ * `/private/tmp/x`). The string match comes first and needs nothing to exist:
+ * a root that no longer resolves (a project that moved, declared by its old
+ * path) still takes the sessions recorded under it.
+ *
+ * Only the same folder counts. A cwd inside a root, by either spelling, is
+ * `below` and is not imported: that folder has to be declared as a source root
+ * of its own. Each path is resolved once per matcher, at the time of the
+ * import, not of the session. Only an absolute path is resolved: a relative
+ * one names no folder without the directory it was relative to, which is not
+ * this process's, so it is compared string for string alone.
+ */
+export class CodexRootMatcher {
+  private readonly roots: string[];
+  private readonly rootSet: Set<string>;
+  private readonly resolved = new Map<string, Promise<string | undefined>>();
+  private resolvedRoots: Promise<Array<{ root: string; real: string }>> | undefined;
+
+  constructor(
+    roots: Iterable<string>,
+    private readonly resolveReal: (path: string) => Promise<string> = realpath,
+  ) {
+    this.roots = [...new Set(roots)];
+    this.rootSet = new Set(this.roots);
+  }
+
+  async place(cwd: string): Promise<RootPlacement> {
+    if (this.rootSet.has(cwd)) return { kind: "root" };
+    const roots = await this.rootsResolved();
+    const real = await this.real(cwd);
+    if (real !== undefined && roots.some((r) => r.real === real)) return { kind: "root" };
+    const enclosing = this.roots.find((root) => isInside(cwd, root));
+    if (enclosing !== undefined) return { kind: "below", root: enclosing };
+    if (real !== undefined) {
+      const resolvedEnclosing = roots.find((r) => isInside(real, r.real));
+      if (resolvedEnclosing !== undefined) return { kind: "below", root: resolvedEnclosing.root };
+    }
+    return { kind: "outside" };
+  }
+
+  private rootsResolved(): Promise<Array<{ root: string; real: string }>> {
+    this.resolvedRoots ??= Promise.all(
+      this.roots.map(async (root) => ({ root, real: await this.real(root) })),
+    ).then((all) => all.filter((r): r is { root: string; real: string } => r.real !== undefined));
+    return this.resolvedRoots;
+  }
+
+  private real(path: string): Promise<string | undefined> {
+    let found = this.resolved.get(path);
+    if (found === undefined) {
+      found = !isAbsolute(path)
+        ? Promise.resolve(undefined)
+        : this.resolveReal(path).then(
+            (real) => real,
+            () => undefined,
+          );
+      this.resolved.set(path, found);
+    }
+    return found;
+  }
+}
+
+/** Whether `path` is strictly inside `dir`, compared as strings with a separator. */
+function isInside(path: string, dir: string): boolean {
+  return path.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
+}
+
 /** What a rollout's first record says, or why it says nothing usable. */
 export type RolloutInspection =
   | { status: "ok"; id: string; cwd: string; cliVersion?: string }
@@ -305,14 +388,27 @@ export type RolloutCounts = {
   outsideRoots: number;
   /**
    * Recognized, and started in a directory inside a source root that is not
-   * the root itself. Not imported: a session is imported only when it started
-   * in a source root.
+   * the root itself ({@link CodexRootMatcher}). Not imported: a session is
+   * imported only when it started in a source root.
    */
   belowRoots: number;
   /** Started in a source root and recorded by a Codex newer than {@link CODEX_CHECKED_VERSION}. */
   newerThanChecked: number;
   /** The newest Codex version among the rollouts started in a source root, if any names one. */
   newestVersion: string | null;
+  /*
+   * The three below count records in a shape there is no sample of, so they
+   * were not read, summed over the rollouts this import READ (those it
+   * imported, re-imported, or found nothing to import in), not over the whole
+   * tree: an imported rollout that has not changed is not read again. See
+   * `CodexUnreadRecords` in `@basou/core`.
+   */
+  /** File changes a `FileChange` record lists that were not recorded. */
+  unreadFileChanges: number;
+  /** Rollouts that call `apply_patch` but hold no `FileChange` record, so their patches' files are not recorded. */
+  patchesWithoutFileChanges: number;
+  /** `request_user_input` calls not read, or read only in part. */
+  unreadUserInputs: number;
 };
 
 /** Counts with nothing found yet. */
@@ -326,6 +422,9 @@ export function emptyRolloutCounts(): RolloutCounts {
     belowRoots: 0,
     newerThanChecked: 0,
     newestVersion: null,
+    unreadFileChanges: 0,
+    patchesWithoutFileChanges: 0,
+    unreadUserInputs: 0,
   };
 }
 
@@ -340,6 +439,9 @@ export function rolloutCountsJson(counts: RolloutCounts): Record<string, number 
     below_roots: counts.belowRoots,
     newer_than_checked: counts.newerThanChecked,
     newest_version: counts.newestVersion,
+    unread_file_changes: counts.unreadFileChanges,
+    patches_without_file_changes: counts.patchesWithoutFileChanges,
+    unread_user_inputs: counts.unreadUserInputs,
   };
 }
 
@@ -356,6 +458,9 @@ export function rolloutCountsFromJson(value: unknown): RolloutCounts | undefined
     belowRoots: count(value.below_roots),
     newerThanChecked: count(value.newer_than_checked),
     newestVersion: typeof value.newest_version === "string" ? value.newest_version : null,
+    unreadFileChanges: count(value.unread_file_changes),
+    patchesWithoutFileChanges: count(value.patches_without_file_changes),
+    unreadUserInputs: count(value.unread_user_inputs),
   };
 }
 
@@ -379,8 +484,9 @@ export function describeRolloutCounts(counts: RolloutCounts): string {
 
 /**
  * What needs saying beyond the counts, one sentence each: rollouts that were
- * not read, ones that did not read as a rollout, and ones a newer Codex wrote.
- * `zstdAvailable` is whether the Node.js that read them has zstd.
+ * not read, ones that did not read as a rollout, ones a newer Codex wrote, and
+ * records a rollout held in a shape basou did not read. `zstdAvailable` is
+ * whether the Node.js that read them has zstd.
  */
 export function rolloutNotes(counts: RolloutCounts, zstdAvailable: boolean): string[] {
   const notes: string[] = [];
@@ -406,6 +512,21 @@ export function rolloutNotes(counts: RolloutCounts, zstdAvailable: boolean): str
     const newest = counts.newestVersion !== null ? ` (newest ${counts.newestVersion})` : "";
     notes.push(
       `${n(counts.newerThanChecked)} rollout(s) in the source roots were recorded by a Codex newer than ${CODEX_CHECKED_VERSION}${newest}, the newest version basou was checked against; if a count looks wrong, the rollout format may have changed`,
+    );
+  }
+  if (counts.unreadFileChanges > 0) {
+    notes.push(
+      `${n(counts.unreadFileChanges)} file change(s) in a FileChange record were not recorded: the record is not completed, or a change is in a shape basou was not checked against; the rollout format may have changed`,
+    );
+  }
+  if (counts.patchesWithoutFileChanges > 0) {
+    notes.push(
+      `${n(counts.patchesWithoutFileChanges)} rollout(s) call apply_patch but hold no FileChange record, so the files those patches changed are not recorded; an older Codex, or Codex run from another tool, may write none, and a patch that failed leaves none`,
+    );
+  }
+  if (counts.unreadUserInputs > 0) {
+    notes.push(
+      `${n(counts.unreadUserInputs)} request_user_input call(s) were not read, or only in part, being in a shape basou was not checked against, so no decision was recorded from what they did not read; the rollout format may have changed`,
     );
   }
   return notes;

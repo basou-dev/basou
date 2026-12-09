@@ -2598,7 +2598,7 @@ describe.skipIf(process.platform === "win32")(
       );
 
       expect(noticesOf(err)).toEqual([
-        `basou: .basou/tmp is a symlink; refusing to operate (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript names.`,
+        `basou: .basou/tmp is a symlink; refusing to operate (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript or rollout names.`,
       ]);
       // What the line says: both sessions hold only what their transcripts name.
       expect(await relatedFilesOf(repo)).toEqual([["a.ts"], ["a.ts"]]);
@@ -2615,7 +2615,7 @@ describe.skipIf(process.platform === "win32")(
       await doRunImportClaudeCode({ all: true, dryRun: true }, ctx);
       await doRunImportClaudeCode({ all: true }, ctx);
 
-      const expected = `basou: .basou/tmp/observations exists but is not a directory (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript names.`;
+      const expected = `basou: .basou/tmp/observations exists but is not a directory (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript or rollout names.`;
       expect(noticesOf(err)).toEqual([expected, expected]);
     });
 
@@ -2632,7 +2632,7 @@ describe.skipIf(process.platform === "win32")(
       );
 
       expect(noticesOf(err)).toEqual([
-        `basou: .basou/tmp is a symlink; refusing to operate (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript names.`,
+        `basou: .basou/tmp is a symlink; refusing to operate (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript or rollout names.`,
       ]);
     });
 
@@ -2657,7 +2657,7 @@ describe.skipIf(process.platform === "win32")(
       expect(noticesOf(err)).toEqual([]);
     });
 
-    it("the codex import, which reads no observation, says nothing", async () => {
+    it("the codex import, which reads observations too, says the same once", async () => {
       const repo = await setupInitedRepo();
       await writeRollout("codex-1", codexActionRollout(repo, "codex-1"));
       const paths = basouPaths(repo);
@@ -2667,7 +2667,10 @@ describe.skipIf(process.platform === "win32")(
       const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
       await doRunImportCodex({ all: true }, { cwd: repo, codexSessionsDir: getCodexRoot() });
 
-      expect(noticesOf(err)).toEqual([]);
+      expect(noticesOf(err)).toEqual([
+        `basou: .basou/tmp is a symlink; refusing to operate (in ${repo}). The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript or rollout names.`,
+      ]);
+      // The session is imported all the same, with what its rollout shows.
       expect(await listSessionDirs(repo)).toHaveLength(1);
     });
   },
@@ -3144,6 +3147,9 @@ describe("basou import codex: compressed rollouts and what the sessions tree hel
       below_roots: 1,
       newer_than_checked: 0,
       newest_version: "0.169.1",
+      unread_file_changes: 0,
+      patches_without_file_changes: 0,
+      unread_user_inputs: 0,
     });
 
     const human = await importCodex(repo);
@@ -3330,6 +3336,9 @@ describe("basou import codex: compressed rollouts and what the sessions tree hel
       below_roots: 0,
       newer_than_checked: 1,
       newest_version: "0.170.0",
+      unread_file_changes: 0,
+      patches_without_file_changes: 0,
+      unread_user_inputs: 0,
     });
   });
 
@@ -3432,4 +3441,332 @@ describe("basou import codex: compressed rollouts and what the sessions tree hel
       expect(await commandsIn(repo, sid)).toBe(1);
     },
   );
+});
+
+describe("basou import codex: file changes, answered questions, and one folder under two spellings", () => {
+  /** A FileChange record (the sampled shape, made-up content) for `changes`. */
+  function fileChangeRecord(
+    timestamp: string,
+    changes: Record<string, unknown>,
+    status = "completed",
+  ): Record<string, unknown> {
+    return {
+      type: "event_msg",
+      timestamp,
+      payload: {
+        type: "item_completed",
+        item: { type: "FileChange", id: `fc-${timestamp}`, changes, status, stdout: "Success." },
+      },
+    };
+  }
+
+  /** A `request_user_input` call and its answer (the sampled shapes, made-up content). */
+  function questionRecords(callId: string, answer: string): Array<Record<string, unknown>> {
+    return [
+      {
+        type: "response_item",
+        timestamp: "2026-05-10T00:00:03.000Z",
+        payload: {
+          type: "function_call",
+          name: "request_user_input",
+          call_id: callId,
+          arguments: JSON.stringify({
+            questions: [
+              {
+                id: "store",
+                header: "Store",
+                question: "Where should the cache live?",
+                options: [
+                  { label: "Memory", description: "Fast" },
+                  { label: "Disk", description: "Durable" },
+                ],
+              },
+            ],
+          }),
+        },
+      },
+      {
+        type: "response_item",
+        timestamp: "2026-05-10T00:00:04.000Z",
+        payload: {
+          type: "function_call_output",
+          call_id: callId,
+          output: JSON.stringify({ answers: { store: { answers: [answer] } } }),
+        },
+      },
+    ];
+  }
+
+  async function run(
+    repo: string,
+    options: { json?: boolean; project?: string[]; dryRun?: boolean } = {},
+  ): Promise<{ json: Record<string, unknown> | undefined; out: string[]; err: string[] }> {
+    const out: string[] = [];
+    const err: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      out.push(args.map((a) => String(a)).join(" "));
+    });
+    const error = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      err.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      await doRunImportCodex(
+        {
+          all: true,
+          json: options.json === true,
+          ...(options.project !== undefined ? { project: options.project } : {}),
+          ...(options.dryRun === true ? { dryRun: true } : {}),
+        },
+        { cwd: repo, codexSessionsDir: getCodexRoot(), zstd: FAKE_ZSTD },
+      );
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+    }
+    const json =
+      options.json === true
+        ? (JSON.parse(out[out.length - 1] ?? "{}") as Record<string, unknown>)
+        : undefined;
+    return { json, out, err };
+  }
+
+  it("records the files a FileChange lists and the decision an answer confirms", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-fc", [
+      ...codexActionRollout(repo, "codex-fc"),
+      ...questionRecords("call_q", "Disk"),
+      fileChangeRecord("2026-05-10T00:00:05.000Z", {
+        [join(repo, "src", "a.ts")]: { type: "update", unified_diff: "@@", move_path: null },
+        [join(repo, "old.ts")]: {
+          type: "update",
+          unified_diff: "@@",
+          move_path: join(repo, "new.ts"),
+        },
+      }),
+    ]);
+    // What a hook observed through git while the session ran joins related_files.
+    await writeSessionObservation(basouPaths(repo).observations, {
+      schema_version: SESSION_OBSERVATION_SCHEMA_VERSION,
+      external_id: "codex-fc",
+      started_at: "2026-05-10T00:00:00.000Z",
+      updated_at: "2026-05-10T00:00:06.000Z",
+      repos: [
+        {
+          path: repo,
+          base_head: null,
+          base_dirty: [],
+          files: [{ path: join(repo, "shell.txt"), change_type: "added" }],
+        },
+      ],
+    });
+
+    await run(repo);
+
+    const [sid] = await listSessionDirs(repo);
+    if (sid === undefined) throw new Error("expected one session");
+    const events = await readEvents(repo, sid);
+    expect(events.map((e) => e.type)).toEqual([
+      "session_started",
+      "command_executed",
+      "decision_recorded",
+      "file_changed",
+      "file_changed",
+      "session_ended",
+    ]);
+    const decision = events.find((e) => e.type === "decision_recorded") as
+      | (StoredEvent & { title?: string })
+      | undefined;
+    expect(decision?.title).toBe("Where should the cache live? -> Disk");
+    const renamed = events.find(
+      (e) => e.type === "file_changed" && (e as { change_type?: string }).change_type === "renamed",
+    ) as (StoredEvent & { path?: string; old_path?: string }) | undefined;
+    expect(renamed?.path).toBe(join(repo, "new.ts"));
+    expect(renamed?.old_path).toBe(join(repo, "old.ts"));
+    expect((await verifyEventsChain(basouPaths(repo), sid)).status).toBe("verified");
+
+    const { session } = await readSession(repo, sid);
+    expect(session.related_files).toEqual(["new.ts", "shell.txt", join("src", "a.ts")]);
+    expect(session.label).toBe("codex 2026-05-10: 1 command, 3 files");
+  });
+
+  it("imports a rollout whose only action is a file change", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-edit-only", [
+      {
+        type: "session_meta",
+        timestamp: "2026-05-10T00:00:00.000Z",
+        payload: { id: "codex-edit-only", cwd: repo, timestamp: "2026-05-10T00:00:00.000Z" },
+      },
+      fileChangeRecord("2026-05-10T00:00:05.000Z", {
+        [join(repo, "a.ts")]: { type: "add", content: "x" },
+      }),
+    ]);
+
+    const { json } = await run(repo, { json: true });
+
+    expect(json?.imported_count).toBe(1);
+    expect(json?.skipped_no_action).toBe(0);
+  });
+
+  it("re-imports a grown rollout with its new file changes, keeping the session and its event ids", async () => {
+    const repo = await setupInitedRepo();
+    const first = codexActionRollout(repo, "codex-grow");
+    await writeRollout("codex-grow", first);
+    await run(repo);
+    const [sid] = await listSessionDirs(repo);
+    if (sid === undefined) throw new Error("expected one session");
+    const before = await readEvents(repo, sid);
+
+    await writeRollout("codex-grow", [
+      ...first,
+      fileChangeRecord("2026-05-10T00:00:05.000Z", {
+        [join(repo, "a.ts")]: { type: "delete", content: "x" },
+      }),
+    ]);
+    const { json } = await run(repo, { json: true });
+
+    expect(json?.reimported_count).toBe(1);
+    expect(await listSessionDirs(repo)).toEqual([sid]);
+    const after = await readEvents(repo, sid);
+    expect(after.map((e) => e.type)).toEqual([
+      "session_started",
+      "command_executed",
+      "file_changed",
+      "session_ended",
+    ]);
+    const command = (events: StoredEvent[]) =>
+      (events.find((e) => e.type === "command_executed") as { id?: string } | undefined)?.id;
+    expect(command(after)).toBe(command(before));
+    expect((await verifyEventsChain(basouPaths(repo), sid)).status).toBe("verified");
+  });
+
+  it("counts what it read in a shape it has no sample of, and says so", async () => {
+    const repo = await setupInitedRepo();
+    await writeRollout("codex-unread", [
+      ...codexActionRollout(repo, "codex-unread"),
+      // A patch with no FileChange record, a record that did not complete, and
+      // a question asked from a script.
+      {
+        type: "response_item",
+        timestamp: "2026-05-10T00:00:03.000Z",
+        payload: {
+          type: "custom_tool_call",
+          name: "apply_patch",
+          call_id: "p",
+          input: "*** Begin Patch",
+        },
+      },
+      {
+        type: "response_item",
+        timestamp: "2026-05-10T00:00:04.000Z",
+        payload: {
+          type: "custom_tool_call",
+          name: "exec",
+          call_id: "s",
+          input: "await tools.request_user_input({ questions: [] });",
+        },
+      },
+    ]);
+    await writeRollout("codex-failed", [
+      ...codexActionRollout(repo, "codex-failed"),
+      fileChangeRecord(
+        "2026-05-10T00:00:05.000Z",
+        { [join(repo, "a.ts")]: { type: "update", unified_diff: "@@", move_path: null } },
+        "failed",
+      ),
+    ]);
+
+    const { json } = await run(repo, { json: true });
+    expect(json?.rollouts).toMatchObject({
+      unread_file_changes: 1,
+      patches_without_file_changes: 1,
+      unread_user_inputs: 1,
+    });
+
+    // An imported rollout that has not changed is not read again.
+    const again = await run(repo, { json: true });
+    expect(again.json?.rollouts).toMatchObject({
+      unread_file_changes: 0,
+      patches_without_file_changes: 0,
+      unread_user_inputs: 0,
+    });
+
+    await rm(join(basouPaths(repo).sessions), { recursive: true });
+    const human = await run(repo, { dryRun: true });
+    expect(human.err).toEqual([
+      "Import: 1 file change(s) in a FileChange record were not recorded: the record is not completed, or a change is in a shape basou was not checked against; the rollout format may have changed",
+      "Import: 1 rollout(s) call apply_patch but hold no FileChange record, so the files those patches changed are not recorded; an older Codex, or Codex run from another tool, may write none, and a patch that failed leaves none",
+      "Import: 1 request_user_input call(s) were not read, or only in part, being in a shape basou was not checked against, so no decision was recorded from what they did not read; the rollout format may have changed",
+    ]);
+  });
+
+  it("imports a session recorded under another spelling of the root, and keeps that spelling", async () => {
+    const repo = await setupInitedRepo();
+    const aliases = await mkdtemp(join(tmpdir(), "basou-import-alias-"));
+    try {
+      const alias = join(aliases, "repo-link");
+      await symlink(repo, alias);
+      await writeRollout("codex-alias", codexActionRollout(alias, "codex-alias"));
+      // Inside the root by the other spelling: still not imported.
+      await mkdir(join(repo, "sub"));
+      await writeRollout(
+        "codex-alias-sub",
+        codexActionRollout(join(alias, "sub"), "codex-alias-sub"),
+        join("2026", "05", "11"),
+      );
+
+      const { json } = await run(repo, { json: true });
+
+      expect(json?.imported_count).toBe(1);
+      expect(json?.rollouts).toMatchObject({ outside_roots: 0, below_roots: 1 });
+      const [sid] = await listSessionDirs(repo);
+      if (sid === undefined) throw new Error("expected one session");
+      // The working directory is stored as the session recorded it (then
+      // shortened by the path sanitizer), not as the root is spelled.
+      const { session } = await readSession(repo, sid);
+      expect(session.working_directory).not.toBe(".");
+      expect(session.source.external_id).toBe("codex-alias");
+    } finally {
+      await rm(aliases, { recursive: true, force: true });
+    }
+  });
+
+  it("applies the same rule to a --project spelled another way, and still matches a root that does not exist", async () => {
+    const repo = await setupInitedRepo();
+    const aliases = await mkdtemp(join(tmpdir(), "basou-import-alias-"));
+    try {
+      const alias = join(aliases, "repo-link");
+      await symlink(repo, alias);
+      await writeRollout("codex-real", codexActionRollout(repo, "codex-real"));
+      const gone = join(aliases, "moved-away");
+      await writeRollout(
+        "codex-gone",
+        codexActionRollout(gone, "codex-gone"),
+        join("2026", "05", "12"),
+      );
+
+      const { json } = await run(repo, { json: true, project: [alias, gone] });
+
+      // The rollout recorded under the real path matches the symlinked
+      // --project; the one recorded under a path that no longer exists matches
+      // it by its string.
+      expect(json?.imported_count).toBe(2);
+    } finally {
+      await rm(aliases, { recursive: true, force: true });
+    }
+  });
+
+  it("does not take a session from a sibling folder whose name only starts like the root", async () => {
+    const repo = await setupInitedRepo();
+    const sibling = `${repo}-other`;
+    await mkdir(sibling);
+    try {
+      await writeRollout("codex-sibling", codexActionRollout(sibling, "codex-sibling"));
+      const { json } = await run(repo, { json: true });
+      expect(json?.imported_count).toBe(0);
+      expect(json?.rollouts).toMatchObject({ outside_roots: 1, below_roots: 0 });
+    } finally {
+      await rm(sibling, { recursive: true, force: true });
+    }
+  });
 });

@@ -182,8 +182,9 @@ session:
 - For an IMPORTED session, `related_files` has two sources, unioned: the file
   paths named by the transcript's own editing tool calls (since 1.5.0, only
   calls whose result arrived without an error, as for the `file_changed`
-  events below), and the files git reports as changed since the session
-  started. The second source exists
+  events below; for a Codex rollout, the paths of the `file_changed` events
+  derived from its `FileChange` records), and the files git reports as changed
+  since the session started. The second source exists
   because a session that edits through the shell (a heredoc, a `sed -i`, a
   script) names no path anywhere in its transcript, and would otherwise be
   recorded as having touched nothing. The observation is accumulated by
@@ -288,7 +289,10 @@ session:
       until it is concluded.
     - A session is measured from its first start. A resumed session's
       observation includes what happened in the repository while it was not
-      running.
+      running. A Codex desktop-app thread can go on under one session id for
+      days, until it is archived, so its window can be that long: what anyone
+      else changed or committed in the same repository in that time (the
+      operator, a Claude Code session) is in its observation too.
     - A file already dirty when the session started is not observed for that
       session at all, even if the session goes on to change it. Dirty means
       every path `git status` names at the start -- which covers a change
@@ -305,8 +309,7 @@ session:
       staged is named, and stays out.
     - Observations are keyed by the vendor's session id as given (a UUID for
       both Claude Code and Codex); ids from different vendors are not
-      namespaced. Codex's SessionStart hook writes a baseline too, but only the
-      Claude Code import reads observations today.
+      namespaced. Both the Claude Code and the Codex import read them.
 - What is guaranteed about the observed half, per observed repository, across
   a `1.x` line -- everything else this section says about the observed half
   may change there (see
@@ -495,7 +498,29 @@ event, which its `source` names:
       1.5.0 and not re-derived since may hold events from such calls, and
       nothing on disk tells it apart; a re-import that re-derives it drops
       them ([terminal and import](terminal-and-import.md#142-native-log-import-adapters)).
-- A Codex rollout produces no `file_changed` events.
+- **From a Codex rollout** (`source: "codex-import"`), from the `FileChange`
+  records Codex writes when `apply_patch` changes files: one event for each
+  file a record lists, and only from a record whose status is `completed`:
+    - `added`: the patch added the file (an `add` change). Whether such a
+      change can replace a file that already existed was not checked.
+    - `modified`: the patch changed the file where it is (an `update` change
+      with no `move_path`).
+    - `deleted`: the patch deleted the file (a `delete` change).
+    - `renamed`: the patch moved the file (an `update` change with a
+      `move_path`). `path` is where it went, and `old_path` holds the previous
+      path.
+    - A file changed through the shell leaves no `FileChange` record. It
+      appears only in the session's observed `related_files` (§5.2). A patch
+      applied from inside a script leaves one, as a direct call does. A record
+      in any other status, and a change in a shape basou was not checked
+      against, produce none; the import says how many file changes it left
+      out.
+    - A Codex session imported by an earlier release holds no `file_changed`
+      events, and nothing on disk tells it apart from a session that changed
+      no file. It gains them only when a re-import re-derives it: in place,
+      when its rollout has grown, or under `--force`, which replaces it under
+      new ids
+      ([terminal and import](terminal-and-import.md#142-native-log-import-adapters)).
 - `basou session import` stores the events a producer supplies, with the
   values it gave.
 

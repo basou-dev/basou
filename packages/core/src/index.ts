@@ -54,8 +54,10 @@ export {
 export type {
   CodexCommandLookup,
   CodexHooksFile,
+  CodexRolloutDerivation,
   CodexRolloutRecord,
   CodexRolloutToPayloadOptions,
+  CodexUnreadRecords,
   SessionStartHookLocation,
   SessionStartHookRemoval,
   SessionStartHookUpsert,
@@ -64,6 +66,7 @@ export {
   buildSessionStartHookCommand,
   CODEX_IMPORT_SOURCE,
   codexAdapterMetadata,
+  codexRolloutToImportDerivation,
   codexRolloutToImportPayload,
   findBasouSessionStartHook,
   isBasouSessionStartHookCommand,

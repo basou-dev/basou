@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { warnIfObservationsRefused } from "./observation-warn.js";
 
 const CONSEQUENCE =
-  "The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript names.";
+  "The files a session changes through the shell are not observed there, so a session imported now records only the files its transcript or rollout names.";
 
 let dir: string | undefined;
 

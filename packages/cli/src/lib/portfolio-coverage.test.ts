@@ -191,6 +191,63 @@ describe("checkPortfolioCoverage", () => {
     expect(report).not.toContain("report it rather than working around it");
   });
 
+  it("attributes a Codex cwd spelled through a link to a declared root, as the Codex import does", async () => {
+    const root = getParent();
+    const ws = join(root, "ws");
+    const repo = join(root, "repo");
+    const alias = join(root, "alias");
+    await mkdir(join(repo, "sub"), { recursive: true });
+    await symlink(repo, alias);
+    await initWorkspace(ws, [".", "../repo"]);
+    const claude = join(root, "claude");
+    const codex = join(root, "codex");
+    await codexRollout(codex, "r1", alias);
+    await codexRollout(codex, "r2", join(alias, "sub"));
+    // The Claude Code import matches the recorded cwd string for string, so the
+    // same spelling from a transcript stays unattributed.
+    await claudeTranscript(claude, "t1", alias);
+
+    const result = await run([wsEntry(ws)], claude, codex);
+
+    expect(result.logsScanned).toBe(3);
+    expect(result.attributed).toBe(1);
+    expect(result.groups).toEqual([
+      {
+        cwd: join(alias, "sub"),
+        logs: 1,
+        sources: ["codex"],
+        kind: "below_declared_root",
+        declaredRoot: repo,
+      },
+      { cwd: alias, logs: 1, sources: ["claude-code"], kind: "no_declared_root" },
+    ]);
+  });
+
+  it("reports one cwd once for each reason when the two importers place it differently", async () => {
+    const root = getParent();
+    const ws = join(root, "ws");
+    const repo = join(root, "repo");
+    const alias = join(root, "alias");
+    const sub = join(alias, "sub");
+    await mkdir(join(repo, "sub"), { recursive: true });
+    await symlink(repo, alias);
+    await initWorkspace(ws, [".", "../repo"]);
+    const claude = join(root, "claude");
+    const codex = join(root, "codex");
+    await codexRollout(codex, "r1", sub);
+    await claudeTranscript(claude, "t1", sub);
+    await claudeTranscript(claude, "t2", sub);
+
+    const result = await run([wsEntry(ws)], claude, codex);
+
+    expect(result.attributed).toBe(0);
+    expect(result.groups).toEqual([
+      { cwd: sub, logs: 1, sources: ["codex"], kind: "below_declared_root", declaredRoot: repo },
+      { cwd: sub, logs: 2, sources: ["claude-code"], kind: "no_declared_root" },
+    ]);
+    expect(uncapturedTotal(result)).toBe(3);
+  });
+
   it("does not treat a sibling path that merely shares a prefix as being inside a root", async () => {
     const root = getParent();
     const ws = join(root, "ws");
