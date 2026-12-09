@@ -129,6 +129,56 @@ not only references to the events that are gone. A rewrite that leaves
 the byte size unchanged is not detected. `--force` still deletes and re-creates
 the session under a fresh id.
 
+Codex replaces a rollout some days old with a zstd-compressed copy
+(`rollout-*.jsonl.zst`), and `basou import codex` reads a rollout in either
+form. When both copies of one rollout are present, it reads the plain one. A
+compressed rollout is decompressed in memory and never written back, every
+zstd frame of it; one that is not whole frames (cut short) is not read in
+part, and is counted as unreadable. Its
+`source.source_size_bytes` is the size it decompresses to, and it is compared
+at that size. Codex trims a rollout as it compresses it, so a compressed
+rollout that decompresses **smaller** than its session recorded is an
+exception to the rule above: it is counted as already imported, not as shrunk,
+and the import says nothing about it. One that decompresses larger is
+re-imported in place, as a grown plain rollout is. Decompressing needs the
+zstd that Node.js has from 22.15; on an older Node.js no compressed rollout is
+read, and the import counts them as unreadable and says so. `basou refresh
+--watch` notices a newly compressed rollout as it notices a new log.
+
+`basou import codex` also says what the Codex sessions tree held, so a change
+in how Codex stores rollouts shows as a count rather than as sessions that stop
+arriving. It prints a `Codex rollouts:` line, and `--json` carries the counts
+as `rollouts`:
+
+- `plain` and `compressed`: the rollouts found, one per rollout.
+- `unreadable`: rollouts that could not be read or decompressed, whether
+  while finding them or while importing them. A session not imported yet is
+  not imported; one imported before is left as it was, and is not also
+  counted as already imported. Under `--session`, the rollout asked for being
+  unreadable fails the import, as one not found does.
+- `unrecognized`: rollouts whose first record is not a `session_meta` naming
+  a session id and a cwd. They are not imported; the rollout format may have
+  changed.
+- `outside_roots`: rollouts whose session started in a directory under no
+  source root.
+- `below_roots`: rollouts whose session started in a directory inside a
+  source root, not the root itself. They are not imported: a session is
+  imported only when its cwd is a source root itself. Declaring that
+  directory as a source root captures them.
+- `newer_than_checked`: rollouts in the source roots recorded by a Codex
+  newer than the newest version basou was checked against, and
+  `newest_version`, the newest Codex version among the rollouts in the source
+  roots (`null` when none records one).
+
+The counts cover the whole tree, also under `--session`. A count of
+unreadable, unrecognized or newer rollouts that is not zero is also said on a
+line of its own. `basou refresh` prints the counts on a `codex rollouts:` line
+with those lines below it, and `basou refresh --json` carries them as
+`rollouts` on the Codex import's result, with the keys in camelCase
+(`outsideRoots`, `belowRoots`, `newerThanChecked`, `newestVersion`). The
+Claude Code import's
+result carries no `rollouts`.
+
 A Claude Code transcript can **fork** another: a session resumed into a new
 session id, or one started from another session's conversation, opens with
 copies of the records it took over, each under its original `uuid` and
@@ -241,7 +291,8 @@ manual step:
 
 - It runs one catch-up refresh on start, then polls the native-log stores
   (`~/.codex/sessions`, `~/.claude/projects`) every `interval` seconds
-  (default 30, minimum 5).
+  (default 30, minimum 5). It watches every `*.jsonl` there and every
+  compressed Codex rollout (`rollout-*.jsonl.zst`).
 - A cycle re-imports and regenerates only when the logs have **settled**
   (unchanged since the previous poll, so an in-progress session is not
   captured mid-write) **and** changed since the last import. Handoff /

@@ -39,6 +39,25 @@ import {
   type SessionSourceKind,
 } from "@basou/core";
 import type { Command } from "commander";
+import {
+  CODEX_CHECKED_VERSION,
+  describeRolloutCounts,
+  emptyRolloutCounts,
+  inspectRollout,
+  isNewerCodexVersion,
+  newerCodexVersion,
+  nodeZstd,
+  onePerRollout,
+  type RolloutCounts,
+  type RolloutEncoding,
+  RolloutUnreadableError,
+  readRolloutBytes,
+  rolloutContentSize,
+  rolloutCountsJson,
+  rolloutEncoding,
+  rolloutNotes,
+  type ZstdApi,
+} from "../lib/codex-rollouts.js";
 import { isVerbose, renderCliError } from "../lib/error-render.js";
 import { warnIfObservationsRefused } from "../lib/observation-warn.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
@@ -79,10 +98,17 @@ export type ImportContext = {
    */
   claudeProjectsDir?: string;
   /**
-   * Root that holds Codex rollout logs (`<year>/<month>/<day>/rollout-*.jsonl`).
-   * Defaults to `~/.codex/sessions`. Injectable for tests.
+   * Root that holds Codex rollout logs (`<year>/<month>/<day>/rollout-*.jsonl`,
+   * or `rollout-*.jsonl.zst` once Codex has compressed one). Defaults to
+   * `~/.codex/sessions`. Injectable for tests.
    */
   codexSessionsDir?: string;
+  /**
+   * The zstd functions a compressed rollout is read with; `null` reads none.
+   * Defaults to the running Node.js's ({@link nodeZstd}). Injectable for tests,
+   * so the path for a Node.js without zstd runs on every release line.
+   */
+  zstd?: ZstdApi | null;
   /**
    * When a Claude transcript's file was created, in milliseconds since the
    * epoch, which decides which of two transcripts of one conversation forked
@@ -156,6 +182,23 @@ type ImportCandidate = {
    * nothing.
    */
   holdsCopies?: (prior: PriorImport) => boolean;
+  /**
+   * The source's size in bytes as `toPayload` reads it, measured to decide
+   * whether an already-imported source changed, or `undefined` when it is
+   * gone. `"unreadable"` when it could not be read: the adapter counted it, and
+   * the session is left as it was imported without being counted again among
+   * the skipped sources. Absent: the file's byte size. A compressed Codex
+   * rollout is measured decompressed, so it compares with the size recorded
+   * from the plain rollout it replaced.
+   */
+  measureSize?: () => Promise<number | undefined | "unreadable">;
+  /**
+   * A source that measures smaller than its earlier import recorded is left as
+   * unchanged rather than reported as shrunk. Set for a compressed Codex
+   * rollout: Codex trims a rollout as it compresses it, so smaller is expected
+   * there and says nothing about the session.
+   */
+  smallerIsUnchanged?: boolean;
 };
 
 /** What {@link ImportCandidate.toPayload} derived. */
@@ -173,6 +216,12 @@ type DerivedSource = {
    * `reimportPreservingId`).
    */
   withheldDerived: Event[];
+  /**
+   * The source could not be read (a compressed rollout that would not
+   * decompress): nothing was derived, and the adapter counted it; it is not
+   * counted again among the skipped sources.
+   */
+  unreadable?: boolean;
 };
 
 /**
@@ -408,18 +457,56 @@ export async function doRunImportCodex(
     cwd: ctx.cwd ?? process.cwd(),
   });
   const sessionsRoot = ctx.codexSessionsDir ?? join(homedir(), ".codex", "sessions");
+  const zstd = ctx.zstd !== undefined ? ctx.zstd : nodeZstd();
 
-  const rollouts = await discoverCodexRollouts(sessionsRoot, projectPaths, options);
-  const candidates: ImportCandidate[] = rollouts.map(({ file, externalId }) => ({
+  const { rollouts, counts } = await discoverCodexRollouts(
+    sessionsRoot,
+    projectPaths,
+    options,
+    zstd,
+  );
+  // A rollout found but not read is counted. With --session it is the one
+  // asked for, so the import fails, as it does when the rollout is not found.
+  const unreadable = (): void => {
+    counts.unreadable++;
+    if (options.session === undefined) return;
+    for (const note of rolloutNotes(counts, zstd !== null)) console.error(`Import: ${note}`);
+    throw new Error("Codex rollout for session id could not be read");
+  };
+  const candidates: ImportCandidate[] = rollouts.map(({ file, externalId, encoding }) => ({
     externalId,
     sourcePath: file,
+    ...(encoding === "compressed"
+      ? {
+          measureSize: async () => {
+            try {
+              return await rolloutContentSize(file, encoding, zstd);
+            } catch (error: unknown) {
+              if (!(error instanceof RolloutUnreadableError)) throw error;
+              // Left as it was imported; the counts say it could not be read.
+              unreadable();
+              return "unreadable" as const;
+            }
+          },
+          smallerIsUnchanged: true,
+        }
+      : {}),
     toPayload: async () => {
-      const { records, sizeBytes } = await readJsonlRecords(file);
+      let read: { records: ClaudeTranscriptRecord[]; sizeBytes: number };
+      try {
+        read = await readRolloutRecords(file, encoding, zstd);
+      } catch (error: unknown) {
+        if (!(error instanceof RolloutUnreadableError)) throw error;
+        unreadable();
+        return { payload: null, leftOutCopies: false, withheldDerived: [], unreadable: true };
+      }
       return {
-        payload: codexRolloutToImportPayload(records as CodexRolloutRecord[], {
+        payload: codexRolloutToImportPayload(read.records as CodexRolloutRecord[], {
           workspaceId: manifest.workspace.id,
           externalId,
-          sourceSizeBytes: sizeBytes,
+          // A compressed rollout records its decompressed size, the size a later
+          // import measures it by.
+          sourceSizeBytes: read.sizeBytes,
         }),
         leftOutCopies: false,
         withheldDerived: [],
@@ -436,6 +523,7 @@ export async function doRunImportCodex(
     projectPaths,
     hasDeclaredBoundary(options, manifest),
     ctx.onReimportChange,
+    { counts, zstdAvailable: zstd !== null },
   );
 }
 
@@ -487,6 +575,7 @@ async function importDerivedSessions(
   projectPaths: ReadonlyArray<string>,
   boundaryDeclared: boolean,
   onReimportChange?: ImportContext["onReimportChange"],
+  rollouts?: RolloutReport,
 ): Promise<void> {
   const { byExternalId: existingByExternalId, notDirectories, yamlNotFiles } = store;
   // An entry named as a session that is not a directory is not followed, nor
@@ -562,7 +651,8 @@ async function importDerivedSessions(
     return parsed.data;
   };
 
-  for (const { externalId, sourcePath, toPayload, holdsCopies } of candidates) {
+  for (const candidate of candidates) {
+    const { externalId, toPayload, holdsCopies } = candidate;
     if (seenThisRun.has(externalId)) {
       counts.skippedExisting++;
       continue;
@@ -574,10 +664,11 @@ async function importDerivedSessions(
     // session still holds records it copied from an older source, and --force
     // deletes + replaces regardless.
     if (priors.length > 0 && options.force !== true) {
-      const decision = await classifyReimport(priors, sourcePath, externalId, counts, holdsCopies);
+      const decision = await classifyReimport(priors, candidate, counts);
       if (decision === null) continue; // skip recorded by classifyReimport
       const { prior, reason } = decision;
       const derived = await toPayload(prior.startedAt);
+      if (derived.unreadable === true) continue; // counted by the adapter
       const payload = validate(derived.payload);
       if (payload === null) {
         if (reason === "holds_copies") {
@@ -649,7 +740,9 @@ async function importDerivedSessions(
 
     // Under --force the prior session is replaced, but where it began still
     // bounds what the source may bring back (see `notBefore`).
-    const payload = validate((await toPayload(earliestStart(priors))).payload);
+    const derived = await toPayload(earliestStart(priors));
+    if (derived.unreadable === true) continue; // counted by the adapter
+    const payload = validate(derived.payload);
     if (payload === null) {
       counts.skippedNoAction++;
       continue;
@@ -719,8 +812,15 @@ async function importDerivedSessions(
   }
 
   onReimportChange?.({ ...counts.change });
-  printImportResult(options, results, counts);
+  printImportResult(options, results, counts, rollouts);
 }
+
+/**
+ * What a Codex import found in the sessions tree ({@link RolloutCounts}), and
+ * whether the Node.js that read it has zstd, which decides how a rollout that
+ * could not be read is explained.
+ */
+type RolloutReport = { counts: RolloutCounts; zstdAvailable: boolean };
 
 /** Mutable tally of every import disposition, surfaced by {@link printImportResult}. */
 type ImportCounts = {
@@ -769,15 +869,16 @@ type ImportCounts = {
  * Returns the single prior import to re-import into and why, or `null`
  * (recording the right skip count) when it must be left alone: unchanged /
  * shrank / legacy (no recorded size) / anomalously duplicated. The size probe is
- * a parse-free `stat`, so unchanged sources are dismissed cheaply.
+ * a parse-free `stat` unless the candidate measures itself (a compressed
+ * rollout), so unchanged sources are dismissed cheaply. A candidate that sets
+ * `smallerIsUnchanged` and measures smaller counts as unchanged, not shrunk.
  */
 async function classifyReimport(
   priors: PriorImport[],
-  sourcePath: string,
-  externalId: string,
+  candidate: ImportCandidate,
   counts: ImportCounts,
-  holdsCopies?: (prior: PriorImport) => boolean,
 ): Promise<{ prior: PriorImport; reason: "grew" | "holds_copies" } | null> {
+  const { externalId, sourcePath, holdsCopies, measureSize, smallerIsUnchanged } = candidate;
   if (priors.length > 1) {
     // Anomalous: a scoped re-import cannot pick which id to preserve, and
     // delete+recreate would orphan any linked_events. Leave it to --force.
@@ -792,7 +893,9 @@ async function classifyReimport(
     counts.skippedExisting++;
     return null;
   }
-  const currentSize = await statSize(sourcePath);
+  const currentSize = measureSize !== undefined ? await measureSize() : await statSize(sourcePath);
+  // Could not be read: the adapter counted it; the session stays as imported.
+  if (currentSize === "unreadable") return null;
   if (currentSize === undefined) {
     // Source vanished between discovery and now; nothing to re-import.
     counts.skippedExisting++;
@@ -804,7 +907,10 @@ async function classifyReimport(
     counts.skippedLegacy++;
     return null;
   }
-  if (currentSize === prior.sourceSizeBytes) {
+  if (
+    currentSize === prior.sourceSizeBytes ||
+    (smallerIsUnchanged === true && currentSize < prior.sourceSizeBytes)
+  ) {
     if (holdsCopies?.(prior) === true) return { prior, reason: "holds_copies" };
     counts.skippedExisting++; // unchanged
     return null;
@@ -1266,30 +1372,76 @@ async function statSize(file: string): Promise<number | undefined> {
  * roots; a session id that matches no rollout is an error, mirroring how the
  * Claude path fails on a missing `--session` transcript rather than reporting a
  * silent success.
+ *
+ * Every rollout found is also counted by kind ({@link RolloutCounts}), so a
+ * change in how Codex stores rollouts shows rather than as sessions that stop
+ * arriving. A compressed rollout this Node.js cannot decompress cannot be told
+ * apart by its cwd, so it is counted as unreadable, not as outside the roots.
  */
 async function discoverCodexRollouts(
   sessionsRoot: string,
   projectPaths: string[],
   options: ImportCodexOptions,
-): Promise<Array<{ file: string; externalId: string }>> {
+  zstd: ZstdApi | null,
+): Promise<{ rollouts: DiscoveredRollout[]; counts: RolloutCounts }> {
   const projectSet = new Set(projectPaths);
-  const files = await findRolloutFiles(sessionsRoot);
-  const matched: Array<{ file: string; externalId: string }> = [];
-  for (const file of files) {
-    const meta = await readRolloutMeta(file);
-    if (meta === undefined) continue;
-    if (!projectSet.has(meta.cwd)) continue;
+  const counts = emptyRolloutCounts();
+  const matched: DiscoveredRollout[] = [];
+  for (const { file, encoding } of await findRolloutFiles(sessionsRoot)) {
+    counts[encoding]++;
+    const meta = await inspectRollout(file, encoding, zstd);
+    if (meta.status === "unreadable") {
+      counts.unreadable++;
+      continue;
+    }
+    if (meta.status === "unrecognized") {
+      counts.unrecognized++;
+      continue;
+    }
+    if (!projectSet.has(meta.cwd)) {
+      // Only a session started in a source root itself is imported.
+      if (isBelowARoot(meta.cwd, projectSet)) counts.belowRoots++;
+      else counts.outsideRoots++;
+      continue;
+    }
+    if (meta.cliVersion !== undefined) {
+      if (isNewerCodexVersion(meta.cliVersion, CODEX_CHECKED_VERSION)) counts.newerThanChecked++;
+      counts.newestVersion = newerCodexVersion(counts.newestVersion, meta.cliVersion);
+    }
     if (options.session !== undefined && meta.id !== options.session) continue;
-    matched.push({ file, externalId: meta.id });
+    matched.push({ file, externalId: meta.id, encoding });
   }
   if (options.session !== undefined && matched.length === 0) {
+    // A rollout that could not be read may be the one asked for: say so before
+    // refusing, or the refusal reads as "no such session".
+    for (const note of rolloutNotes(counts, zstd !== null)) console.error(`Import: ${note}`);
     throw new Error("Codex rollout not found for session id in project");
   }
-  return matched;
+  return { rollouts: matched, counts };
 }
 
-/** Recursively collect every `rollout-*.jsonl` under the Codex sessions root. */
-async function findRolloutFiles(sessionsRoot: string): Promise<string[]> {
+/**
+ * Whether `cwd` sits inside one of `roots` without being it, by the rule the
+ * capture coverage reports `below_declared_root` with.
+ */
+function isBelowARoot(cwd: string, roots: ReadonlySet<string>): boolean {
+  for (const root of roots) {
+    if (cwd.startsWith(root.endsWith("/") ? root : `${root}/`)) return true;
+  }
+  return false;
+}
+
+/** A rollout whose `session_meta` puts it in a requested root. */
+type DiscoveredRollout = { file: string; externalId: string; encoding: RolloutEncoding };
+
+/**
+ * Recursively collect every rollout under the Codex sessions root, plain
+ * (`rollout-*.jsonl`) or compressed (`rollout-*.jsonl.zst`), one file per
+ * rollout ({@link onePerRollout}).
+ */
+async function findRolloutFiles(
+  sessionsRoot: string,
+): Promise<Array<{ file: string; encoding: RolloutEncoding }>> {
   const found: string[] = [];
   const walk = async (dir: string, isRoot: boolean): Promise<void> => {
     let entries: Dirent[];
@@ -1308,67 +1460,16 @@ async function findRolloutFiles(sessionsRoot: string): Promise<string[]> {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         await walk(full, false);
-      } else if (
-        entry.isFile() &&
-        entry.name.startsWith("rollout-") &&
-        entry.name.endsWith(".jsonl")
-      ) {
+      } else if (entry.isFile() && rolloutEncoding(entry.name) !== undefined) {
         found.push(full);
       }
     }
   };
   await walk(sessionsRoot, true);
-  return found.sort();
-}
-
-/**
- * Read just the `session_meta` (first record) of a rollout to learn its
- * project cwd and session id, without parsing the whole — usually large — log.
- * Returns `undefined` for any file whose first record is not a usable
- * `session_meta`, so the caller can skip it.
- *
- * Exported so the capture-coverage check reads a rollout through the SAME
- * guard the Codex import uses. A looser reader (any record's `payload.cwd`,
- * anywhere in the file) makes coverage claim a rollout is captured that import
- * never treats as a candidate.
- */
-export async function readRolloutMeta(
-  file: string,
-): Promise<{ id: string; cwd: string } | undefined> {
-  const firstLine = await readFirstLine(file);
-  if (firstLine === undefined) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(firstLine);
-  } catch {
-    return undefined;
-  }
-  if (!isObject(parsed) || parsed.type !== "session_meta") return undefined;
-  const payload = isObject(parsed.payload) ? parsed.payload : undefined;
-  if (payload === undefined) return undefined;
-  const id = payload.id;
-  const cwd = payload.cwd;
-  if (typeof id !== "string" || id.length === 0) return undefined;
-  if (typeof cwd !== "string" || cwd.length === 0) return undefined;
-  return { id, cwd };
-}
-
-/** Read the first non-empty line of a file, streaming so large files are cheap. */
-async function readFirstLine(file: string): Promise<string | undefined> {
-  const stream = createReadStream(file, { encoding: "utf8" });
-  const rl = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
-  try {
-    for await (const line of rl) {
-      const trimmed = line.trim();
-      if (trimmed.length > 0) return trimmed;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  } finally {
-    rl.close();
-    stream.destroy();
-  }
+  return onePerRollout(found.sort()).map((file) => ({
+    file,
+    encoding: rolloutEncoding(basename(file)) as RolloutEncoding,
+  }));
 }
 
 /**
@@ -1394,7 +1495,27 @@ async function readJsonlRecords(
     }
     throw new Error("Failed to read source log", { cause: error });
   }
+  return { records: parseJsonlRecords(buffer), sizeBytes: buffer.length };
+}
 
+/**
+ * Read a Codex rollout as {@link readJsonlRecords} reads a log, a compressed
+ * one decompressed in memory: its records, and the byte size of what they were
+ * read from (for a compressed rollout, the decompressed size). Throws
+ * {@link RolloutUnreadableError} for a compressed rollout that cannot be
+ * decompressed here.
+ */
+async function readRolloutRecords(
+  file: string,
+  encoding: RolloutEncoding,
+  zstd: ZstdApi | null,
+): Promise<{ records: ClaudeTranscriptRecord[]; sizeBytes: number }> {
+  const buffer = await readRolloutBytes(file, encoding, zstd);
+  return { records: parseJsonlRecords(buffer), sizeBytes: buffer.length };
+}
+
+/** The records of a JSONL buffer; a malformed line is skipped. */
+function parseJsonlRecords(buffer: Buffer): ClaudeTranscriptRecord[] {
   const records: ClaudeTranscriptRecord[] = [];
   for (const line of buffer.toString("utf8").split("\n")) {
     const trimmed = line.trim();
@@ -1408,7 +1529,7 @@ async function readJsonlRecords(
       // A malformed line is skipped rather than failing the whole file.
     }
   }
-  return { records, sizeBytes: buffer.length };
+  return records;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -1419,7 +1540,18 @@ function printImportResult(
   options: ImportOptions,
   results: ImportSessionResult[],
   counts: ImportCounts,
+  rollouts?: RolloutReport,
 ): void {
+  if (options.json !== true) {
+    console.log(importSummaryLine(options, results, counts));
+    if (rollouts !== undefined) {
+      console.log(`Codex rollouts: ${describeRolloutCounts(rollouts.counts)}`);
+      for (const note of rolloutNotes(rollouts.counts, rollouts.zstdAvailable)) {
+        console.error(`Import: ${note}`);
+      }
+    }
+    return;
+  }
   const isDry = options.dryRun === true;
   const eventTotal = results.reduce((sum, r) => sum + r.eventCount, 0);
   const {
@@ -1435,32 +1567,53 @@ function printImportResult(
     droppedFileChanges,
   } = counts;
 
-  if (options.json === true) {
-    console.log(
-      JSON.stringify({
-        imported: results.map((r) => ({
-          session_id: r.sessionId,
-          event_count: r.eventCount,
-          status: r.finalStatus,
-          source: { kind: r.finalSourceKind, version: "0.1.0" },
-        })),
-        imported_count: results.length,
-        replaced_count: replaced,
-        reimported_count: reimported,
-        dropped_copies_count: droppedCopies,
-        dropped_file_changes_count: droppedFileChanges,
-        skipped_no_action: skippedNoAction,
-        skipped_already_imported: skippedExisting,
-        skipped_legacy_untracked: skippedLegacy,
-        skipped_decreased: skippedDecreased,
-        skipped_duplicate: skippedDuplicate,
-        skipped_unverifiable: skippedUnverifiable,
-        event_total: eventTotal,
-        dry_run: isDry,
-      }),
-    );
-    return;
-  }
+  console.log(
+    JSON.stringify({
+      imported: results.map((r) => ({
+        session_id: r.sessionId,
+        event_count: r.eventCount,
+        status: r.finalStatus,
+        source: { kind: r.finalSourceKind, version: "0.1.0" },
+      })),
+      imported_count: results.length,
+      replaced_count: replaced,
+      reimported_count: reimported,
+      dropped_copies_count: droppedCopies,
+      dropped_file_changes_count: droppedFileChanges,
+      skipped_no_action: skippedNoAction,
+      skipped_already_imported: skippedExisting,
+      skipped_legacy_untracked: skippedLegacy,
+      skipped_decreased: skippedDecreased,
+      skipped_duplicate: skippedDuplicate,
+      skipped_unverifiable: skippedUnverifiable,
+      event_total: eventTotal,
+      dry_run: isDry,
+      // Codex only: what the sessions tree held, by kind.
+      ...(rollouts !== undefined ? { rollouts: rolloutCountsJson(rollouts.counts) } : {}),
+    }),
+  );
+}
+
+/** The one-line human summary of an import. */
+function importSummaryLine(
+  options: ImportOptions,
+  results: ImportSessionResult[],
+  counts: ImportCounts,
+): string {
+  const isDry = options.dryRun === true;
+  const eventTotal = results.reduce((sum, r) => sum + r.eventCount, 0);
+  const {
+    skippedNoAction,
+    skippedExisting,
+    replaced,
+    reimported,
+    skippedLegacy,
+    skippedDecreased,
+    skippedDuplicate,
+    skippedUnverifiable,
+    droppedCopies,
+    droppedFileChanges,
+  } = counts;
 
   const skipParts: string[] = [];
   if (skippedNoAction > 0) skipParts.push(`${skippedNoAction} with no actions`);
@@ -1489,17 +1642,13 @@ function printImportResult(
     if (results.length > 0) parts.push(`import ${results.length} session(s) (${eventsPart})`);
     if (reimported > 0) parts.push(`re-import ${reimported} changed session(s)${copiesPart}`);
     const head = parts.length > 0 ? `Dry run: would ${parts.join(", ")}` : "Dry run: no changes";
-    console.log(`${head}${skipSuffix}`);
-    return;
+    return `${head}${skipSuffix}`;
   }
 
   if (results.length === 0 && reimported === 0) {
-    console.log(
-      skipParts.length > 0
-        ? `No new sessions imported (skipped ${skipParts.join(", ")})`
-        : "No transcripts found to import",
-    );
-    return;
+    return skipParts.length > 0
+      ? `No new sessions imported (skipped ${skipParts.join(", ")})`
+      : "No transcripts found to import";
   }
 
   const segments: string[] = [];
@@ -1513,7 +1662,7 @@ function printImportResult(
       `${results.length > 0 ? "re-imported" : "Re-imported"} ${reimported} changed session(s)${copiesPart}`,
     );
   }
-  console.log(`${segments.join(", ")}${skipSuffix}`);
+  return `${segments.join(", ")}${skipSuffix}`;
 }
 
 function shortId(id: string): string {

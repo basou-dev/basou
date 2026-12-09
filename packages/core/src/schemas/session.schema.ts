@@ -78,7 +78,9 @@ const SessionSourceSchema = z.looseObject({
   // imported. Additive optional => no schema_version bump (precedent:
   // external_id, metrics). Absent on sessions imported before this field
   // existed (treated as legacy: never auto-re-imported, populated on the next
-  // fresh import or `--force`).
+  // fresh import or `--force`). For a compressed source (a Codex rollout
+  // Codex replaced with a zstd copy) it is the size the source decompresses
+  // to, the size it is later compared at.
   source_size_bytes: z.number().int().nonnegative().optional(),
 });
 

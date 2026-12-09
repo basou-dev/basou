@@ -16,6 +16,8 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { basouPaths, createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { emptyRolloutCounts, type ZstdApi } from "../lib/codex-rollouts.js";
+import { FAKE_ZSTD, fakeZstdCompress } from "../lib/fake-zstd.js";
 import { noteReimportChange, type RefreshResult } from "../lib/provenance-actions.js";
 import {
   doRunRefresh,
@@ -971,3 +973,130 @@ describe.skipIf(process.platform === "win32")(
     });
   },
 );
+
+describe("basou refresh: what the Codex sessions tree held", () => {
+  /** A plain rollout here, a compressed one here, and a plain one elsewhere. */
+  async function writeTree(repo: string): Promise<void> {
+    await writeCodexRolloutAt(repo, "codex-plain");
+    await writeCodexRolloutAt("/some/other/project", "codex-other");
+    const dir = join(getCodexRoot(), "2026", "05", "11");
+    await mkdir(dir, { recursive: true });
+    const meta = {
+      type: "session_meta",
+      timestamp: "2026-05-11T00:00:00.000Z",
+      payload: { id: "codex-zst", cwd: repo, timestamp: "2026-05-11T00:00:00.000Z" },
+    };
+    const call = {
+      type: "response_item",
+      timestamp: "2026-05-11T00:00:01.000Z",
+      payload: {
+        type: "function_call",
+        name: "exec_command",
+        arguments: JSON.stringify({ cmd: "ls", workdir: repo }),
+        call_id: "c1",
+      },
+    };
+    await writeFile(
+      join(dir, "rollout-codex-zst.jsonl.zst"),
+      fakeZstdCompress([meta, call].map((r) => JSON.stringify(r)).join("\n")),
+    );
+  }
+
+  async function refreshOutput(
+    repo: string,
+    options: { json?: boolean },
+    zstd: ZstdApi | null,
+  ): Promise<string> {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map((a) => String(a)).join(" "));
+    });
+    try {
+      await doRunRefresh(options, { ...ctxFor(repo), zstd });
+    } finally {
+      spy.mockRestore();
+    }
+    return lines.join("\n");
+  }
+
+  it("carries the counts on the Codex result of refresh --json, and none on Claude Code's", async () => {
+    const repo = await setupInitedRepo();
+    await writeTree(repo);
+
+    const out = await refreshOutput(repo, { json: true }, FAKE_ZSTD);
+    const json = JSON.parse(out.slice(out.indexOf("{"))) as Record<string, Record<string, unknown>>;
+
+    expect(json.codex?.importedCount).toBe(2);
+    expect(json.codex?.rollouts).toEqual({
+      plain: 2,
+      compressed: 1,
+      unreadable: 0,
+      unrecognized: 0,
+      outsideRoots: 1,
+      belowRoots: 0,
+      newerThanChecked: 0,
+      newestVersion: null,
+    });
+    expect(json.claudeCode?.rollouts).toBeUndefined();
+  });
+
+  it("says the counts in its summary, and why a compressed rollout could not be read", async () => {
+    const repo = await setupInitedRepo();
+    await writeTree(repo);
+
+    const withZstd = await refreshOutput(repo, {}, FAKE_ZSTD);
+    expect(withZstd).toContain(
+      "codex rollouts: 2 plain, 1 compressed (1 started outside the source roots)",
+    );
+    expect(withZstd).not.toContain("could not be read");
+
+    const without = await refreshOutput(repo, {}, null);
+    expect(without).toContain(
+      "codex: 1 rollout(s) could not be read: this Node.js has no zstd to decompress them (Node.js 22.15 or later does)",
+    );
+  });
+
+  it("prints nothing about rollouts for an outcome that carries no counts", () => {
+    const result: RefreshResult = {
+      claudeCode: { adapter: "claude-code", status: "skipped", reason: "no source logs" },
+      codex: {
+        adapter: "codex",
+        status: "ran",
+        importedCount: 0,
+        replacedCount: 0,
+        reimportedCount: 0,
+        droppedCopiesCount: 0,
+        droppedFileChangesCount: 0,
+        skippedNoAction: 0,
+        skippedAlreadyImported: 0,
+        skippedLegacyUntracked: 0,
+        skippedDecreased: 0,
+        skippedDuplicate: 0,
+        skippedUnverifiable: 0,
+        eventTotal: 0,
+        dryRun: false,
+      },
+      handoff: { status: "skipped", reason: "dry run" },
+      decisions: { status: "skipped", reason: "dry run" },
+      orientation: { status: "skipped", reason: "dry run" },
+      dryRun: true,
+    };
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((m?: unknown) => {
+      lines.push(String(m));
+    });
+    try {
+      printRefreshSummary(result, true);
+      if (result.codex.status === "ran") {
+        result.codex.rollouts = { ...emptyRolloutCounts(), plain: 3, unrecognized: 1 };
+      }
+      printRefreshSummary(result, true);
+    } finally {
+      spy.mockRestore();
+    }
+    const out = lines.join("\n");
+    expect(out.match(/codex rollouts:/g)).toHaveLength(1);
+    expect(out).toContain("codex rollouts: 3 plain, 0 compressed");
+    expect(out).toContain("codex: 1 rollout(s) do not open with a session_meta record");
+  });
+});

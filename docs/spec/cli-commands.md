@@ -434,10 +434,13 @@ nothing) and **never** gates: it does not set the exit code and does not gate a
 `--portfolio` start, because uncaptured provenance is a coverage gap, not a
 write risk. Every attribution decision runs through the importers' own guards,
 shared rather than re-derived — `resolveSourceRoots` for the roots (against the
-git toplevel, as `resolveImportTarget` passes it), `readRolloutMeta` for a
-rollout's `cwd` (so a rollout whose first record is not a usable `session_meta`
-is reported as uncaptured, not attributed to a `cwd` appearing later in the
-file), and `encodeProjectDir` for which transcript directories the Claude
+git toplevel, as `resolveImportTarget` passes it), the Codex importer's rules
+for which files are rollouts (plain and compressed, one file per rollout; the
+directory walk is coverage's own) and its `inspectRollout` for a rollout's
+`cwd` (so a rollout whose first record is not a usable `session_meta` is
+reported as uncaptured, not attributed to a `cwd` appearing later in the file,
+and a compressed rollout this Node.js cannot read is unreadable, its verdict
+unknown), and `encodeProjectDir` for which transcript directories the Claude
 importer will list. Claude's per-project listing is flat, so nested subagent
 transcripts are not imported and are not counted. A log carrying no usable `cwd`
 is dropped by both importers and is counted as uncaptured — just with no
