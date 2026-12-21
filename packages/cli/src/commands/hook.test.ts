@@ -1674,6 +1674,27 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
     expect(await fire(dir)).toBe("");
   });
 
+  it("prints the position for the folder outside git that the registered workspace declares", async () => {
+    // The folder holding the workspace's repository, declared as a source root
+    // by the workspace's own manifest: it resolves to the workspace, quietly.
+    await writeManifest(
+      basouPaths(repo),
+      createManifest({
+        workspaceName: "ws",
+        now: new Date("2026-05-09T03:00:00.000Z"),
+        workspaceId: "ws_01HXABCDEF1234567890ABCDEF",
+        sourceRoots: [".", ".."],
+      }),
+      { force: true },
+    );
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const out = await fire(dir);
+    expect(out).toContain("# Orientation");
+    expect(err).not.toHaveBeenCalled();
+    await expect(access(basouPaths(repo).files.orientation)).rejects.toThrow();
+  });
+
   /** A completed session whose recorded files are `relatedFiles` — what the position lists as recent files. */
   async function placeSession(relatedFiles: string[]): Promise<void> {
     const paths = basouPaths(repo);

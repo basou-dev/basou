@@ -1,8 +1,16 @@
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { readManifest } from "@basou/core";
+import { readManifest, resolveBasouRepositoryRoot, resolveRepositoryRoot } from "@basou/core";
+import {
+  isInside,
+  readRegisteredWorkspaces,
+  realpathOrNull,
+  settleDeclaredFolder,
+  type UnsettledReason,
+} from "./registered-workspaces.js";
 import type { WorkspaceEntry } from "./view-server.js";
 
 const execFileAsync = promisify(execFile);
@@ -59,15 +67,6 @@ async function canonical(p: string): Promise<string> {
   } catch {
     return resolve(p);
   }
-}
-
-/**
- * True when `child` is `parent` itself or nested inside it (both expected
- * canonical). Outside is `..` or `../...`, not any name beginning with two dots.
- */
-function isInside(child: string, parent: string): boolean {
-  const rel = relative(parent, child);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 /** A tracked path (relative to the repo) that is, or is under, a `.basou/` dir anywhere in the tree. */
@@ -194,13 +193,19 @@ export async function checkPortfolioSafety(workspaces: WorkspaceEntry[]): Promis
     for (const [real, display] of monitored) {
       monitoredReposChecked++;
       if (isInside(wsReal, real)) {
-        findings.push({
-          workspaceLabel: ws.label,
-          workspaceRoot: ws.repoRoot,
-          monitoredRepo: display,
-          kind: "overlap",
-          detail: "the workspace (where .basou/ is written) is inside this monitored repo",
-        });
+        const overlap = await judgeOverlap(wsReal, real);
+        if (overlap !== "none") {
+          findings.push({
+            workspaceLabel: ws.label,
+            workspaceRoot: ws.repoRoot,
+            monitoredRepo: display,
+            kind: "overlap",
+            detail:
+              overlap === "inside_working_tree"
+                ? "the workspace (where .basou/ is written) is inside this monitored repo"
+                : "the workspace (where .basou/ is written) is inside this source root, and git could not tell whether that puts it in another repository's working tree, so it is treated as an overlap",
+          });
+        }
       }
       const inspection = await inspectRepo(real);
       if (inspection !== null) {
@@ -218,6 +223,36 @@ export async function checkPortfolioSafety(workspaces: WorkspaceEntry[]): Promis
   findings.push(...detectRedundantEntries(records));
 
   return { findings, workspacesChecked: workspaces.length, monitoredReposChecked };
+}
+
+/**
+ * Whether a workspace `ws` that sits inside one of its own source roots
+ * `source` (both canonical) puts its `.basou/` inside a git working tree other
+ * than its own. It does when the source root is itself inside a working tree,
+ * or when the folder holding the workspace is: the workspace's toplevel then
+ * nests in a repository that overlaps the source root. Neither (a folder
+ * outside git that holds the workspace's repository and its siblings) is not
+ * an overlap: no repository but the workspace's own holds its `.basou/`.
+ *
+ * A git failure other than "not a repository" (git missing, a repository git
+ * refuses to read) is `unknown`, which the caller reports as the overlap it
+ * reported before this distinction, never as safe.
+ */
+async function judgeOverlap(
+  ws: string,
+  source: string,
+): Promise<"inside_working_tree" | "unknown" | "none"> {
+  for (const dir of [source, dirname(ws)]) {
+    try {
+      await resolveRepositoryRoot(dir);
+      return "inside_working_tree";
+    } catch (error: unknown) {
+      if (!(error instanceof Error) || error.message !== "Not a git repository") {
+        return "unknown";
+      }
+    }
+  }
+  return "none";
 }
 
 /** One registered portfolio entry, resolved for the redundancy pass. */
@@ -308,5 +343,84 @@ export function formatSafetyReport(result: SafetyResult): string[] {
       "A redundant entry is a workspace already reached through another registered planning master. Register only the planning master (the anchor that owns .basou), never its workspace view or its member / source-root repos — those resolve back to the same workspace and produce duplicate cards.",
     );
   }
+  return lines;
+}
+
+/** A folder outside git that registered workspaces declare without settling on one. */
+export type DeclarationNote = {
+  /** The declared folder, through `realpath`. */
+  folder: string;
+  /** The labels of the registered workspaces that declare it. */
+  labels: string[];
+  reason: UnsettledReason;
+};
+
+/**
+ * The folders outside git (and not a workspace view) that a registered
+ * workspace declares as a source root and that do not resolve to a workspace
+ * ({@link settleDeclaredFolder}), each with the first reason that applies. A
+ * session or command opened in one is resolved nowhere, while the import still
+ * takes the sessions started in it, so the operator is told why. Read-only, and
+ * never a finding: it does not set `--check`'s exit code or gate a start.
+ */
+export async function checkDeclaredFolders(
+  configPath: string,
+  opts: { homeDir?: string } = {},
+): Promise<DeclarationNote[]> {
+  const registry = await readRegisteredWorkspaces(configPath);
+  if (registry.state !== "readable") return [];
+  const homeInput = opts.homeDir ?? homedir();
+  const home = (await realpathOrNull(homeInput)) ?? resolve(homeInput);
+  const notes: DeclarationNote[] = [];
+  const seen = new Set<string>();
+  for (const ws of registry.workspaces) {
+    for (const folder of ws.sourceRoots ?? []) {
+      if (folder === ws.root || seen.has(folder)) continue;
+      seen.add(folder);
+      if (!(await isOutsideGitAndViews(folder))) continue;
+      const verdict = settleDeclaredFolder(folder, registry.workspaces, home);
+      if (verdict.kind !== "unsettled") continue;
+      notes.push({ folder, labels: verdict.claimants.map((c) => c.label), reason: verdict.reason });
+    }
+  }
+  return notes;
+}
+
+/** Whether `dir` is outside every git working tree and is not a workspace view. */
+async function isOutsideGitAndViews(dir: string): Promise<boolean> {
+  try {
+    await resolveBasouRepositoryRoot(dir);
+    return false;
+  } catch (error: unknown) {
+    return error instanceof Error && error.message === "Not a git repository";
+  }
+}
+
+const UNSETTLED_REASON_TEXT: Record<UnsettledReason, (labels: string[]) => string> = {
+  declared_more_than_once: (labels) =>
+    `${labels.length} registered workspaces declare it; keep the declaration in one of them`,
+  linked_store: () => "the workspace's .basou or its manifest is a symbolic link",
+  home_or_above: () => "it is the filesystem root, the home directory, or a folder above it",
+  holds_another_workspace: () =>
+    "it holds another registered workspace, or a source root another workspace declares",
+  nothing_directly_inside: () =>
+    "neither the workspace nor a repository it declares is directly inside it",
+};
+
+/** Report lines for {@link checkDeclaredFolders}; empty when there is nothing to say. */
+export function formatDeclarationNotes(notes: ReadonlyArray<DeclarationNote>): string[] {
+  if (notes.length === 0) return [];
+  const lines = [
+    `Declared folders outside git: ${notes.length} not resolved to a workspace (a note, not a finding):`,
+  ];
+  for (const n of notes) {
+    const who = n.labels.map((l) => `"${l}"`).join(", ");
+    lines.push(
+      `  [note] ${n.folder} (declared by ${who}): ${UNSETTLED_REASON_TEXT[n.reason](n.labels)}`,
+    );
+  }
+  lines.push(
+    "The workspaces that declare such a folder still import the sessions started in it, but sessions and commands opened there resolve to no workspace: they receive no position, and a command run there fails.",
+  );
   return lines;
 }
