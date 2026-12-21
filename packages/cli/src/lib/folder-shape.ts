@@ -25,8 +25,9 @@ import { resolveWorkspaceRoot } from "./repo-root.js";
  * - `declared-unsettled`: outside git and not a view, declared as a source root
  *   by a registered workspace, but not settled on one (see
  *   {@link settleDeclaredFolder}).
- * - `parent`: outside git and not a view, declared by none, below the home
- *   directory, and directly holding a git repository with a `.basou`.
+ * - `parent`: outside git and not a view, declared by none, neither the home
+ *   directory nor a folder above it, and directly holding a git repository
+ *   with a `.basou`.
  * - `placeholder`: it does not exist, is the filesystem root, or is inside the
  *   OS temporary directory without resolving to a registered workspace.
  * - `none`: anything else.

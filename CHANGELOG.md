@@ -18,32 +18,37 @@ All notable changes to **basou** are recorded here. The project follows
   non-zero) and the hooks said nothing. It applies only when the workspace is
   registered in `~/.basou/portfolio.yaml`, exactly one registered workspace
   declares the folder through its own manifest (not a linked `.basou/` or
-  manifest), the folder is not the filesystem root, the home directory or a
+  manifest), every registered workspace's manifest that is present can be
+  read, the folder is not the root directory `/`, the home directory or a
   folder above it, it holds no other registered workspace and no source root
-  another one declares, and the workspace or a source root it declares is
-  directly inside it. A folder below a declared one does not resolve, and a
-  workspace view still takes precedence. Commands other than the hooks say on
-  stderr where the folder resolved. A declared folder that does not resolve
-  gets a message saying so instead of the advice to run `git init`, and so do
-  `basou init`, `exec`, `run` and `project new`, which never resolve
-  elsewhere. This is a move from a non-zero exit to `0` that
+  another one declares, and the workspace or a member repository it declares
+  (a declared source root that is the top folder of a git repository) is
+  directly inside it. A folder outside git below a declared one does not
+  resolve, and a workspace view still takes precedence. Commands other than
+  the hooks say on stderr where the folder resolved. A folder a readable
+  manifest declares that does not resolve gets a message saying so instead of
+  the advice to run `git init`, and so do `basou init`, `exec`, `run` and
+  `project new`, which never resolve elsewhere. This is a move from a non-zero exit to `0` that
   `docs/spec/compatibility.md` now bounds ("A directory outside git may come
   to resolve to a registered workspace").
 - **`basou view --check` no longer reports an overlap that puts a
   workspace's `.basou/` in no repository but its own.** A workspace inside one
   of its source roots was always an `overlap`, which exits non-zero and stops
-  `basou view --portfolio` from starting. It is not one when the source root
-  and the folder that holds the workspace are both outside every git working
-  tree — the folder of repositories above, once declared. Where git cannot
-  tell, it is still reported as an overlap. `docs/spec/compatibility.md`
-  bounds this in one direction only ("The portfolio safety check may stop
-  reporting an overlap it can show is none"). With `--portfolio` and no
+  `basou view --portfolio` from starting. It is not one when git finds no
+  repository at the source root or at the folder directly holding the
+  workspace, and the workspace's `.basou/` is a plain directory — the folder
+  of repositories above, once declared. Where git cannot tell, or `.basou/` is
+  a link or missing, it is still reported as an overlap.
+  `docs/spec/compatibility.md` bounds this in one direction only ("The
+  portfolio safety check may stop reporting an overlap where it can show there
+  is none"). With `--portfolio` and no
   `--workspace`, `--check` also notes each declared folder outside git that
   does not resolve to a workspace, and why; a note never sets the exit code or
   stops a start.
 - **The hooks resolve their workspace quietly, and the member lookup names no
-  other workspace.** The notes saying where a view or a member resolved are no
-  longer written to stderr by the hooks. A repository that two registered
+  other workspace.** The notes saying where a view or a member resolved, and
+  the note that `~/.basou/portfolio.yaml` is being ignored, are no longer
+  written to stderr by the hooks. A repository that two registered
   workspaces declare is reported with how many declare it, not their names,
   and a registered workspace whose manifest cannot be read is skipped without
   naming it (`basou view --portfolio --check` names it).

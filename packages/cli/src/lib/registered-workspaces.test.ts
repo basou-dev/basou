@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  memberRepositoriesIn,
   type RegisteredWorkspace,
   readRegisteredWorkspaces,
   settleDeclaredFolder,
@@ -16,7 +17,14 @@ const ENV = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: dev
 
 /** A registered workspace with the given (already canonical) declarations. */
 function ws(root: string, sourceRoots: string[], plainStore = true): RegisteredWorkspace {
-  return { root, label: root.split("/").pop() ?? root, sourceRoots, plainStore };
+  return {
+    root,
+    label: root.split("/").pop() ?? root,
+    sourceRoots,
+    manifest: "read",
+    hasStore: true,
+    plainStore,
+  };
 }
 
 describe("settleDeclaredFolder", () => {
@@ -36,7 +44,22 @@ describe("settleDeclaredFolder", () => {
       "/home/me/projects",
       "/home/me/projects/api",
     ]);
-    expect(settleDeclaredFolder("/home/me/projects", [planning], home).kind).toBe("settled");
+    const members = new Set(["/home/me/projects/api"]);
+    expect(settleDeclaredFolder("/home/me/projects", [planning], home, members).kind).toBe(
+      "settled",
+    );
+  });
+
+  it("does not count a declared source root directly inside that is not a member repository", () => {
+    const planning = ws("/home/me/projects/x/planning", [
+      "/home/me/projects/x/planning",
+      "/home/me/projects",
+      "/home/me/projects/notes",
+    ]);
+    expect(settleDeclaredFolder("/home/me/projects", [planning], home)).toMatchObject({
+      kind: "unsettled",
+      reason: "nothing_directly_inside",
+    });
   });
 
   it("does not settle a folder nobody declares", () => {
@@ -100,17 +123,51 @@ describe("settleDeclaredFolder", () => {
     });
   });
 
-  it("ignores a workspace whose manifest could not be read as a declarer, but not as a workspace inside", () => {
+  it("does not settle while any registered workspace's manifest is present but unreadable", () => {
     const app = ws("/home/me/p/app", ["/home/me/p/app", "/home/me/p"]);
     const broken: RegisteredWorkspace = {
-      root: "/home/me/p/broken",
+      root: "/home/me/elsewhere/broken",
       label: "broken",
       sourceRoots: undefined,
+      manifest: "unreadable",
+      hasStore: true,
       plainStore: true,
     };
     expect(settleDeclaredFolder("/home/me/p", [app, broken], home)).toMatchObject({
       kind: "unsettled",
+      reason: "manifest_unreadable",
+    });
+  });
+
+  it("counts an entry with a store but no manifest as a workspace inside", () => {
+    const app = ws("/home/me/p/app", ["/home/me/p/app", "/home/me/p"]);
+    const bare: RegisteredWorkspace = {
+      root: "/home/me/p/bare",
+      label: "bare",
+      sourceRoots: undefined,
+      manifest: "missing",
+      hasStore: true,
+      plainStore: false,
+    };
+    expect(settleDeclaredFolder("/home/me/p", [app, bare], home)).toMatchObject({
+      kind: "unsettled",
       reason: "holds_another_workspace",
+    });
+  });
+
+  it("does not count an entry without a store (the workspace's own view, a stale path) as a workspace inside", () => {
+    const app = ws("/home/me/p/app", ["/home/me/p/app", "/home/me/p"]);
+    const view: RegisteredWorkspace = {
+      root: "/home/me/p/app-workspace",
+      label: "app-workspace",
+      sourceRoots: undefined,
+      manifest: "missing",
+      hasStore: false,
+      plainStore: false,
+    };
+    expect(settleDeclaredFolder("/home/me/p", [app, view], home)).toMatchObject({
+      kind: "settled",
+      workspace: app,
     });
   });
 });
@@ -154,7 +211,16 @@ describe("readRegisteredWorkspaces", () => {
     const read = await readRegisteredWorkspaces(cfg);
     expect(read).toEqual({
       state: "readable",
-      workspaces: [{ root: app, label: "first", sourceRoots: [app, parent], plainStore: true }],
+      workspaces: [
+        {
+          root: app,
+          label: "first",
+          sourceRoots: [app, parent],
+          manifest: "read",
+          hasStore: true,
+          plainStore: true,
+        },
+      ],
     });
   });
 
@@ -170,15 +236,51 @@ describe("readRegisteredWorkspaces", () => {
     expect(read.state === "readable" && read.workspaces[0]?.plainStore).toBe(false);
   });
 
-  it("keeps a workspace with no readable manifest, without declarations", async () => {
+  it("keeps a registered folder with no store, without declarations", async () => {
     const bare = join(parent, "bare");
     await mkdir(bare);
     const cfg = await registry(["workspaces:", `  - path: ${bare}`]);
 
     expect(await readRegisteredWorkspaces(cfg)).toEqual({
       state: "readable",
-      workspaces: [{ root: bare, label: "bare", sourceRoots: undefined, plainStore: false }],
+      workspaces: [
+        {
+          root: bare,
+          label: "bare",
+          sourceRoots: undefined,
+          manifest: "missing",
+          hasStore: false,
+          plainStore: false,
+        },
+      ],
     });
+  });
+
+  it("tells a manifest that is present but unreadable from one that is missing", async () => {
+    const app = await master("app", ["."]);
+    await writeFile(join(app, ".basou", "manifest.yaml"), "workspace: [\n", "utf8");
+    const cfg = await registry(["workspaces:", `  - path: ${app}`]);
+
+    const read = await readRegisteredWorkspaces(cfg);
+    expect(read).toMatchObject({
+      state: "readable",
+      workspaces: [{ root: app, sourceRoots: undefined, manifest: "unreadable", hasStore: true }],
+    });
+  });
+
+  it("finds the member repositories directly inside a folder", async () => {
+    const app = await master("app", [".", "..", "../api", "../notes"]);
+    await execFileAsync("git", ["-c", "init.defaultBranch=main", "init", join(parent, "api")], {
+      env: ENV,
+    });
+    await mkdir(join(parent, "notes"));
+    const cfg = await registry(["workspaces:", `  - path: ${app}`]);
+    const read = await readRegisteredWorkspaces(cfg);
+    if (read.state !== "readable") throw new Error("registry unreadable");
+
+    expect([...(await memberRepositoriesIn(parent, read.workspaces))].sort()).toEqual(
+      [app, join(parent, "api")].sort(),
+    );
   });
 
   it("tells an absent registry from one that cannot be read", async () => {

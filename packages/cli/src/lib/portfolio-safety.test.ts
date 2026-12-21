@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
@@ -127,6 +127,24 @@ describe("checkPortfolioSafety", () => {
     const result = await checkPortfolioSafety([wsEntry(app)]);
     expect(result.findings).toEqual([]);
     expect(result.monitoredReposChecked).toBe(2);
+  });
+
+  it("flags a workspace whose .basou is a link into another repository's working tree", async () => {
+    // Outside git around it, but its .basou/ is not a plain directory: basou
+    // cannot show where it lands, so it stays an overlap.
+    const folder = join(getParent(), "projects");
+    const app = join(folder, "app");
+    const other = join(getParent(), "other");
+    await gitInit(app);
+    await gitInit(other);
+    await initWorkspace(app, [".", ".."]);
+    await rename(join(app, ".basou"), join(other, "basou-store"));
+    await symlink(join(other, "basou-store"), join(app, ".basou"));
+
+    const result = await checkPortfolioSafety([wsEntry(app)]);
+    const finding = result.findings.find((f) => f.monitoredRepo === folder);
+    expect(finding?.kind).toBe("overlap");
+    expect(finding?.detail).toContain("not a plain directory");
   });
 
   it("flags a workspace inside a repository that sits in a source root outside git", async () => {

@@ -3067,10 +3067,9 @@ describe("hook stop for a Codex session, against a real workspace", () => {
   });
 
   /** SessionStart (the baseline), two files written through the shell, then Stop. */
-  async function session(sessionId: string): Promise<string> {
+  async function session(sessionId: string, cwd: string = repo): Promise<string> {
     await doRunHookSessionStart({
-      readStdin: async () =>
-        JSON.stringify({ session_id: sessionId, cwd: repo, source: "startup" }),
+      readStdin: async () => JSON.stringify({ session_id: sessionId, cwd, source: "startup" }),
       write: () => {},
       portfolioConfigPath: portfolioPath,
       render: async () => ({ body: "" }),
@@ -3084,7 +3083,7 @@ describe("hook stop for a Codex session, against a real workspace", () => {
         readStdin: async () =>
           JSON.stringify({
             session_id: sessionId,
-            cwd: repo,
+            cwd,
             transcript_path: join(dir, "absent-rollout.jsonl"),
             stop_hook_active: false,
           }),
@@ -3113,5 +3112,26 @@ describe("hook stop for a Codex session, against a real workspace", () => {
     await writeFile(portfolioPath, "workspaces:\n  - path: /somewhere/else\n");
     expect(await session("sess-codex-2")).toBe("");
     expect(await readSessionObservation(basouPaths(repo).observations, "sess-codex-2")).toBeNull();
+  });
+
+  it("reminds and observes, quietly, for a session opened in the folder outside git the workspace declares", async () => {
+    await writeManifest(
+      basouPaths(repo),
+      createManifest({
+        workspaceName: "ws",
+        now: new Date("2026-09-22T03:00:00.000Z"),
+        workspaceId: "ws_01HXABCDEF1234567890ABCDEF",
+        sourceRoots: [".", ".."],
+      }),
+      { force: true },
+    );
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reason = blockReason(await session("sess-codex-3", dir));
+    expect(reason).toContain("This session ran 1 command but recorded no decisions or next step.");
+    expect(
+      await readSessionObservation(basouPaths(repo).observations, "sess-codex-3"),
+    ).not.toBeNull();
+    expect(err).not.toHaveBeenCalled();
   });
 });

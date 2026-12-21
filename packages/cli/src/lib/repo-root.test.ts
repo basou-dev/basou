@@ -346,7 +346,7 @@ describe("resolveBasouRootForCommand (declared folder outside git)", () => {
     expect(await messageOf(folder, cfg)).toContain("does not settle on one workspace here");
   });
 
-  it("leaves a git repository and a workspace view resolving as before", async () => {
+  it("leaves a git repository resolving as before", async () => {
     const { app } = await projects();
     const cfg = await portfolio([{ dir: app, label: "app" }]);
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -354,6 +354,60 @@ describe("resolveBasouRootForCommand (declared folder outside git)", () => {
     expect(
       await resolveBasouRootForCommand(api, "note", { portfolioConfigPath: cfg, homeDir: home }),
     ).toBe(await realpath(app)); // the member, as before
+  });
+
+  it("lets a workspace view take precedence over a declaration", async () => {
+    const { folder, app } = await projects();
+    const linked = await master("linked", ["."]);
+    await symlink(linked, join(folder, "linked-link"));
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      await resolveBasouRootForCommand(folder, "note", { portfolioConfigPath: cfg, homeDir: home }),
+    ).toBe(await realpath(linked));
+  });
+
+  it("does not resolve while another registered workspace's manifest cannot be read, naming none", async () => {
+    const { folder, app } = await projects();
+    const broken = await corruptMaster("broken");
+    const cfg = await portfolio([
+      { dir: app, label: "app" },
+      { dir: broken, label: "secret-name" },
+    ]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const message = await messageOf(folder, cfg);
+    expect(message).toContain("does not settle on one workspace here");
+    expect(message).not.toContain("secret-name");
+    for (const call of err.mock.calls) expect(String(call[0])).not.toContain("secret-name");
+  });
+
+  it("does not count a declared folder that is not a repository as the member directly inside", async () => {
+    const folder = join(parent, "projects");
+    await mkdir(folder);
+    await mkdir(join(folder, "notes"));
+    const planning = await master("elsewhere/planning", [
+      ".",
+      "../../projects",
+      "../../projects/notes",
+    ]);
+    const cfg = await portfolio([{ dir: planning, label: "planning" }]);
+    expect(await messageOf(folder, cfg)).toContain("does not settle on one workspace here");
+  });
+
+  it("says nothing on stderr about a broken registry when resolving quietly", async () => {
+    const folder = join(parent, "plain");
+    await mkdir(folder);
+    const cfg = join(parent, "broken-portfolio.yaml");
+    await writeFile(cfg, "workspaces: []\n", "utf8");
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      resolveBasouRootForCommand(folder, "hook stop", {
+        portfolioConfigPath: cfg,
+        homeDir: home,
+        quiet: true,
+      }),
+    ).rejects.toThrow("Not a git repository");
+    expect(err).not.toHaveBeenCalled();
   });
 });
 

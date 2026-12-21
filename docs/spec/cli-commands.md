@@ -82,28 +82,33 @@ directory it runs in to a workspace, the same way for every one of them:
    `~/.basou/portfolio.yaml` declares it in `import.source_roots`, the
    command works on that workspace instead: a member repo resolves to its
    planning master. Two registered workspaces that declare it are an error.
-2. **Outside git, a workspace view** — a directory whose links name exactly one
-   repository with a `.basou/` — resolves to that repository.
+2. **Outside git** (where git finds no repository), **a workspace view** — a
+   directory whose links name exactly one repository with a `.basou/` —
+   resolves to that repository.
 3. **Outside git and not a view, a declared directory** resolves to the
    registered workspace whose own manifest declares it as a source root
    (from `1.9.0`), when all of this holds: exactly one registered workspace
-   declares it, that workspace's `.basou/` and manifest are not links, the
-   directory is not the filesystem root, the home directory or a folder above
-   it, it holds no other registered workspace and no source root another
-   registered workspace declares, and the workspace or a source root it
-   declares is directly inside it. That is the folder that holds a workspace's
-   repositories, declared so the sessions started in it are imported; the
-   declaration now also decides where a command or a hook run there goes. A
-   directory below a declared one does not resolve, and a view takes
-   precedence over a declaration.
+   declares it, that workspace's `.basou/` and manifest are not links, every
+   registered workspace's manifest that is present can be read, the directory
+   is not the root directory `/`, the home directory or a folder above it, it
+   holds no other registered workspace (an entry with a `.basou/` of its own)
+   and no source root another registered workspace declares, and the
+   workspace or a member repository it declares (a declared source root that
+   is the top folder of a git repository) is directly inside it. That is the
+   folder that holds a workspace's repositories, declared so the sessions
+   started in it are imported; the declaration now also decides where a
+   command or a hook run there goes, and the hooks record what they observe in
+   that workspace's store. A directory outside git below a declared one does
+   not resolve, and a view takes precedence over a declaration.
 
 A command other than the hooks says on stderr where a view, a member or a
-declared directory resolved. A declared directory that does not resolve gets a
-message saying so instead of the advice to run `git init`, and `basou view
---portfolio --check` notes why it does not resolve. `basou init`, `exec`, `run`
-and `project new` work in the repository they run in and never resolve
-elsewhere; outside git they say what the directory is (a view, a declared
-directory) rather than advise `git init` there. How far this resolution may
+declared directory resolved. A directory that a readable manifest of a
+registered workspace declares, and that does not resolve, gets a message
+saying so instead of the advice to run `git init`, and `basou view --portfolio
+--check` notes why it does not resolve. `basou init`, `exec`, `run` and
+`project new` work in the repository they run in and never resolve elsewhere;
+outside git they say what the directory is (a view, a declared directory)
+rather than advise `git init` there. How far this resolution may
 change within `1.x` is in
 [compatibility](compatibility.md#a-directory-outside-git-may-come-to-resolve-to-a-registered-workspace).
 
@@ -493,12 +498,14 @@ one — that would leave a `.basou/` in a repo you need kept clean (e.g. a priva
 / NDA repo). `basou view --check` makes this mechanical: for each workspace it
 derives the monitored repos (its `source_roots` other than the workspace
 itself) and verifies none has a `.basou/` footprint (filesystem + `git
-ls-files`) and that no workspace sits inside a monitored repo. A workspace
-inside one of its source roots is that `overlap` unless both the source root
-and the folder that holds the workspace are outside every git working tree
-(from `1.9.0`): the folder that holds a workspace's repositories, declared so
-the sessions started in it are imported, puts the workspace's `.basou/` in no
-repository but its own. When git cannot tell, it is reported as an overlap. It prints a
+ls-files`) and that no workspace sits inside a monitored repo. Each source root
+is resolved from the workspace's path as registered. A workspace inside one of
+its source roots is that `overlap` unless git finds no repository at the
+source root or at the folder directly holding the workspace, and the
+workspace's `.basou/` is a plain directory (from `1.9.0`): the folder that
+holds a workspace's repositories, declared so the sessions started in it are
+imported, puts the workspace's `.basou/` in no repository but its own. When git
+cannot tell, or `.basou/` is a link or missing, it is reported as an overlap. It prints a
 report and exits non-zero on any finding, and `basou view --portfolio` runs it
 on start and refuses to launch on danger (`--skip-safety-check` overrides). The
 preflight is read-only — it only stats `.basou` and runs `git ls-files` against
@@ -509,10 +516,11 @@ With `--portfolio` and no `--workspace`, `--check` also prints a **note** for
 each directory outside git that a registered workspace declares as a source
 root but that does not resolve to a workspace (see [Which workspace a command
 works on](#which-workspace-a-command-works-on)), with the reason: more than
-one workspace declares it, the declaring workspace's `.basou/` or manifest is
-a link, it is the home directory or above, it holds another registered
-workspace or another workspace's source root, or nothing the workspace
-declares is directly inside it. The import still takes the sessions started
+one workspace declares it, a registered workspace's manifest is present but
+cannot be read, the declaring workspace's `.basou/` or manifest is a link, it
+is the root directory `/`, the home directory or above, it holds another
+registered workspace or another workspace's source root, or neither the
+workspace nor a member repository it declares is directly inside it. The import still takes the sessions started
 there. A note is not a finding: it never sets the exit code or gates a start.
 
 The preflight also flags `redundant` entries — a registered path that resolves

@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { readManifest, resolveBasouRepositoryRoot, resolveRepositoryRoot } from "@basou/core";
 import {
   isInside,
+  memberRepositoriesIn,
   readRegisteredWorkspaces,
   realpathOrNull,
   settleDeclaredFolder,
@@ -203,7 +204,7 @@ export async function checkPortfolioSafety(workspaces: WorkspaceEntry[]): Promis
             detail:
               overlap === "inside_working_tree"
                 ? "the workspace (where .basou/ is written) is inside this monitored repo"
-                : "the workspace (where .basou/ is written) is inside this source root, and git could not tell whether that puts it in another repository's working tree, so it is treated as an overlap",
+                : "the workspace (where .basou/ is written) is inside this source root, and basou cannot show that its .basou/ lands in no other repository's working tree (git could not tell, or .basou/ is not a plain directory), so it is treated as an overlap",
           });
         }
       }
@@ -233,15 +234,23 @@ export async function checkPortfolioSafety(workspaces: WorkspaceEntry[]): Promis
  * nests in a repository that overlaps the source root. Neither (a folder
  * outside git that holds the workspace's repository and its siblings) is not
  * an overlap: no repository but the workspace's own holds its `.basou/`.
+ * "Outside git" means git finds no repository there.
  *
- * A git failure other than "not a repository" (git missing, a repository git
- * refuses to read) is `unknown`, which the caller reports as the overlap it
- * reported before this distinction, never as safe.
+ * Only a `.basou/` that is a plain directory can be shown to land there: one
+ * that is a symlink, or missing, could land anywhere. That, and a git failure
+ * other than "not a repository" (git missing, a repository git refuses to
+ * read), is `unknown`, which the caller reports as the overlap it reported
+ * before this distinction, never as safe.
  */
 async function judgeOverlap(
   ws: string,
   source: string,
 ): Promise<"inside_working_tree" | "unknown" | "none"> {
+  try {
+    if (!(await lstat(join(ws, ".basou"))).isDirectory()) return "unknown";
+  } catch {
+    return "unknown";
+  }
   for (const dir of [source, dirname(ws)]) {
     try {
       await resolveRepositoryRoot(dir);
@@ -378,7 +387,12 @@ export async function checkDeclaredFolders(
       if (folder === ws.root || seen.has(folder)) continue;
       seen.add(folder);
       if (!(await isOutsideGitAndViews(folder))) continue;
-      const verdict = settleDeclaredFolder(folder, registry.workspaces, home);
+      const verdict = settleDeclaredFolder(
+        folder,
+        registry.workspaces,
+        home,
+        await memberRepositoriesIn(folder, registry.workspaces),
+      );
       if (verdict.kind !== "unsettled") continue;
       notes.push({ folder, labels: verdict.claimants.map((c) => c.label), reason: verdict.reason });
     }
@@ -399,12 +413,14 @@ async function isOutsideGitAndViews(dir: string): Promise<boolean> {
 const UNSETTLED_REASON_TEXT: Record<UnsettledReason, (labels: string[]) => string> = {
   declared_more_than_once: (labels) =>
     `${labels.length} registered workspaces declare it; keep the declaration in one of them`,
+  manifest_unreadable: () =>
+    "the manifest of a registered workspace could not be read, so whether it declares this folder too is unknown",
   linked_store: () => "the workspace's .basou or its manifest is a symbolic link",
-  home_or_above: () => "it is the filesystem root, the home directory, or a folder above it",
+  home_or_above: () => "it is the root directory /, the home directory, or a folder above it",
   holds_another_workspace: () =>
     "it holds another registered workspace, or a source root another workspace declares",
   nothing_directly_inside: () =>
-    "neither the workspace nor a repository it declares is directly inside it",
+    "neither the workspace nor a member repository it declares is directly inside it",
 };
 
 /** Report lines for {@link checkDeclaredFolders}; empty when there is nothing to say. */

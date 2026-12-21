@@ -11,6 +11,7 @@ import {
 } from "@basou/core";
 import {
   type DeclaredFolderVerdict,
+  memberRepositoriesIn,
   readRegisteredWorkspaces,
   realpathOrNull,
   settleDeclaredFolder,
@@ -106,7 +107,7 @@ export async function resolveWorkspaceRoot(
     });
   } catch (error: unknown) {
     if (error instanceof Error && error.message === "Not a git repository") {
-      const verdict = await settleFolderOutsideGit(cwd, configPath, opts.homeDir);
+      const verdict = await settleFolderOutsideGit(cwd, configPath, opts);
       if (verdict.kind === "settled") {
         if (opts.quiet !== true) {
           console.error(
@@ -150,18 +151,23 @@ export async function resolveWorkspaceRoot(
 async function settleFolderOutsideGit(
   cwd: string,
   configPath: string,
-  homeDir: string | undefined,
+  opts: { homeDir?: string; quiet?: boolean },
 ): Promise<DeclaredFolderVerdict> {
   const folder = await realpathOrNull(cwd);
   if (folder === null) return { kind: "undeclared" };
   const registry = await readRegisteredWorkspaces(configPath);
   if (registry.state === "absent") return { kind: "undeclared" };
   if (registry.state === "unreadable") {
-    console.error(`Ignoring ~/.basou/portfolio.yaml: ${registry.detail}`);
+    if (opts.quiet !== true) console.error(`Ignoring ~/.basou/portfolio.yaml: ${registry.detail}`);
     return { kind: "undeclared" };
   }
-  const home = homeDir ?? homedir();
-  return settleDeclaredFolder(folder, registry.workspaces, (await realpathOrNull(home)) ?? home);
+  const home = opts.homeDir ?? homedir();
+  return settleDeclaredFolder(
+    folder,
+    registry.workspaces,
+    (await realpathOrNull(home)) ?? home,
+    await memberRepositoriesIn(folder, registry.workspaces),
+  );
 }
 
 /**
@@ -197,7 +203,7 @@ export async function resolveRepositoryRootInPlace(
     const verdict = await settleFolderOutsideGit(
       cwd,
       opts.portfolioConfigPath ?? defaultPortfolioConfigPath(),
-      opts.homeDir,
+      opts,
     );
     if (verdict.kind !== "undeclared") {
       throw new Error(

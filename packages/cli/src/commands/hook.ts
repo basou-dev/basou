@@ -382,8 +382,10 @@ whether Codex has trusted it.
 Codex runs the hook when a session starts and passes the session's cwd on stdin.
 basou resolves the workspace from that cwd (a member repo resolves to its
 planning master, a workspace view to its master, and a folder outside git that
-a registered workspace declares as a source root to that workspace, within the
-limits 'basou view --portfolio --check' reports) and prints the workspace's
+a registered workspace declares as a source root to that workspace, when only
+that workspace declares it and it directly holds that workspace or a member
+repository it declares; 'basou view --portfolio --check' notes each declared
+folder that does not resolve, and why) and prints the workspace's
 current position — the same text as 'basou orient' — which Codex adds to that
 session's context as developer text. The position is computed at that moment
 from that cwd and stored nowhere: a Codex opened in another workspace gets that
