@@ -32,9 +32,11 @@ import { type ForeignWorkspaceHit, scanForeignWorkspaceNames } from "./foreign-w
  * ({@link findForeignWorkspaceFields}): it is written for good and kept in git,
  * where a warning read once would not undo it.
  *
- * For the position and the protocol block, a missing, unreadable or empty
- * registry yields `null` (silence): the scan is a courtesy to an operator who
- * registered several workspaces, not a prerequisite for using basou with one.
+ * For the position and the protocol block, a missing registry yields `null`
+ * (silence): the scan is a courtesy to an operator who registered several
+ * workspaces, not a prerequisite for using basou with one. A registry that is
+ * there but cannot be used yields `null` too, and the command says on stderr
+ * that nothing was checked ({@link warnIfRegistryIgnored}).
  */
 
 /** How many line numbers a warning spells out before summarizing the rest. */
@@ -93,6 +95,30 @@ export async function loadForeignNameCheck(args: {
     return null;
   }
   return { scan: (text) => scanForeignWorkspaceNames({ text, workspacePaths, selfPath }) };
+}
+
+/**
+ * Say on stderr that the registry is there but cannot be used, and why, for a
+ * command that went on without the check: `unchecked` ends the sentence by
+ * naming what went out unchecked. Silent when there is no registry (nothing is
+ * registered, so there is nothing to check against) or when it reads. Never
+ * throws.
+ */
+export async function warnIfRegistryIgnored(args: {
+  unchecked: string;
+  configPath?: string | undefined;
+}): Promise<void> {
+  try {
+    await loadPortfolioConfig(args.configPath);
+  } catch (error: unknown) {
+    if (error instanceof PortfolioConfigMissingError) return;
+    console.error(ignoredRegistryWarning(error, args.unchecked));
+  }
+}
+
+function ignoredRegistryWarning(error: unknown, unchecked: string): string {
+  const why = error instanceof Error ? error.message : String(error);
+  return `basou: ignoring ~/.basou/portfolio.yaml (${why.replace(/\.$/, "")}); ${unchecked} not checked for the names of other registered workspaces.`;
 }
 
 /**
@@ -278,7 +304,8 @@ export async function preparePositionHandover(args: {
 export type ForeignWorkspaceFields =
   | { status: "checked"; at: string[] }
   | { status: "no_registry" }
-  | { status: "unreadable" };
+  /** `warning` says so, and why, for the caller to print. */
+  | { status: "unreadable"; warning: string };
 
 /**
  * Scan each of several texts, each named by where it is, for the names of
@@ -288,6 +315,8 @@ export type ForeignWorkspaceFields =
  */
 export async function findForeignWorkspaceFields(args: {
   fields: readonly { at: string; text: string }[];
+  /** What the fields are part of, with its verb, for the warning: `the record's input was`. */
+  unchecked: string;
   selfPath: string;
   configPath?: string | undefined;
 }): Promise<ForeignWorkspaceFields> {
@@ -300,7 +329,7 @@ export async function findForeignWorkspaceFields(args: {
   } catch (error: unknown) {
     return error instanceof PortfolioConfigMissingError
       ? { status: "no_registry" }
-      : { status: "unreadable" };
+      : { status: "unreadable", warning: ignoredRegistryWarning(error, args.unchecked) };
   }
   const at = args.fields
     .filter(
@@ -408,7 +437,7 @@ export function rememberWrittenPosition(paths: BasouPaths, position: PositionToH
 
 /**
  * Read back the position a caller just regenerated and warn if it names other
- * registered workspaces. For the writers that do not hold the rendered body —
+ * registered workspaces, or say that the registry could not be used to tell. For the writers that do not hold the rendered body —
  * `basou refresh` and the view server's refresh route — which is why it reads
  * the file instead of taking the text. When the file holds what this process
  * last wrote there, lines are judged as the session-start hook judges them, by
@@ -428,7 +457,13 @@ export async function warnIfPositionNamesOtherWorkspaces(args: {
       selfPath: dirname(args.paths.root),
       configPath: args.configPath,
     });
-    if (check === null) return;
+    if (check === null) {
+      await warnIfRegistryIgnored({
+        unchecked: "this workspace's position was",
+        configPath: args.configPath,
+      });
+      return;
+    }
     const written = writtenPositions.get(args.paths);
     const body = file.replace(/\n$/, "");
     const report =

@@ -759,13 +759,12 @@ async function refuseOtherWorkspaces(
 ): Promise<void> {
   const found = await findForeignWorkspaceFields({
     fields: inputTexts(input),
+    unchecked: "the record's input was",
     selfPath: root,
     configPath: ctx.portfolioConfigPath,
   });
   if (found.status === "unreadable") {
-    console.error(
-      "basou: ~/.basou/portfolio.yaml could not be read, or does not list workspaces as basou reads them, so the record's input was not checked for the names of other registered workspaces.",
-    );
+    console.error(found.warning);
     return;
   }
   if (found.status === "checked" && found.at.length > 0) {

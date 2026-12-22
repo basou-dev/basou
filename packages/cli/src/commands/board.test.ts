@@ -1670,7 +1670,7 @@ describe("basou board record", () => {
       const result = await doRunBoardRecord({}, fed(repo, input));
       expect(result.record).not.toBeNull();
       expect(err.join("\n")).toContain(
-        "basou: ~/.basou/portfolio.yaml could not be read, or does not list workspaces as basou reads them, so the record's input was not checked for the names of other registered workspaces.",
+        "basou: ignoring ~/.basou/portfolio.yaml (~/.basou/portfolio.yaml is not valid YAML); the record's input was not checked for the names of other registered workspaces.",
       );
     });
   });

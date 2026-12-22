@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
+import { basouPaths, createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveBasouRootForCommand,
@@ -300,9 +300,13 @@ describe("resolveBasouRootForCommand (declared folder outside git)", () => {
     const { folder } = await projects();
     const unrelated = await master("unrelated", ["."]);
     const cfg = await portfolio([{ dir: unrelated, label: "unrelated" }]);
-    expect(await messageOf(folder, cfg)).toBe(
-      "Not a git repository. Run 'git init' first, then re-run 'basou note'.",
+    const message = await messageOf(folder, cfg);
+    expect(message).toMatch(
+      /^Not a git repository, and no registered basou workspace that basou can read declares this folder/,
     );
+    expect(message).toContain("a folder directly inside it holds a basou workspace");
+    expect(message).not.toContain("git init");
+    expect(message).not.toContain(folder);
   });
 
   it("does not resolve a folder below the declared one", async () => {
@@ -411,6 +415,28 @@ describe("resolveBasouRootForCommand (declared folder outside git)", () => {
   });
 });
 
+describe("the member lookup, resolving quietly", () => {
+  it("writes nothing about a broken registry, or a registered manifest it cannot read", async () => {
+    const member = await realpath(await gitRepo("quiet-member"));
+    const broken = join(parent, "broken-registry.yaml");
+    await writeFile(broken, "version: 2\n", "utf8");
+    const other = await master("quiet-other", ["."]);
+    await writeFile(basouPaths(other).files.manifest, "not: a manifest\n", "utf8");
+    const cfg = await portfolio([{ dir: other, label: "other" }]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const portfolioConfigPath of [broken, cfg]) {
+      const opts = { portfolioConfigPath };
+      expect(await resolveBasouRootForCommand(member, "hook stop", { ...opts, quiet: true })).toBe(
+        member,
+      );
+      expect(err).not.toHaveBeenCalled();
+      await resolveBasouRootForCommand(member, "orient", opts);
+      expect(err).toHaveBeenCalledOnce();
+      err.mockClear();
+    }
+  });
+});
+
 describe("resolveRepositoryRootInPlace", () => {
   /** A git-untracked directory under `parent` that links each target by name. */
   async function view(links: Record<string, string>): Promise<string> {
@@ -483,6 +509,15 @@ describe("resolveRepositoryRootInPlace", () => {
         `Not a git repository: a registered basou workspace declares this folder as a source root. Run 'basou ${commandName}' inside a repository instead.`,
       );
     }
+  });
+
+  it("does not advise git init in a folder that directly holds a workspace's repository", async () => {
+    const folder = join(parent, "holder");
+    await mkdir(join(folder, "app", ".git"), { recursive: true });
+    await mkdir(join(folder, "app", ".basou"));
+    expect(await messageOf(folder, "exec")).toBe(
+      "Not a git repository, though a folder directly inside it holds a basou workspace. Run 'basou exec' inside a repository instead.",
+    );
   });
 
   it("keeps the git init advice for a plain directory", async () => {

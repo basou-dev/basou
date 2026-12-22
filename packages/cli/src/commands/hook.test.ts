@@ -9,6 +9,7 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -42,6 +43,7 @@ import {
   findForeignWorkspaceNames,
   preparePositionHandover,
 } from "../lib/foreign-workspace-warn.js";
+import { SESSION_START_NOTICES } from "../lib/session-start-notice.js";
 import {
   CODEX_STOP_LEAD,
   doRunCodexHookInstall,
@@ -1638,7 +1640,9 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
     await rm(dir, { recursive: true, force: true });
   });
 
-  async function fire(cwd: string): Promise<string> {
+  // The fixture lives in the real temp directory, which the hook treats as a
+  // placeholder; point that elsewhere unless a test is about it.
+  async function fire(cwd: string, tempDir = join(dir, "no-temp")): Promise<string> {
     let out = "";
     await doRunHookSessionStart({
       readStdin: async () => JSON.stringify({ session_id: "s", cwd, source: "startup" }),
@@ -1646,6 +1650,7 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
         out += t;
       },
       portfolioConfigPath: portfolioPath,
+      tempDir,
       observe: async () => {},
     });
     return out;
@@ -1659,19 +1664,133 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
     await expect(access(basouPaths(repo).files.orientation)).rejects.toThrow();
   });
 
-  it("stays silent for a workspace that is NOT registered, even though it has a store", async () => {
+  /** Every file under the store, with its size: what an unwritten store keeps. */
+  async function storeListing(root: string): Promise<string[]> {
+    const base = basouPaths(root).root;
+    const names = (await readdir(base, { recursive: true })).sort();
+    return Promise.all(names.map(async (n) => `${n} ${(await stat(join(base, n))).size}`));
+  }
+
+  it("says a workspace that is NOT registered is not, hands over nothing from it, and writes nothing", async () => {
     await writeFile(portfolioPath, "workspaces:\n  - path: /somewhere/else\n");
-    expect(await fire(repo)).toBe("");
-    await expect(access(basouPaths(repo).files.orientation)).rejects.toThrow();
+    const before = await storeListing(repo);
+    expect(await fire(repo)).toBe(`${SESSION_START_NOTICES.unregistered}\n`);
+    expect(await storeListing(repo)).toEqual(before);
   });
 
-  it("stays silent when there is no portfolio registry at all", async () => {
-    expect(await fire(repo)).toBe("");
+  it("says the same when there is no portfolio registry at all", async () => {
+    expect(await fire(repo)).toBe(`${SESSION_START_NOTICES.unregistered}\n`);
   });
 
-  it("stays silent for a directory that is not a git repository", async () => {
+  it("says that a present registry could not be read, for any folder", async () => {
+    await writeFile(portfolioPath, `version: 2\nworkspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    const plain = join(dir, "plain");
+    await mkdir(plain);
+    for (const cwd of [repo, plain]) {
+      expect(await fire(cwd)).toBe(`${SESSION_START_NOTICES.registryUnreadable}\n`);
+    }
+  });
+
+  it("writes nothing to stderr while the registry cannot be used, in a repository without a store too", async () => {
+    await writeFile(portfolioPath, "version: 2\n");
+    const member = join(dir, "member");
+    await execFileAsync("git", ["init", "-q", member], { env: ENV });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const cwd of [repo, member]) {
+        expect(await fire(cwd)).toBe(`${SESSION_START_NOTICES.registryUnreadable}\n`);
+      }
+      expect(err).not.toHaveBeenCalled();
+    } finally {
+      err.mockRestore();
+    }
+  });
+
+  it("says a folder outside git that holds a workspace, and is declared by none, is one", async () => {
     await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
-    expect(await fire(dir)).toBe("");
+    expect(await fire(dir)).toBe(`${SESSION_START_NOTICES.parent}\n`);
+  });
+
+  it("says a declared folder that does not settle on one workspace is one", async () => {
+    const other = join(dir, "other");
+    await execFileAsync("git", ["init", "-q", other], { env: ENV });
+    for (const [root, id, sourceRoots] of [
+      [repo, "ws_01HXABCDEF1234567890ABCDEF", [".", ".."]],
+      [other, "ws_01HXABCDEF1234567890ABCDEG", ["."]],
+    ] as const) {
+      await writeManifest(
+        await ensureBasouDirectory(root),
+        createManifest({
+          workspaceName: "w",
+          now: new Date("2026-05-09T03:00:00.000Z"),
+          workspaceId: id,
+          sourceRoots: [...sourceRoots],
+        }),
+        { force: true },
+      );
+    }
+    await writeFile(
+      portfolioPath,
+      `workspaces:\n  - path: ${JSON.stringify(repo)}\n  - path: ${JSON.stringify(other)}\n`,
+    );
+    expect(await fire(dir)).toBe(`${SESSION_START_NOTICES.declaredUnsettled}\n`);
+  });
+
+  it("says a linked worktree of a registered workspace is one", async () => {
+    const git = (...args: string[]) =>
+      execFileAsync(
+        "git",
+        ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+        { env: ENV },
+      );
+    await git("add", "-A", "-f");
+    await git("commit", "-qm", "initial");
+    const tree = join(dir, "tree");
+    await git("worktree", "add", "-q", tree);
+    await ensureBasouDirectory(tree);
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    expect(await fire(tree)).toBe(`${SESSION_START_NOTICES.worktree}\n`);
+  });
+
+  it("says a declared member holding a store of its own is one", async () => {
+    const member = join(dir, "member");
+    await execFileAsync("git", ["init", "-q", member], { env: ENV });
+    await ensureBasouDirectory(member);
+    await writeManifest(
+      basouPaths(repo),
+      createManifest({
+        workspaceName: "ws",
+        now: new Date("2026-05-09T03:00:00.000Z"),
+        workspaceId: "ws_01HXABCDEF1234567890ABCDEF",
+        sourceRoots: [".", "../member"],
+      }),
+      { force: true },
+    );
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    expect(await fire(member)).toBe(`${SESSION_START_NOTICES.monitored}\n`);
+  });
+
+  it("stays silent for a folder that has nothing to do with basou", async () => {
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    const plain = join(dir, "plain");
+    const plainRepo = join(dir, "plain-repo");
+    await mkdir(plain);
+    await execFileAsync("git", ["init", "-q", plainRepo], { env: ENV });
+    for (const cwd of [plain, plainRepo]) expect(await fire(cwd)).toBe("");
+  });
+
+  it("stays silent in a placeholder folder: /, a missing one, or an unregistered one in the temp directory", async () => {
+    await writeFile(portfolioPath, "version: 2\nworkspaces: []\n");
+    expect(await fire("/")).toBe("");
+    expect(await fire(join(dir, "absent"))).toBe("");
+    expect(await fire(repo, dir)).toBe("");
+  });
+
+  it("gives no notice a command that registers or rewrites anything, or anything but fixed text", () => {
+    for (const notice of Object.values(SESSION_START_NOTICES)) {
+      expect(notice).toMatch(/^\[basou\] [ -~]+$/);
+      expect(notice).not.toMatch(/portfolio (add|remove)|basou (init|project|adopt|sync)/);
+    }
   });
 
   it("prints the position for the folder outside git that the registered workspace declares", async () => {

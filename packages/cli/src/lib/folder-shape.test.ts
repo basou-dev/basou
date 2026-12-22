@@ -143,6 +143,11 @@ describe("classifyFolder", () => {
     expect(await kindOf(join(parent, "q"))).toBe("none");
   });
 
+  it("does not take a folder with a .basou that is not a repository for a workspace's", async () => {
+    await mkdir(join(parent, "r", "loose", ".basou"), { recursive: true });
+    expect(await kindOf(join(parent, "r"))).toBe("none");
+  });
+
   it("never classifies the home directory or a folder above it as parent", async () => {
     await workspace("home/app");
     expect(await kindOf(join(parent, "home"))).toBe("none");

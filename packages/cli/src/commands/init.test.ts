@@ -14,7 +14,13 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { basouPaths, readManifest } from "@basou/core";
+import {
+  basouPaths,
+  createManifest,
+  ensureBasouDirectory,
+  readManifest,
+  writeManifest,
+} from "@basou/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { doRunInit, registerInitCommand, runInit } from "./init.js";
@@ -56,10 +62,99 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/**
+ * stderr without the one line that carries the workspace's path on purpose:
+ * the command that registers it, printed to be pasted.
+ */
+function pathlessLines(calls: unknown[][]): string {
+  return calls
+    .map((c) => String(c[0]))
+    .filter((line) => !line.startsWith("Not registered in ~/.basou/portfolio.yaml:"))
+    .join("\n");
+}
+
 function getTmpRepo(): string {
   if (tmpRepo === undefined) throw new Error("tmpRepo not initialized");
   return tmpRepo;
 }
+
+describe("doRunInit: the unregistered line", () => {
+  async function initWith(registry: string | null): Promise<{ out: string[]; err: string[] }> {
+    const repo = await realpath(getTmpRepo());
+    const portfolioConfigPath = join(repo, "registry.yaml");
+    if (registry !== null) await writeFile(portfolioConfigPath, registry.replace("REPO", repo));
+    const out: string[] = [];
+    const err: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((m: string) => void out.push(m));
+    vi.spyOn(console, "error").mockImplementation((m: string) => void err.push(m));
+    await doRunInit({}, { cwd: repo, portfolioConfigPath });
+    return { out, err };
+  }
+
+  it("says on stderr, with the absolute path to paste, that the workspace is not registered", async () => {
+    const repo = await realpath(getTmpRepo());
+    for (const registry of [null, "workspaces:\n  - path: /somewhere/else\n"]) {
+      await rm(join(repo, ".basou"), { recursive: true, force: true });
+      const { out, err } = await initWith(registry);
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(/^Initialized Basou workspace: ws_[0-9A-Z]{26}$/);
+      expect(err).toEqual([
+        `Not registered in ~/.basou/portfolio.yaml: basou does not hand this workspace's position to sessions until the operator registers it with: basou portfolio add '${repo}'`,
+      ]);
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("says nothing when the registry already lists it", async () => {
+    expect((await initWith("workspaces:\n  - path: REPO\n")).err).toEqual([]);
+  });
+
+  it("says nothing where `basou portfolio add` would refuse: a declared member, a linked worktree", async () => {
+    const repo = await realpath(getTmpRepo());
+    const planning = join(repo, "planning");
+    await execFileAsync("git", ["init", "-q", planning], { env: ENV });
+    await writeManifest(
+      await ensureBasouDirectory(planning),
+      createManifest({
+        workspaceName: "planning",
+        workspaceId: "ws_01HXABCDEF1234567890ABCDEF",
+        now: new Date("2026-05-09T03:00:00.000Z"),
+        sourceRoots: [".", ".."],
+      }),
+    );
+    expect((await initWith(`workspaces:\n  - path: ${planning}\n`)).err).toEqual([]);
+    vi.restoreAllMocks();
+
+    await execFileAsync("git", ["commit", "-q", "--allow-empty", "-m", "x"], {
+      cwd: repo,
+      env: ENV,
+    });
+    const tree = join(repo, "tree");
+    await execFileAsync("git", ["worktree", "add", "-q", tree], { cwd: repo, env: ENV });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await doRunInit({}, { cwd: tree, portfolioConfigPath: join(repo, "absent.yaml") });
+    expect(err).not.toHaveBeenCalled();
+  });
+
+  it("quotes the path as one shell word", async () => {
+    const repo = join(await realpath(getTmpRepo()), "it's a repo");
+    await execFileAsync("git", ["init", "-q", repo], { env: ENV });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await doRunInit({}, { cwd: repo, portfolioConfigPath: join(repo, "absent.yaml") });
+    const command = String(err.mock.calls[0]?.[0]).split("basou portfolio add ")[1];
+    const { stdout } = await execFileAsync("sh", ["-c", `printf %s ${command}`]);
+    expect(stdout).toBe(repo);
+  });
+
+  it("says the registry could not be read, and still succeeds", async () => {
+    const { out, err } = await initWith("version: 2\nworkspaces: []\n");
+    expect(out).toHaveLength(1);
+    expect(err).toHaveLength(1);
+    expect(err[0]).toContain("~/.basou/portfolio.yaml could not be read");
+  });
+});
 
 describe("doRunInit (pure runner)", () => {
   it("creates .basou/ directory layout in a fresh git repo", async () => {
@@ -299,7 +394,7 @@ describe("doRunInit + .gitignore integration", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     await runInit({}, { cwd: repo });
-    const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    const stderr = pathlessLines(errSpy.mock.calls);
     expect(stderr).toContain("Warning: Could not update .gitignore");
     expect(stderr).not.toContain(repo);
     expect(stderr).not.toContain("Caused by:");
@@ -312,7 +407,7 @@ describe("doRunInit + .gitignore integration", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     await runInit({ verbose: true }, { cwd: repo });
-    const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    const stderr = pathlessLines(errSpy.mock.calls);
     expect(stderr).toContain("Warning: Could not update .gitignore");
     expect(stderr).toContain("Caused by:");
     expect(stderr).not.toContain(repo);
@@ -327,7 +422,7 @@ describe("runInit (process-state wrapper)", () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     await runInit({}, { cwd: repo });
     await runInit({}, { cwd: repo }); // second call -> Already initialized
-    const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    const stderr = pathlessLines(errSpy.mock.calls);
     expect(stderr).toContain("Already initialized");
     expect(stderr).not.toContain(repo);
     expect(process.exitCode).toBe(1);
@@ -347,7 +442,7 @@ describe("runInit (process-state wrapper)", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     await runInit({ verbose: true }, { cwd: repo });
-    const stderr = errSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    const stderr = pathlessLines(errSpy.mock.calls);
     expect(stderr).toContain(".basou/sessions exists but is not a directory");
     expect(stderr).toContain("Caused by:");
     expect(stderr).not.toContain(repo);

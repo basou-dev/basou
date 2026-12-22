@@ -95,7 +95,15 @@ export async function acquireLock(
     throw new Error("Invalid session id");
   }
   await assertLockStoreSafe(paths);
-  const lockPath = lockfilePath(paths, scope, resourceId);
+  return acquireLockFile(lockfilePath(paths, scope, resourceId));
+}
+
+/**
+ * Acquire the advisory lock at `lockPath`: steps 1 to 3 of {@link acquireLock},
+ * for a file that is in no store (the workspace registry). Throws the same
+ * messages. The caller decides the path; nothing about it is checked here.
+ */
+export async function acquireLockFile(lockPath: string): Promise<LockHandle> {
   const body: LockFileBody = {
     pid: process.pid,
     acquired_at: new Date().toISOString(),
@@ -151,7 +159,7 @@ export async function acquireLock(
 
 /**
  * Read the lockfile at `lockPath` and decide whether the holder is dead or
- * the lock is too old to trust. Used by {@link acquireLock} on EEXIST to
+ * the lock is too old to trust. Used by {@link acquireLockFile} on EEXIST to
  * recover from SIGINT'd CLI runs that left the lockfile behind.
  *
  * Stale predicates (any of these = stale):

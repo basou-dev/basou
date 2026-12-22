@@ -180,6 +180,11 @@ export type ViewStrings = {
      * replacement indented two spaces is at most 24.
      */
     withheldLines: (n: number) => string;
+    /**
+     * The line `basou orient` prints above the position of a workspace that is
+     * not registered in `~/.basou/portfolio.yaml`. Fixed text: it names nothing.
+     */
+    unregisteredNotice: string;
     nextStepRecordedLabel: (age: string) => string;
     noteStaleNote: (activityAge: string) => string;
     fallbackStaleDirection: string;
@@ -362,6 +367,8 @@ const EN: ViewStrings = {
     withheldNotice: (n) =>
       `> Withheld: ${n} line${n === 1 ? "" : "s"} of this position name${n === 1 ? "s" : ""} another registered workspace and ${n === 1 ? "was" : "were"} not passed to this session. Do not go and read ${n === 1 ? "it" : "them"}; tell the operator (\`basou orient\` shows which).`,
     withheldLines: (n) => `- (withheld: ${n} line${n === 1 ? "" : "s"})`,
+    unregisteredNotice:
+      "> Not registered: this workspace is not in `~/.basou/portfolio.yaml`, so basou hands its position to no session at the start. Whether to register it is the operator's decision, for a repository whose `.basou` is written only by people they trust.",
     nextStepRecordedLabel: (age) => `Next step (recorded, ${age})`,
     noteStaleNote: (age) =>
       `Note: work continued after this was recorded (latest activity ${age}), so this starting point may be stale.`,
@@ -511,6 +518,8 @@ const JA: ViewStrings = {
     withheldNotice: (n) =>
       `> 伏せた行: この現在地のうち ${n} 行は、ほかの登録 workspace の名前を含むため、この session には渡していません（どの workspace かは書きません）。伏せた行を読みに行かず、operator に伝えてください。operator は \`basou orient\` の注意で、どの行かを確かめられます。`,
     withheldLines: (n) => `- （伏せた行 ${n}）`,
+    unregisteredNotice:
+      "> 未登録: この workspace は `~/.basou/portfolio.yaml` に無いため、basou は session の始まりに現在地を渡しません。登録するかは operator が決めます（`.basou` に書けるのが信頼できる人だけの repo に限ります）。",
     nextStepRecordedLabel: (age) => `次の起点 (記録済み, ${age})`,
     noteStaleNote: (age) =>
       `注: この起点の記録後 (最終活動 ${age}) も作業が続いています。再開点が古い可能性があります。`,

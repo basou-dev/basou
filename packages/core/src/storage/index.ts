@@ -15,7 +15,7 @@ export { basouPaths, ensureBasouDirectory } from "./basou-dir.js";
 export type { AppendBasouGitignoreOptions, AppendBasouGitignoreResult } from "./gitignore.js";
 export { appendBasouGitignore } from "./gitignore.js";
 export type { LockHandle, LockScope } from "./lockfile.js";
-export { acquireLock, assertLockStoreSafe } from "./lockfile.js";
+export { acquireLock, acquireLockFile, assertLockStoreSafe } from "./lockfile.js";
 export type { CreateManifestInput } from "./manifest.js";
 export { createManifest, readManifest, writeManifest } from "./manifest.js";
 export type { MarkerSection, Markers } from "./markdown-store.js";
@@ -35,11 +35,14 @@ export {
 } from "./markdown-store.js";
 export type { PortfolioWorkspace } from "./portfolio-config.js";
 export {
+  addPortfolioEntryText,
   defaultPortfolioConfigPath,
   loadPortfolioConfig,
   PortfolioConfigMissingError,
+  parsePortfolioConfig,
   portfolioPathExists,
   portfolioPathInitialized,
+  removePortfolioEntriesText,
 } from "./portfolio-config.js";
 export type { SessionEntryKind, SessionFileKind, SessionFileName } from "./session-dir.js";
 export {

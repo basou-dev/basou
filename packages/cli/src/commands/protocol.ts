@@ -30,6 +30,7 @@ import { isVerbose, renderCliError } from "../lib/error-render.js";
 import {
   findForeignWorkspaceNames,
   protocolForeignWorkspaceWarning,
+  warnIfRegistryIgnored,
 } from "../lib/foreign-workspace-warn.js";
 import {
   type BlockReading,
@@ -545,6 +546,12 @@ export async function doRunProtocolSync(
   });
 
   if (foreign !== null) console.error(protocolForeignWorkspaceWarning(foreign));
+  else {
+    await warnIfRegistryIgnored({
+      unchecked: "the protocol block was",
+      configPath: ctx.portfolioConfigPath,
+    });
+  }
 
   if (result.action === "unchanged") {
     console.log(`The basou:protocols block is already up to date (${entries.length} protocol(s)).`);
