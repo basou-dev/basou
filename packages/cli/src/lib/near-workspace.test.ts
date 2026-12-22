@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
 import { createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { FolderShapeOptions } from "./folder-shape.js";
+import { classifyFolder, type FolderShapeOptions } from "./folder-shape.js";
 import { NearWorkspaceJudge } from "./near-workspace.js";
 
 const execFileAsync = promisify(execFile);
@@ -91,7 +91,31 @@ describe("NearWorkspaceJudge", () => {
     expect(await near(lib, true)).toBe(false);
   });
 
-  it("does not take what resolves to a registered workspace", async () => {
+  it("takes a workspace view inside a declared root, and not one that no root holds", async () => {
+    const app = await workspace("projects/app", [".", ".."]);
+    await register(app);
+    const inside = join(parent, "projects", "view");
+    const outside = join(parent, "view");
+    for (const view of [inside, outside]) {
+      await mkdir(view);
+      await symlink(app, join(view, "app"));
+      expect((await classifyFolder(view, opts)).shape).toEqual({ kind: "registered", root: app });
+    }
+
+    expect(await near(inside, true)).toBe(true);
+    expect(await near(outside, false)).toBe(false);
+  });
+
+  it("does not take a folder where git fails for another reason than finding no repository", async () => {
+    await register(await workspace("projects/app", [".", ".."]));
+    const broken = join(parent, "projects", "broken");
+    await mkdir(broken);
+    await writeFile(join(broken, ".git"), "not a gitfile\n");
+
+    expect(await near(broken, true)).toBe(false);
+  });
+
+  it("does not take the repository of a registered workspace", async () => {
     const app = await workspace("app");
     await mkdir(join(app, "src"));
     await register(app);

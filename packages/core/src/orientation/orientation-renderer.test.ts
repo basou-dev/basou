@@ -3680,16 +3680,20 @@ describe("orientation budget", () => {
         nowIso: NOW,
         language: lang,
         federatedRoots,
-        staleness: { newSessions: 4, updatedSessions: 2, unverifiableSessions: 3 },
+        // A verdict that leaves room for both lines under it, in either language.
+        staleness: { newSessions: 4, updatedSessions: 2 },
+        nearbyUncaptured: 9_999,
         board: { lastRecordAt: at(48), axisVersion: 4 },
       });
+      const { nearbyUncaptured, federatedFreshnessNote } = viewStrings(lang).orientation;
+      expect(result.body).toContain(`\n\n${nearbyUncaptured(9_999)}\n\n${federatedFreshnessNote}`);
       expect(result.lineSources).toHaveLength(result.body.split("\n").length);
       // Any line but a blank one can be withheld: the scan of the line as
       // written reaches basou's own words too. Every other non-blank line
       // (the most replacements), and every one of them (the longest runs).
       const lines = result.body.split("\n");
       const nonBlank = lines.flatMap((line, index) => (line !== "" ? [index] : []));
-      expect(lines.length).toBeLessThanOrEqual(124);
+      expect(lines.length).toBeLessThanOrEqual(126);
       const everyOther = lines.flatMap((_, index) =>
         index % 2 === 0 && lines[index] !== "" ? [index] : [],
       );

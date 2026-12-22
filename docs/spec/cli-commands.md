@@ -686,13 +686,16 @@ directory. Near means that the `cwd` is
 
 - in a workspace that is not registered, or in a linked worktree with a
   `.basou/`;
-- a directory outside git that directly holds a workspace's repository;
-- a directory outside git inside a source root a registered workspace declares;
+- a directory outside git that directly holds a workspace's repository, but for
+  the home directory and the folders above it;
+- a directory outside git inside a source root a registered workspace declares,
+  a workspace view included: a session started in a view is imported only when
+  the view is a source root itself;
 - a subdirectory of a declared source root that holds a `.basou/` of its own.
 
 Not near: a directory that no longer exists, one under the OS temporary
-directory, a repository without a `.basou/`, and one that resolves to a
-registered workspace, a subdirectory of its repository included. A row whose
+directory, a repository without a `.basou/`, a subdirectory of a registered
+workspace's repository, and a view outside every source root. A row whose
 directory is gone says `(no longer exists)`; it stays listed, because the old
 path of a project that moved can still be declared.
 
@@ -705,6 +708,9 @@ workspace. It holds a number and no name or path, and is never
 when there is no registry basou can read, and in the `.basou/orientation.md`
 that `basou refresh` writes. The number is of sessions and a row is a directory,
 with its older logs and Claude Code's, so the two do not add up to each other.
+The count reads only the date folders the seven days can reach, a day added on
+each side; a session filed further from the time it records is marked and not
+counted.
 
 Only `import.source_roots` starts capture. Registering a path in
 `~/.basou/portfolio.yaml` adds a workspace to this view and imports nothing by

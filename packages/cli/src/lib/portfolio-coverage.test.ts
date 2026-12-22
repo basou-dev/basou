@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -692,6 +692,42 @@ describe("recent Codex sessions near a workspace", () => {
     expect(await count()).toBe(1);
   });
 
+  it("counts a session started in a workspace view inside a declared root", async () => {
+    const app = join(getParent(), "projects", "app");
+    const view = join(getParent(), "projects", "view");
+    await initWorkspace(app, [".", ".."]);
+    await mkdir(view);
+    await symlink(app, join(view, "app"));
+    await register(app);
+    await rollout("view", view, HOUR);
+    expect(await count()).toBe(1);
+    const { groups } = await checkPortfolioCoverage([wsEntry(app)], context());
+    expect(groups.map(({ cwd, recentNear }) => [cwd, recentNear])).toEqual([[view, true]]);
+    // Declared itself, the view is imported.
+    const declared = createManifest({ workspaceName: "ws", sourceRoots: [".", "..", "../view"] });
+    await writeManifest(basouPaths(app), declared, { force: true });
+    expect(await count()).toBe(0);
+  });
+
+  it("follows no linked date folder, as the import and the report follow none", async () => {
+    const app = join(getParent(), "app");
+    const other = join(getParent(), "other");
+    await initWorkspace(app, ["."]);
+    await initWorkspace(other, ["."]);
+    await register(app);
+    await rollout("a", other, HOUR);
+    for (const level of ["2026/05/10", "2026/05", "2026"]) {
+      const moved = join(getParent(), "moved");
+      await rename(join(sessions, level), moved);
+      await symlink(moved, join(sessions, level));
+      expect(await count(), level).toBe(0);
+      expect((await checkPortfolioCoverage([wsEntry(app)], context())).groups, level).toEqual([]);
+      await rm(join(sessions, level));
+      await rename(moved, join(sessions, level));
+      expect(await count(), level).toBe(1);
+    }
+  });
+
   it("counts seven days back to the instant, by the recorded time rather than the date folder", async () => {
     const app = join(getParent(), "app");
     await initWorkspace(app, ["."]);
@@ -755,6 +791,10 @@ describe("recent Codex sessions near a workspace", () => {
     for (const id of ["s1", "s2", "s3"]) await rollout(id, stale, 60 * 24 * HOUR);
     for (const id of ["p1", "p2", "p3", "p4"]) await rollout(id, plain, HOUR);
     for (const id of ["g1", "g2", "g3", "g4", "g5"]) await rollout(id, gone, HOUR);
+    // Its parent became a file: gone all the same.
+    const under = join(getParent(), "file", "under");
+    await writeFile(join(getParent(), "file"), "");
+    for (const id of ["u1", "u2", "u3", "u4", "u5", "u6"]) await rollout(id, under, HOUR);
     await claudeTranscript(context().claudeProjectsDir, "c1", stale);
 
     const result = await checkPortfolioCoverage([wsEntry(app)], context());
@@ -763,13 +803,15 @@ describe("recent Codex sessions near a workspace", () => {
       // old ones and a Claude Code one.
       .toEqual([
         [other, 2, true, undefined],
+        [under, 6, undefined, true],
         [gone, 5, undefined, true],
         [plain, 4, undefined, undefined],
         [stale, 4, undefined, undefined],
       ]);
     const report = formatCoverageReport(result);
-    expect(report.slice(1, 5)).toEqual([
+    expect(report.slice(1, 6)).toEqual([
       `*    2  ${other} (codex)`,
+      `     6  ${under} (codex) (no longer exists)`,
       `     5  ${gone} (codex) (no longer exists)`,
       `     4  ${plain} (codex)`,
       `     4  ${stale} (claude-code+codex)`,

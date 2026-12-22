@@ -34,8 +34,9 @@ All notable changes to **basou** are recorded here. The project follows
 - **`basou orient` says how many recent Codex sessions no workspace imports.**
   "Is this current" gains one line when Codex sessions started in the last
   seven days near a basou workspace (in one that is not registered, a linked
-  worktree with a `.basou/`, the folder holding a workspace's repository, or a
-  folder outside git inside a declared source root) match no registered
+  worktree with a `.basou/`, the folder holding a workspace's repository, a
+  folder outside git inside a declared source root, or a subdirectory of a
+  declared one that holds a `.basou/` of its own) match no registered
   workspace's source roots. The SessionStart hook hands it over with the rest of
   the position. The line holds a number and no name or path, and is never
   withheld. It takes its room from the note that other hosts' freshness cannot

@@ -1,5 +1,5 @@
 import { createReadStream, type Dirent } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -253,8 +253,10 @@ export async function checkPortfolioCoverage(
  * match no registered workspace's source roots, for the line `basou orient` and
  * the session-start hook show. The same rules as {@link checkPortfolioCoverage}
  * and the rows it marks, over the date folders the window can reach rather than
- * the whole tree. The two numbers are not promised to agree: the report's rows
- * are directories, and count older sessions and Claude Code's with them.
+ * the whole tree: a rollout filed more than a day off the time it records is
+ * marked there and not counted here. The two numbers are not promised to agree
+ * in any case: the report's rows are directories, and count older sessions and
+ * Claude Code's with them.
  *
  * `null` when it cannot be told: there is no registry, or it cannot be read.
  * Then no workspace is known to be registered, and the report the line points
@@ -583,19 +585,24 @@ function listed(files: string[]): ListedRollout[] {
  * The rollouts that can have started in the seven days before `now`. Codex
  * files a rollout under the date it started (`YYYY/MM/DD`) on the machine's
  * clock, whose date is within a day of the UTC one, so a day is added on each
- * side of the window; the caller still judges each by the time it records.
+ * side of the window; the caller still judges each by the time it records. A
+ * linked date folder is not followed, as the importer does not follow one.
  */
 async function listRecentCodexRollouts(sessionsRoot: string, now: Date): Promise<ListedRollout[]> {
   const day = 24 * 60 * 60 * 1000;
   const found: string[] = [];
   const last = now.getTime() + day;
   for (let at = now.getTime() - RECENT_WINDOW_MS - day; at <= last; at += day) {
-    const dir = join(sessionsRoot, ...new Date(at).toISOString().slice(0, 10).split("-"));
+    let dir = sessionsRoot;
     let entries: Dirent[];
     try {
+      for (const part of new Date(at).toISOString().slice(0, 10).split("-")) {
+        dir = join(dir, part);
+        if (!(await lstat(dir)).isDirectory()) throw new Error("Not a directory");
+      }
       entries = await readdir(dir, { withFileTypes: true });
     } catch {
-      continue; // no session that day, or unreadable
+      continue; // no session that day, linked, or unreadable
     }
     for (const entry of entries) {
       if (entry.isFile() && rolloutEncoding(entry.name) !== undefined) {

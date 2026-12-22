@@ -18,12 +18,16 @@ export class NearWorkspaceJudge {
    * Whether `cwd` is near a workspace: {@link classifyFolder} finds it
    * `unregistered`, `worktree`, `monitored`, `declared-unsettled` or `parent`;
    * or it is outside git and inside a source root a registered workspace
-   * declares (`insideRoot`: the caller placed it against those roots).
+   * declares (`insideRoot`: the caller placed it against those roots). The
+   * second holds for a workspace view too: it resolves to a registered
+   * workspace, yet a session started in it is imported only when the view is a
+   * source root itself.
    *
    * What stays out is a directory that no longer exists, one in the OS
-   * temporary directory, one that resolves to a registered workspace, and a
-   * git repository without a `.basou`. A relative cwd names no directory
-   * without the one it was relative to, so it is never near. Never throws.
+   * temporary directory, a git repository without a `.basou` or of a registered
+   * workspace, and a view no source root holds. A relative cwd names no
+   * directory without the one it was relative to, so it is never near. Never
+   * throws.
    */
   isNear(cwd: string, insideRoot: boolean): Promise<boolean> {
     const key = JSON.stringify([cwd, insideRoot]);
@@ -45,6 +49,7 @@ export class NearWorkspaceJudge {
       case "declared-unsettled":
       case "parent":
         return true;
+      case "registered":
       case "none":
         return insideRoot && (await isOutsideGit(cwd));
       default:
