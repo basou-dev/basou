@@ -35,11 +35,14 @@ export {
 } from "./markdown-store.js";
 export type { PortfolioWorkspace } from "./portfolio-config.js";
 export {
+  addPortfolioEntryText,
   defaultPortfolioConfigPath,
   loadPortfolioConfig,
   PortfolioConfigMissingError,
+  parsePortfolioConfig,
   portfolioPathExists,
   portfolioPathInitialized,
+  removePortfolioEntriesText,
 } from "./portfolio-config.js";
 export type { SessionEntryKind, SessionFileKind, SessionFileName } from "./session-dir.js";
 export {

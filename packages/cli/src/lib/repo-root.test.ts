@@ -300,9 +300,13 @@ describe("resolveBasouRootForCommand (declared folder outside git)", () => {
     const { folder } = await projects();
     const unrelated = await master("unrelated", ["."]);
     const cfg = await portfolio([{ dir: unrelated, label: "unrelated" }]);
-    expect(await messageOf(folder, cfg)).toBe(
-      "Not a git repository. Run 'git init' first, then re-run 'basou note'.",
+    const message = await messageOf(folder, cfg);
+    expect(message).toMatch(
+      /^Not a git repository, and no registered basou workspace declares this folder/,
     );
+    expect(message).toContain("a folder directly inside it holds a basou workspace");
+    expect(message).not.toContain("git init");
+    expect(message).not.toContain(folder);
   });
 
   it("does not resolve a folder below the declared one", async () => {
@@ -483,6 +487,15 @@ describe("resolveRepositoryRootInPlace", () => {
         `Not a git repository: a registered basou workspace declares this folder as a source root. Run 'basou ${commandName}' inside a repository instead.`,
       );
     }
+  });
+
+  it("does not advise git init in a folder that directly holds a workspace's repository", async () => {
+    const folder = join(parent, "holder");
+    await mkdir(join(folder, "app", ".git"), { recursive: true });
+    await mkdir(join(folder, "app", ".basou"));
+    expect(await messageOf(folder, "exec")).toBe(
+      "Not a git repository, though a folder directly inside it holds a basou workspace. Run 'basou exec' inside a repository instead.",
+    );
   });
 
   it("keeps the git init advice for a plain directory", async () => {

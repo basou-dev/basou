@@ -630,3 +630,45 @@ describe("the progress-board line, wherever the position is written", () => {
     expect(joinCalls(err)).toBe("");
   });
 });
+
+describe("orient: the unregistered line", () => {
+  async function orient(registry: string | null, options: { quiet?: boolean } = {}) {
+    const repo = await realpath(getTmpRepo());
+    await writeManifest(
+      await ensureBasouDirectory(repo),
+      createManifest({ workspaceName: "ws", now: FIXED_DATE, workspaceId: FIXED_WS_ID }),
+    );
+    const portfolioConfigPath = join(getClaudeRoot(), "portfolio.yaml");
+    if (registry !== null) await writeFile(portfolioConfigPath, registry.replace("REPO", repo));
+    const out: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((m: string) => void out.push(m));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await doRunOrient(options, {
+      ...ctxFor(repo),
+      portfolioConfigPath,
+      tempDir: join(getCodexRoot(), "no-temp"),
+    });
+    return {
+      text: out.join("\n"),
+      file: await readFile(basouPaths(repo).files.orientation, "utf8"),
+    };
+  }
+
+  it("leads stdout, not the file, with it in a workspace that is not registered", async () => {
+    const { text, file } = await orient(null);
+    expect(text).toMatch(/^> Not registered: [^\n]+\n\n# Orientation/);
+    expect(file).not.toContain("Not registered");
+  });
+
+  it("is not printed when the workspace is registered", async () => {
+    expect((await orient("workspaces:\n  - path: REPO\n")).text).toMatch(/^# Orientation/);
+  });
+
+  it("is not printed when the registry cannot be read", async () => {
+    expect((await orient("version: 2\nworkspaces: []\n")).text).toMatch(/^# Orientation/);
+  });
+
+  it("is not printed with --quiet", async () => {
+    expect((await orient(null, { quiet: true })).text).toMatch(/^Generated /);
+  });
+});

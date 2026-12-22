@@ -653,6 +653,7 @@ export type {
 } from "./storage/index.js";
 export {
   acquireLock,
+  addPortfolioEntryText,
   appendBasouGitignore,
   appendEventToExistingSession,
   archiveTask,
@@ -696,6 +697,7 @@ export {
   PROTOCOL_END,
   PROTOCOL_START,
   parseMarkers,
+  parsePortfolioConfig,
   portfolioPathExists,
   portfolioPathInitialized,
   readManifest,
@@ -711,6 +713,7 @@ export {
   refreshTaskLinkedSessions,
   reimportPreservingId,
   removeMarkerSection,
+  removePortfolioEntriesText,
   renderWithMarkers,
   SessionFileNotAFileError,
   SessionNotADirectoryError,

@@ -23,6 +23,8 @@ basou refresh                    # import all adapters + regenerate handoff/deci
 basou verify                     # check the tamper-evidence hash chain of session event logs
 basou view                       # open a local web UI to browse provenance
                                  #   (--portfolio / --workspace: several workspaces at once)
+basou portfolio                  # list the workspaces registered in ~/.basou/portfolio.yaml
+basou portfolio add | remove     # register one / take one off
 
 # Tasks
 basou task ...              # purpose units spanning sessions (new / list / show /
@@ -281,12 +283,34 @@ The hook speaks only for a workspace **registered in `~/.basou/portfolio.yaml`**
 (the resolved root must be a registered path; a member repo resolves to its
 planning master first, and a declared directory outside git to the workspace
 that declares it). That file is the operator's allowlist and nothing in a
-repository can add to it, so a cloned repository that happens to carry a
-committed `.basou/` gets nothing — without the gate, a user-global hook would
-render any repository's store, and a checked-in "next step" would arrive as
-developer context. Register a new workspace (`basou portfolio` lists what is
-registered) before expecting the hook to speak for it. The hook writes nothing:
-unlike `basou orient` it does not refresh `.basou/orientation.md`.
+repository can add to it, so nothing recorded in a cloned repository that
+happens to carry a committed `.basou/` is handed over — without the gate, a
+user-global hook would render any repository's store, and a checked-in "next
+step" would arrive as developer context. Register a new workspace with [`basou
+portfolio add`](#registering-a-workspace) before expecting the hook to speak
+for it. Printing the position writes nothing: unlike `basou orient`, the hook
+does not refresh `.basou/orientation.md`.
+
+Where it hands over no position, the hook says so with **one fixed sentence**
+(from `1.9.0`; before, it was silent), so that a session outside basou's reach
+can be told from one with nothing recorded:
+
+| The session was opened in | What the sentence says |
+|---|---|
+| a workspace that is not registered | it is not, and registering it is the operator's decision |
+| a linked git worktree with a `.basou/` | sessions in a worktree are handed nothing; those in the main checkout are |
+| a source root of a registered workspace that holds a `.basou/` of its own | that store is not handed over |
+| a declared directory outside git that does not resolve ([why](#which-workspace-a-command-works-on)) | basou does not settle on one workspace there |
+| a directory outside git, declared by none, directly holding a workspace's repository | how the operator includes the sessions opened there |
+| any directory, while `~/.basou/portfolio.yaml` is there but cannot be read | it could not be read |
+
+The sentences begin with `[basou]` and hold no path, name or recorded text, so
+a repository cannot change a word of one, and none gives a command that
+registers a workspace: they ask the session to tell the operator. For an
+unregistered workspace only the presence of its `.basou/` is looked at. The
+hook stays silent at `/`, in a directory that does not exist, under the OS
+temporary directory (unless registered), and in a directory that has nothing
+to do with basou. The Stop hook stays silent in all of them.
 
 Lines of the position that **name another registered workspace** — a recorded
 path under one, a captured decision that mentions one — are **withheld** from
@@ -466,6 +490,51 @@ workspaces:
     label: project-a                        # optional display label
   - path: /abs/path/to/project-b
 ```
+
+#### Registering a workspace
+
+```bash
+basou portfolio add [path] [--label <label>]   # register a workspace (default: the current directory)
+basou portfolio remove <path>                  # take one off
+```
+
+Registering is a decision of the operator's, apart from `basou init`: a
+registered workspace's next steps and decisions reach every session opened in
+it as trusted context, so register a repository whose `.basou/` is written only
+by people you trust. `basou init` registers nothing; when the workspace it made
+is not registered, it says so on stderr with the command to run, and its stdout
+stays one line. `basou orient` in an unregistered workspace begins its stdout
+with a line saying so (not `.basou/orientation.md`, and not with `--quiet`).
+
+`add` takes the **top folder of a git repository** that holds a `.basou/` laid
+out as `basou init` lays it out, and writes its absolute path. It refuses:
+
+- a linked git worktree;
+- a copy: a repository whose `workspace.id` is registered at another path;
+- a directory that is not a repository's top folder (a workspace view, a folder
+  outside git, a subdirectory), or whose `.basou/` or manifest is a link;
+- a repository another registered workspace declares as a source root;
+- a path with a control character, or beginning or ending with whitespace, and
+  a label that is empty or holds a control character.
+
+A workspace already registered is reported, with exit `0`, and nothing is
+written. On success it prints what registering brings: the source roots outside
+the repository, whose sessions can receive the position too; that lines naming
+this folder are now withheld from the other registered workspaces' sessions;
+and, when the commit that added `.basou/manifest.yaml` has an author other than
+this machine's git `user.email`, that it does.
+
+`remove` takes the entry that is the given path, by its real path, or by the
+path as written when the folder is gone; a path that is not registered is
+refused. Taking the last one off removes the file: no file is the ordinary
+state of having registered nothing.
+
+Both keep the file's comments and other entries (the layout may be
+normalized), replace the file in one step, and write nothing when the file
+changed meanwhile, is a symlink, or is one basou does not read. `version`, when
+present, must be `1`: any other value is refused, by every command that needs
+the registry. The file's form is described here, not guaranteed;
+`basou portfolio --json` is the form for programs to read.
 
 Routes. Portfolio mode adds `GET /api/portfolio` (the aggregate of per-workspace
 "current position" cards) and `/api/ws/<key>/*` (the existing single-workspace

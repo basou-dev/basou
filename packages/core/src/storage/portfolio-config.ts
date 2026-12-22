@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { Document, isMap, isSeq, parse, parseDocument, type YAMLSeq } from "yaml";
 import { readYamlFile } from "./yaml-store.js";
 
 /**
@@ -23,7 +24,7 @@ import { readYamlFile } from "./yaml-store.js";
  * entry always means the former.)
  *
  * Shape:
- *   version: 1            # optional, reserved for future migrations
+ *   version: 1            # optional; a file with any other value is refused
  *   workspaces:
  *     - path: /abs/path/to/planning-master   # required, absolute (~ allowed); the .basou-owning anchor
  *       label: my-project                    # optional display label
@@ -69,7 +70,7 @@ export async function loadPortfolioConfig(
   } catch (error: unknown) {
     if (error instanceof Error && error.message === "YAML file not found") {
       throw new PortfolioConfigMissingError(
-        "No portfolio config at ~/.basou/portfolio.yaml. Create one (a 'workspaces:' list of repo paths) or pass --workspace <path>.",
+        "No portfolio config at ~/.basou/portfolio.yaml. The operator registers a workspace there with 'basou portfolio add <path>'; or pass --workspace <path>.",
       );
     }
     if (error instanceof Error && error.message === "Failed to parse YAML content") {
@@ -77,9 +78,26 @@ export async function loadPortfolioConfig(
     }
     throw error;
   }
+  return parsePortfolioConfig(raw);
+}
 
+/**
+ * The validation {@link loadPortfolioConfig} applies to a parsed registry,
+ * for a writer that must check the document it is about to put in place
+ * against exactly what the reader accepts. Same errors, same result.
+ *
+ * A `version` other than `1` is refused, naming the value: basou writes only
+ * `version: 1` (or none), and a reader that skipped a key it does not know
+ * could not later be narrowed by a version that adds one.
+ */
+export function parsePortfolioConfig(raw: unknown): PortfolioWorkspace[] {
   if (!isRecord(raw) || !Array.isArray(raw.workspaces)) {
     throw new Error("~/.basou/portfolio.yaml must contain a 'workspaces:' list.");
+  }
+  if (raw.version !== undefined && raw.version !== 1) {
+    throw new Error(
+      `~/.basou/portfolio.yaml has version ${describeVersion(raw.version)}; this basou reads only version 1.`,
+    );
   }
 
   const seen = new Set<string>();
@@ -97,7 +115,7 @@ export async function loadPortfolioConfig(
         "Portfolio workspace paths must be absolute (or start with '~'); use --workspace for relative ad-hoc paths.",
       );
     }
-    const abs = resolve(expanded);
+    const abs = resolvePortfolioPath(entry.path);
     if (seen.has(abs)) continue;
     seen.add(abs);
     result.push(entry.label !== undefined ? { path: abs, label: entry.label } : { path: abs });
@@ -107,6 +125,117 @@ export async function loadPortfolioConfig(
     throw new Error("~/.basou/portfolio.yaml has no workspaces.");
   }
   return result;
+}
+
+/**
+ * Spell a `version` value for an error message: a number or a short string as
+ * written, anything else by its kind, so the message stays one short line and
+ * carries nothing but the value itself.
+ */
+function describeVersion(value: unknown): string {
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") {
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: replacing control characters is the point.
+    const printable = value.replace(/[\u0000-\u001f\u007f]/g, "?");
+    return JSON.stringify(printable.length > 32 ? `${printable.slice(0, 32)}...` : printable);
+  }
+  if (value === null) return "null (empty)";
+  return Array.isArray(value) ? "a list" : `a ${typeof value}`;
+}
+
+/** An entry's `path` as the reader resolves it: trimmed, `~`-expanded, absolute. */
+function resolvePortfolioPath(path: string): string {
+  return resolve(expandTilde(path.trim()));
+}
+
+/**
+ * Parse registry text for a rewrite: the document (comments and all) and the
+ * list the reader takes from it. Refuses, with the reader's own errors, a text
+ * the reader would refuse, so a rewrite never starts from a registry basou
+ * does not read.
+ */
+function parseRegistryForRewrite(current: string): {
+  doc: Document;
+  list: PortfolioWorkspace[];
+  seq: YAMLSeq;
+} {
+  const doc = parseDocument(current);
+  if (doc.errors.length > 0) throw new Error("~/.basou/portfolio.yaml is not valid YAML.");
+  const list = parsePortfolioConfig(doc.toJS());
+  const seq = doc.get("workspaces", true);
+  if (!isSeq(seq)) throw new Error("~/.basou/portfolio.yaml must contain a 'workspaces:' list.");
+  return { doc, list, seq };
+}
+
+/**
+ * Throw unless `text` reads back, through the same validation the reader
+ * applies, as exactly `expected`.
+ */
+function assertReadsBackAs(text: string, expected: PortfolioWorkspace[]): void {
+  let actual: PortfolioWorkspace[];
+  try {
+    actual = parsePortfolioConfig(parse(text));
+  } catch {
+    actual = [];
+  }
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(
+      "~/.basou/portfolio.yaml could not be rewritten to read back as intended; nothing was written.",
+    );
+  }
+}
+
+/**
+ * The registry text with `entry` appended to its `workspaces:` list, for
+ * `basou portfolio add`. `current` is the file's text, or `null` when there is
+ * none, in which case a new registry is written with `version: 1`. Comments
+ * and entries are kept, though the layout may be normalized; the label is
+ * written as a string. Throws when `current` is not a registry the reader
+ * accepts, or when the result would not read back as the old list plus
+ * `entry` -- an entry whose path the list already holds included.
+ */
+export function addPortfolioEntryText(current: string | null, entry: PortfolioWorkspace): string {
+  const value =
+    entry.label !== undefined ? { path: entry.path, label: entry.label } : { path: entry.path };
+  let text: string;
+  let expected: PortfolioWorkspace[];
+  if (current === null) {
+    text = new Document({ version: 1, workspaces: [value] }).toString();
+    expected = [value];
+  } else {
+    const { doc, list, seq } = parseRegistryForRewrite(current);
+    seq.add(doc.createNode(value));
+    text = doc.toString();
+    expected = [...list, value];
+  }
+  assertReadsBackAs(text, expected);
+  return text;
+}
+
+/**
+ * The registry text without the entries whose resolved path is in `paths`, for
+ * `basou portfolio remove`, or `null` when no entry would remain: the reader
+ * refuses an empty list, and no registry file is the ordinary state of having
+ * registered nothing. Every entry that resolves to one of `paths` is removed,
+ * a duplicate spelling included. Throws as {@link addPortfolioEntryText} does.
+ */
+export function removePortfolioEntriesText(
+  current: string,
+  paths: ReadonlySet<string>,
+): { text: string | null; removed: number } {
+  const { doc, list, seq } = parseRegistryForRewrite(current);
+  const before = seq.items.length;
+  seq.items = seq.items.filter((item) => {
+    if (!isMap(item)) return true;
+    const path = item.get("path");
+    return typeof path !== "string" || !paths.has(resolvePortfolioPath(path));
+  });
+  const removed = before - seq.items.length;
+  const expected = list.filter((entry) => !paths.has(entry.path));
+  if (expected.length === 0) return { text: null, removed };
+  const text = doc.toString();
+  assertReadsBackAs(text, expected);
+  return { text, removed };
 }
 
 /** Whether a portfolio workspace's path resolves to something on disk. */

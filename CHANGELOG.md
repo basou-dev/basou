@@ -5,8 +5,42 @@ All notable changes to **basou** are recorded here. The project follows
 
 ## Unreleased
 
+### Added
+
+- **`basou portfolio add [path] [--label <label>]` and `basou portfolio
+  remove <path>`** register a workspace in `~/.basou/portfolio.yaml` and take
+  one off. Until now the file was edited by hand, and no command wrote it.
+  `add` refuses a linked git worktree, a copy of a registered workspace (the
+  same `workspace.id` at another path), a directory that is not a repository's
+  top folder, a `.basou/` or manifest that is a link, and a repository another
+  registered workspace declares as a source root; it says what registering
+  hands over, and to whom. Comments and other entries are kept, and the file
+  is replaced in one step. `basou portfolio`, `basou portfolio list` and
+  `--json` are unchanged.
+- **The SessionStart hook says why it hands a session no position**, with one
+  fixed sentence, where it was silent: in a workspace that is not registered,
+  a linked worktree, a source root holding a `.basou/` of its own, a folder of
+  repositories outside git that no workspace declares or that does not resolve
+  to one, and anywhere while `~/.basou/portfolio.yaml` cannot be read. The
+  sentences hold no path, name or recorded text, and ask the session to tell
+  the operator. The same hook serves Codex and Claude Code. The Stop hook
+  stays silent there.
+- **`basou init` and `basou orient` say when a workspace is not registered**:
+  `init` on stderr, with the command that registers it (its stdout is still
+  one line), `orient` in a first line on stdout.
+
 ### Changed
 
+- **A registry whose `version` is not `1` is refused.** The commands that need
+  `~/.basou/portfolio.yaml` read it without looking at `version`; one that is
+  present and is not `1` is now an error naming it (`basou portfolio` and
+  `basou view --portfolio` exit non-zero). basou writes only `version: 1`, and
+  a file without one is still read. `docs/spec/compatibility.md` lists this
+  under "A layout basou never creates may come to be refused".
+- **A folder outside git that directly holds a workspace's repository is no
+  longer told to run `git init`.** The error says which repository to run the
+  command in, and how the operator declares the folder. The exit code is
+  unchanged.
 - **A folder outside git that a registered workspace declares as a source
   root now resolves to that workspace.** The folder that holds a workspace's
   repositories, declared in `import.source_roots` so the sessions started in

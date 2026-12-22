@@ -4,6 +4,7 @@ import {
   type FederatedRoot,
   findErrorCode,
   renderOrientation,
+  viewStrings,
   writeMarkdownFile,
 } from "@basou/core";
 import type { Command } from "commander";
@@ -15,6 +16,7 @@ import {
   printTaskSkip,
   renderCliError,
 } from "../lib/error-render.js";
+import { classifyFolder } from "../lib/folder-shape.js";
 import {
   type ForeignWorkspaceReport,
   findForeignWorkspaceNames,
@@ -40,6 +42,8 @@ export type OrientContext = ImportContext & {
   portfolioConfigPath?: string;
   /** Prepare what stdout carries. Defaults to {@link preparePositionHandover}; injectable for tests. */
   prepareHandover?: typeof preparePositionHandover;
+  /** Defaults to `os.tmpdir()`, under which the unregistered line is not printed. Injectable for tests. */
+  tempDir?: string;
 };
 
 /**
@@ -115,6 +119,9 @@ export async function doRunOrient(options: OrientOptions, ctx: OrientContext): P
       `Generated .basou/orientation.md (sessions: ${result.sessionCount}, in-flight tasks: ${result.inFlightTaskCount}, pending approvals: ${result.pendingApprovalsCount}, suspect: ${result.suspectCount})`,
     );
   } else {
+    if (await isUnregisteredWorkspace(result.workspaceRoot, ctx)) {
+      console.log(`${viewStrings(result.language).orientation.unregisteredNotice}\n`);
+    }
     console.log(handover?.checked === true ? handover.text : result.body);
   }
 
@@ -145,6 +152,21 @@ export async function doRunOrient(options: OrientOptions, ctx: OrientContext): P
   } else if (handover.checked && handover.report !== null) {
     console.error(positionForeignWorkspaceWarning(handover.report, where));
   }
+}
+
+/**
+ * Whether the workspace `orient` just showed is one the session-start hook
+ * would call unregistered. Not said when the registry is present but cannot be
+ * read: whether it lists this workspace is then unknown.
+ */
+async function isUnregisteredWorkspace(root: string, ctx: OrientContext): Promise<boolean> {
+  const { shape, registry } = await classifyFolder(root, {
+    ...(ctx.portfolioConfigPath !== undefined
+      ? { portfolioConfigPath: ctx.portfolioConfigPath }
+      : {}),
+    ...(ctx.tempDir !== undefined ? { tempDir: ctx.tempDir } : {}),
+  });
+  return registry !== "unreadable" && shape.kind === "unregistered";
 }
 
 /** What {@link renderOrientationForCwd} hands back: the body plus the counts the quiet line reports. */

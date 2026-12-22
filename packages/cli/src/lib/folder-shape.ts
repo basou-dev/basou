@@ -1,7 +1,7 @@
-import { lstat, readdir, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, parse, resolve } from "node:path";
-import { basouPaths, defaultPortfolioConfigPath, safeSimpleGit } from "@basou/core";
+import { parse } from "node:path";
+import { basouPaths, defaultPortfolioConfigPath } from "@basou/core";
+import { canonical, isDirectory, isLinkedWorktree, isParentOfWorkspace } from "./folder-probes.js";
 import {
   isInside,
   type RegisteredWorkspace,
@@ -118,62 +118,4 @@ async function shapeOf(
   );
   if (monitored) return { kind: "monitored", root };
   return { kind: "unregistered", root };
-}
-
-/**
- * Whether a folder outside git directly holds a git repository with a `.basou`
- * directory. The home directory and the folders above it never count: a
- * declaration there would not settle, so there is nothing to suggest.
- */
-async function isParentOfWorkspace(folder: string, home: string): Promise<boolean> {
-  if (folder === home || isInside(home, folder)) return false;
-  const entries = await readdir(folder, { withFileTypes: true }).catch(() => null);
-  if (entries === null) return false;
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const child = join(folder, entry.name);
-    if ((await exists(join(child, ".git"))) && (await isDirectory(join(child, ".basou")))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Whether `root` is a linked worktree: its git dir differs from the common git
- * dir that the main checkout and every linked worktree share. Anything git
- * cannot answer counts as not linked.
- */
-async function isLinkedWorktree(root: string): Promise<boolean> {
-  try {
-    const stdout = await safeSimpleGit(root).revparse(["--git-dir", "--git-common-dir"]);
-    const [gitDir, commonDir] = stdout.split("\n").map((line) => line.trim());
-    if (gitDir === undefined || commonDir === undefined || gitDir === "" || commonDir === "") {
-      return false;
-    }
-    return (await canonical(resolve(root, gitDir))) !== (await canonical(resolve(root, commonDir)));
-  } catch {
-    return false;
-  }
-}
-
-async function canonical(p: string): Promise<string> {
-  return (await realpathOrNull(p)) ?? resolve(p);
-}
-
-async function isDirectory(p: string): Promise<boolean> {
-  try {
-    return (await stat(p)).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-async function exists(p: string): Promise<boolean> {
-  try {
-    await lstat(p);
-    return true;
-  } catch {
-    return false;
-  }
 }

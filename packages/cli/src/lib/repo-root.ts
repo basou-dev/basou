@@ -9,6 +9,7 @@ import {
   resolveBasouRepositoryRoot,
   resolveRepositoryRoot,
 } from "@basou/core";
+import { isParentOfWorkspace } from "./folder-probes.js";
 import {
   type DeclaredFolderVerdict,
   memberRepositoriesIn,
@@ -75,10 +76,28 @@ export async function resolveBasouRootForCommand(
       `Not a git repository. A registered basou workspace declares this folder as a source root, but basou does not settle on one workspace here; 'basou view --portfolio --check' says why. Run 'basou ${commandName}' inside the workspace's repository instead.`,
     );
   }
+  if (await holdsWorkspaceDirectly(cwd, opts.homeDir)) {
+    throw new Error(
+      `Not a git repository, and no registered basou workspace declares this folder as a source root, though a folder directly inside it holds a basou workspace. Run 'basou ${commandName}' inside that repository instead; for this folder to resolve to that workspace, the operator lists it in the workspace's import.source_roots, keeping ".", and registers the workspace.`,
+      { cause: resolution.cause },
+    );
+  }
   throw new Error(
     `Not a git repository. Run 'git init' first, then re-run 'basou ${commandName}'.`,
     { cause: resolution.cause },
   );
+}
+
+/**
+ * Whether a folder outside git directly holds a basou workspace's repository
+ * ({@link isParentOfWorkspace}). Making such a folder a repository would put
+ * the repositories inside it into one, so it is not advised `git init`.
+ */
+async function holdsWorkspaceDirectly(cwd: string, homeDir: string | undefined): Promise<boolean> {
+  const folder = await realpathOrNull(cwd);
+  if (folder === null) return false;
+  const home = homeDir ?? homedir();
+  return isParentOfWorkspace(folder, (await realpathOrNull(home)) ?? home);
 }
 
 /**
@@ -208,6 +227,12 @@ export async function resolveRepositoryRootInPlace(
     if (verdict.kind !== "undeclared") {
       throw new Error(
         `Not a git repository: a registered basou workspace declares this folder as a source root. Run 'basou ${commandName}' inside a repository instead.`,
+        { cause: error },
+      );
+    }
+    if (await holdsWorkspaceDirectly(cwd, opts.homeDir)) {
+      throw new Error(
+        `Not a git repository, though a folder directly inside it holds a basou workspace. Run 'basou ${commandName}' inside a repository instead.`,
         { cause: error },
       );
     }

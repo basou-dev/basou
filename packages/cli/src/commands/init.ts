@@ -2,11 +2,13 @@ import { basename, relative, resolve } from "node:path";
 import {
   appendBasouGitignore,
   createManifest,
+  defaultPortfolioConfigPath,
   ensureBasouDirectory,
   writeManifest,
 } from "@basou/core";
 import type { Command } from "commander";
 import { extractCauseLabel, isVerbose, renderCliError } from "../lib/error-render.js";
+import { readRegisteredWorkspaces, realpathOrNull } from "../lib/registered-workspaces.js";
 import { resolveRepositoryRootInPlace } from "../lib/repo-root.js";
 
 export type InitOptions = {
@@ -33,6 +35,8 @@ function collectValue(value: string, previous: string[]): string[] {
 export type InitContext = {
   /** Defaults to `process.cwd()`. Injectable for tests. */
   cwd?: string;
+  /** Override path to the workspace registry (`~/.basou/portfolio.yaml`). Injectable for tests. */
+  portfolioConfigPath?: string;
 };
 
 /** Register `basou init` on a commander program. */
@@ -116,6 +120,42 @@ export async function doRunInit(options: InitOptions, ctx: InitContext): Promise
   }
 
   console.log(`Initialized Basou workspace: ${manifest.workspace.id}`);
+  await noteUnregistered(repositoryRoot, ctx.portfolioConfigPath);
+}
+
+/**
+ * Say on stderr that the new workspace is not registered, with the command
+ * that registers it, unless the registry already lists it. `init` does not
+ * register: that a repository's `.basou` may speak to sessions is a separate,
+ * explicit step of the operator's. stdout stays the one line it was, and a
+ * registry that cannot be read is said to be so instead of being guessed at.
+ * Never fails `init`.
+ */
+async function noteUnregistered(
+  repositoryRoot: string,
+  portfolioConfigPath: string = defaultPortfolioConfigPath(),
+): Promise<void> {
+  try {
+    const registry = await readRegisteredWorkspaces(portfolioConfigPath);
+    if (registry.state === "unreadable") {
+      console.error(
+        "~/.basou/portfolio.yaml could not be read, so basou hands no workspace's position to sessions. 'basou portfolio' says what is wrong with it.",
+      );
+      return;
+    }
+    const root = (await realpathOrNull(repositoryRoot)) ?? repositoryRoot;
+    if (registry.state === "readable" && registry.workspaces.some((ws) => ws.root === root)) return;
+    console.error(
+      `Not registered in ~/.basou/portfolio.yaml: basou does not hand this workspace's position to sessions until the operator registers it with: basou portfolio add ${shellQuote(root)}`,
+    );
+  } catch {
+    // Advice only: the workspace is initialized either way.
+  }
+}
+
+/** `value` as one single-quoted POSIX shell word, to paste into a terminal. */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**

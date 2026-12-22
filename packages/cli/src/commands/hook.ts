@@ -62,9 +62,11 @@ import {
 } from "../lib/codex-hook-trust.js";
 import { assertNotSymlink, writeFileDurable } from "../lib/durable-write.js";
 import { isVerbose, renderCliError } from "../lib/error-render.js";
+import { classifyFolder, type FolderShapeOptions } from "../lib/folder-shape.js";
 import { preparePositionHandover } from "../lib/foreign-workspace-warn.js";
 import { DEFAULT_TARGET_PATH as PROTOCOL_TARGET_PATH } from "../lib/protocols-config.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
+import { SESSION_START_NOTICES, sessionStartNotice } from "../lib/session-start-notice.js";
 import { renderOrientationForRoot } from "./orient.js";
 
 /** Read at most this many trailing bytes of a transcript (keeps the per-turn hook bounded). */
@@ -393,6 +395,12 @@ workspace's position, and one opened outside any basou workspace (or before the
 desktop app has bound a folder, when cwd is '/') gets nothing. That is how one
 user-global hook serves every workspace without any workspace's position ever
 being written where another workspace's session would read it.
+
+Only a workspace registered in ~/.basou/portfolio.yaml has its position printed.
+In one that is not registered, a linked worktree of one, a folder basou cannot
+settle on one workspace for, or while that file cannot be read, the hook prints
+one fixed '[basou]' sentence saying so, with nothing recorded in it, and asks the
+session to tell the operator.
 
 Lines of the position that name ANOTHER registered workspace (a recorded path
 under it, a captured decision that mentions it) are withheld: each run of them
@@ -820,13 +828,17 @@ export type HookSessionStartContext = {
    */
   stdout?: NodeJS.WritableStream;
   /**
-   * Render the position for a cwd. Defaults to {@link renderRegisteredWorkspacePosition}:
-   * resolve the workspace, refuse one the operator has not registered, render
-   * without writing. Injectable for tests of the handler's own logic.
+   * Render what the hook says for a cwd. Defaults to {@link renderSessionStart}:
+   * the position of a workspace the operator has registered, rendered without
+   * writing, or a fixed notice where basou reaches no registered one. Injectable for tests of the handler's own logic.
    */
   render?: (cwd: string) => Promise<{ body: string }>;
   /** The operator's workspace registry (`~/.basou/portfolio.yaml`). Injectable for tests. */
   portfolioConfigPath?: string;
+  /** Defaults to `os.homedir()`. Injectable for tests. */
+  homeDir?: string;
+  /** Defaults to `os.tmpdir()`, under which only a registered workspace is spoken for. Injectable for tests. */
+  tempDir?: string;
   /**
    * Observe the session's file changes through git. Defaults to
    * {@link observeSessionFromPayload}; tests inject a spy (or a no-op) so a
@@ -836,7 +848,7 @@ export type HookSessionStartContext = {
 };
 
 /**
- * The production renderer behind `basou hook session-start`.
+ * The position half of {@link renderSessionStart}.
  *
  * The hook is user-global: Codex runs it for every session on the machine,
  * with whatever directory the session was opened in. Left to `basou orient`'s
@@ -849,8 +861,8 @@ export type HookSessionStartContext = {
  * member repo resolves to its planning master, a view to its master, a declared
  * folder outside git to the workspace that declares it) must be one of the
  * registered paths. That file is the operator's own allowlist, and
- * nothing inside a repository can add to it. An unregistered workspace — a
- * clone, or a greenfield `basou init` not yet registered — gets silence.
+ * nothing inside a repository can add to it. For an unregistered workspace — a
+ * clone, or a greenfield `basou init` not yet registered — this throws.
  *
  * The render does not write `.basou/orientation.md`: a session-start hook must
  * not leave a file in a repository it only read, and a workspace whose store is
@@ -898,6 +910,30 @@ export async function renderRegisteredWorkspacePosition(
 }
 
 /**
+ * What `basou hook session-start` says for `cwd`: the position of a registered
+ * workspace, or, where basou reaches none but the folder is a workspace or
+ * close to one, one of {@link SESSION_START_NOTICES}. An empty body is silence.
+ *
+ * The order: a placeholder folder (missing, `/`, the OS temporary directory)
+ * is silence; a registry that is present but unreadable is said, whatever the
+ * folder is, since it silences every workspace; then the folder's shape
+ * decides. An absent registry registers nothing. A position that cannot be
+ * rendered or filtered throws, and the hook stays silent, as before.
+ */
+export async function renderSessionStart(
+  cwd: string,
+  opts: FolderShapeOptions = {},
+): Promise<{ body: string }> {
+  const { shape, registry } = await classifyFolder(cwd, opts);
+  if (shape.kind === "placeholder") return { body: "" };
+  if (registry === "unreadable") return { body: SESSION_START_NOTICES.registryUnreadable };
+  if (shape.kind === "registered") {
+    return await renderRegisteredWorkspacePosition(cwd, opts.portfolioConfigPath);
+  }
+  return { body: sessionStartNotice(shape) ?? "" };
+}
+
+/**
  * Whether `root` is one of the workspaces registered in the portfolio, compared
  * by realpath on both sides so a symlinked layout or a `~`-relative entry still
  * matches. An absent or unreadable registry registers nothing.
@@ -935,13 +971,14 @@ export async function runHookSessionStart(ctx: HookSessionStartContext = {}): Pr
 
 /**
  * Read the SessionStart payload, take its `cwd`, and print that workspace's
- * position, with the lines that name another registered workspace withheld.
+ * position, with the lines that name another registered workspace withheld, or
+ * the fixed notice saying why basou hands this folder nothing (see
+ * {@link renderSessionStart}).
  * Silent — by returning, not by printing — when the payload has no usable
- * `cwd`, when the cwd resolves to no workspace (outside git, the desktop app
- * opens a placeholder thread at `/` before a folder is chosen), when the repo is not a
- * basou workspace, when the workspace is not registered in the operator's
- * portfolio, or when the position could not be filtered: none of those is an
- * error the session should hear about. The output is plain text; Codex, and
+ * `cwd`, when the cwd is a placeholder (the desktop app opens a thread at `/`
+ * before a folder is chosen), when the folder has nothing to do with basou, or
+ * when the position could not be filtered: none of those is something the
+ * session should hear about. The output is plain text; Codex, and
  * Claude Code, add plain stdout to the session's context.
  */
 export async function doRunHookSessionStart(ctx: HookSessionStartContext): Promise<void> {
@@ -949,7 +986,14 @@ export async function doRunHookSessionStart(ctx: HookSessionStartContext): Promi
   const write = ctx.write ?? ((text) => writeHookOutput(text, ctx.stdout));
   const render =
     ctx.render ??
-    ((cwd: string) => renderRegisteredWorkspacePosition(cwd, ctx.portfolioConfigPath));
+    ((cwd: string) =>
+      renderSessionStart(cwd, {
+        ...(ctx.portfolioConfigPath !== undefined
+          ? { portfolioConfigPath: ctx.portfolioConfigPath }
+          : {}),
+        ...(ctx.homeDir !== undefined ? { homeDir: ctx.homeDir } : {}),
+        ...(ctx.tempDir !== undefined ? { tempDir: ctx.tempDir } : {}),
+      }));
 
   const raw = await readStdin();
   if (raw.trim().length === 0) return;

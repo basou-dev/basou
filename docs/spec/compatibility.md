@@ -220,8 +220,9 @@ section](#a-layout-basou-never-creates-may-come-to-be-refused) bounds; the
 Within `1.x` a command may come to refuse, or to stop following, an entry of
 the `.basou/` store or of a progress board's `records/` in a form basou never
 creates — a symlink, or anything other than the directory or regular file
-basou writes there — and so fail, or report a failure, where it succeeded
-before. A `basou verify` row that passed then fails as `tampered`: a log read
+basou writes there — or a workspace registry (`~/.basou/portfolio.yaml`) whose
+`version` is present and is not `1`, the only one basou writes, and so fail,
+or report a failure, where it succeeded before. A `basou verify` row that passed then fails as `tampered`: a log read
 through a symlink as `verified`, say. The SDK's reads follow their own form of
 this rule ([item 4
 below](#sdk-errors-the-class-is-the-contract-the-message-is-not)). Besides
@@ -236,13 +237,19 @@ bounded by three things:
    out, a command that succeeded still succeeds, and a row that passed still
    passes.
 2. **The refusal names what it refuses:** an error or a warning naming the
-   entry, or a `tampered` row whose `reason` says what is not followed.
+   entry, or a `tampered` row whose `reason` says what is not followed. For
+   the registry, a command that needs it names the file and its `version`; a
+   command that only looks a member repository up in it says on stderr that
+   the file is ignored, and why, and then does what it does with no registry.
+   The hooks still exit `0`.
 3. **The changelog lists each such change.**
 
 `basou verify`'s `symlink` and `not_a_directory` reasons, for an entry named as
 a session that is not a directory, and its `events_not_a_file` and
 `yaml_not_a_file` reasons, for a session file that is not a regular file, were
-added this way before `1.0`.
+added this way before `1.0`. `1.9.0` added the registry's `version`: up to
+`1.8.0` basou read the list without looking at it, and those versions still
+do.
 
 ### A directory outside git may come to resolve to a registered workspace
 
@@ -966,7 +973,8 @@ expected to change across major versions:
   (`~/.claude/`, `~/.codex/`), and a command may write files beside a file of
   yours that it reads, never under `.basou/` and only where this document says
   it does (`basou board record` writes a `records/` directory beside its
-  `board.yaml`); those files are not part of the trail, though they may hold
+  `board.yaml`); `basou portfolio add` and `basou portfolio remove` write
+  `~/.basou/portfolio.yaml`; those files are not part of the trail, though they may hold
   what the trail holds. Everything stays on-machine — nothing is sent
   off-machine.
 - **Adopt, not rip** — adoption is non-destructive and reversible, and the
