@@ -25,6 +25,7 @@ import {
   PositionWithholdError,
   positionForeignWorkspaceWarning,
   preparePositionHandover,
+  warnIfRegistryIgnored,
 } from "../lib/foreign-workspace-warn.js";
 import { loadHostsConfig } from "../lib/hosts-config.js";
 import { probeStaleness, refreshAll } from "../lib/provenance-actions.js";
@@ -149,7 +150,14 @@ export async function doRunOrient(options: OrientOptions, ctx: OrientContext): P
         ),
       );
     }
-  } else if (handover.checked && handover.report !== null) {
+  } else if (!handover.checked) {
+    // No registry is the ordinary state; one that cannot be used means the
+    // lines another workspace is named on went out as they are.
+    await warnIfRegistryIgnored({
+      unchecked: "this workspace's position was",
+      configPath: ctx.portfolioConfigPath,
+    });
+  } else if (handover.report !== null) {
     console.error(positionForeignWorkspaceWarning(handover.report, where));
   }
 }

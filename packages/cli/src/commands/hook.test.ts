@@ -1691,6 +1691,21 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
     }
   });
 
+  it("writes nothing to stderr while the registry cannot be used, in a repository without a store too", async () => {
+    await writeFile(portfolioPath, "version: 2\n");
+    const member = join(dir, "member");
+    await execFileAsync("git", ["init", "-q", member], { env: ENV });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const cwd of [repo, member]) {
+        expect(await fire(cwd)).toBe(`${SESSION_START_NOTICES.registryUnreadable}\n`);
+      }
+      expect(err).not.toHaveBeenCalled();
+    } finally {
+      err.mockRestore();
+    }
+  });
+
   it("says a folder outside git that holds a workspace, and is declared by none, is one", async () => {
     await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
     expect(await fire(dir)).toBe(`${SESSION_START_NOTICES.parent}\n`);

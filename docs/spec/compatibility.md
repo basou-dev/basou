@@ -41,7 +41,8 @@ Semantic versioning applies to exactly four surfaces:
    `board.yaml`, and the records `basou board record` writes beside it, as
    [board.md](board.md) describes them and [The progress
    board](#the-progress-board-every-version-is-read-and-what-may-grow)
-   bounds.
+   bounds. The workspace registry, `~/.basou/portfolio.yaml`, is named below
+   and is [not one of them](#what-is-not-guaranteed).
 
 Within a `1.x` line these surfaces change **only additively** — a new command,
 a new optional flag, a new optional field, a new SDK export, an added field in a
@@ -64,12 +65,19 @@ today, and would parse `--json` as a flag instead. Accepting a refused value
 moves the invocations it accepts from a non-zero exit to `0`. These are all
 the ways an invocation crosses zero within `1.x`:
 
-- **From a non-zero exit to `0`:** a flag coming to accept a value it refuses
-  (this section), a [directory outside git coming to resolve to a registered
-  workspace](#a-directory-outside-git-may-come-to-resolve-to-a-registered-workspace),
-  and the portfolio safety check [ceasing to report an overlap where it can
-  show there is
-  none](#the-portfolio-safety-check-may-stop-reporting-an-overlap-where-it-can-show-there-is-none).
+- **From a non-zero exit to `0`:** a command, an argument or a flag that did
+  not exist coming to exist; a flag coming to accept a value it refuses (this
+  section), and `basou portfolio add` a workspace it refuses; a [directory
+  outside git coming to resolve to a registered
+  workspace](#a-directory-outside-git-may-come-to-resolve-to-a-registered-workspace);
+  the portfolio safety check [ceasing to report an overlap where it can show
+  there is
+  none](#the-portfolio-safety-check-may-stop-reporting-an-overlap-where-it-can-show-there-is-none);
+  a later release coming to read a registry `version` that was refused; and,
+  while [the registry is
+  refused](#a-layout-basou-never-creates-may-come-to-be-refused), `basou board
+  record` taking an input it would otherwise refuse for naming another
+  workspace, which it then cannot check.
 - **From `0` to a non-zero exit:** a command [coming to refuse a layout basou
   never creates](#a-layout-basou-never-creates-may-come-to-be-refused).
 - **Either way:** what [the progress
@@ -221,8 +229,11 @@ Within `1.x` a command may come to refuse, or to stop following, an entry of
 the `.basou/` store or of a progress board's `records/` in a form basou never
 creates — a symlink, or anything other than the directory or regular file
 basou writes there — or a workspace registry (`~/.basou/portfolio.yaml`) whose
-`version` is present and is not `1`, the only one basou writes, and so fail,
-or report a failure, where it succeeded before. A `basou verify` row that passed then fails as `tampered`: a log read
+`version` is present and is not the number `1`, the only one basou writes (a
+quoted `"1"` and an empty value are refused too), and so fail, or report a
+failure, where it succeeded before. A later minor may read, and write, a
+higher `version`; a basou that does not know it refuses the file. A `basou
+verify` row that passed then fails as `tampered`: a log read
 through a symlink as `verified`, say. The SDK's reads follow their own form of
 this rule ([item 4
 below](#sdk-errors-the-class-is-the-contract-the-message-is-not)). Besides
@@ -234,14 +245,20 @@ an invocation moves from `0` to a non-zero exit within `1.x`, and it is
 bounded by three things:
 
 1. **Nothing changes on a layout basou creates.** On a workspace basou laid
-   out, a command that succeeded still succeeds, and a row that passed still
-   passes.
+   out, with no registry or with one whose `version` is absent or `1`, a
+   command that succeeded still succeeds, and a row that passed still passes.
 2. **The refusal names what it refuses:** an error or a warning naming the
    entry, or a `tampered` row whose `reason` says what is not followed. For
-   the registry, a command that needs it names the file and its `version`; a
-   command that only looks a member repository up in it says on stderr that
-   the file is ignored, and why, and then does what it does with no registry.
-   The hooks still exit `0`.
+   the registry, a command that cannot work without it fails, naming the file
+   and its `version`. A command that only looks something up in it goes on as
+   if there were none, and says on stderr that the file is ignored, and why
+   (`basou board measure` gives the reason under `not_found` instead): a
+   member repository, or a declared directory outside git, does not resolve,
+   so most commands fail there; and `basou orient`, `basou refresh`, `basou
+   protocol sync` and `basou board record` do not check what they print or
+   write for the names of other workspaces, so `basou orient` withholds no
+   line. The hooks still exit `0`, and the session-start hook hands over no
+   position.
 3. **The changelog lists each such change.**
 
 `basou verify`'s `symlink` and `not_a_directory` reasons, for an entry named as
@@ -812,6 +829,11 @@ even where `engines.node` admits its prereleases.
   | Command | Experimental since |
   |---|---|
 
+- **The form of the workspace registry (`~/.basou/portfolio.yaml`).** This
+  document names the file, and [the CLI
+  specification](cli-commands.md#registering-a-workspace) describes it, but
+  keys may be added to it and its layout rewritten. A program reads it with
+  `basou portfolio --json`.
 - **`basou view`'s HTTP routes and pages are a local UI, not an API.** Read the
   trail through `@basou/sdk` or the `--json` output of a command that is not
   experimental instead.
@@ -973,10 +995,12 @@ expected to change across major versions:
   (`~/.claude/`, `~/.codex/`), and a command may write files beside a file of
   yours that it reads, never under `.basou/` and only where this document says
   it does (`basou board record` writes a `records/` directory beside its
-  `board.yaml`); `basou portfolio add` and `basou portfolio remove` write
-  `~/.basou/portfolio.yaml`; those files are not part of the trail, though they may hold
-  what the trail holds. Everything stays on-machine — nothing is sent
-  off-machine.
+  `board.yaml`); those files are not part of the trail, though they may hold
+  what the trail holds. The operator's list of workspaces,
+  `~/.basou/portfolio.yaml`, in the home directory and in no workspace's
+  `.basou/`, holds paths and labels, nothing of the trail; basou writes it only
+  in a command whose purpose is to change it. Everything stays on-machine —
+  nothing is sent off-machine.
 - **Adopt, not rip** — adoption is non-destructive and reversible, and the
   adoption / wiring generators (`sync`, `adopt`, gitignore, symlinks) are
   dry-run-by-default.

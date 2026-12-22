@@ -3902,7 +3902,9 @@ describe("measureBoard: the portfolio section", () => {
     try {
       const m = await measure(declare([]));
       expect(m.portfolio).toEqual({ workspaces: null, initialized: null });
-      expect(m.not_found).toEqual([{ at: "portfolio", reason: "Failed to read YAML file" }]);
+      expect(m.not_found).toEqual([
+        { at: "portfolio", reason: "~/.basou/portfolio.yaml could not be read: not permitted." },
+      ]);
     } finally {
       await chmod(PORTFOLIO(), 0o644);
     }

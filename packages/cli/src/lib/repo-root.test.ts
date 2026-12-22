@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
+import { basouPaths, createManifest, ensureBasouDirectory, writeManifest } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveBasouRootForCommand,
@@ -302,7 +302,7 @@ describe("resolveBasouRootForCommand (declared folder outside git)", () => {
     const cfg = await portfolio([{ dir: unrelated, label: "unrelated" }]);
     const message = await messageOf(folder, cfg);
     expect(message).toMatch(
-      /^Not a git repository, and no registered basou workspace declares this folder/,
+      /^Not a git repository, and no registered basou workspace that basou can read declares this folder/,
     );
     expect(message).toContain("a folder directly inside it holds a basou workspace");
     expect(message).not.toContain("git init");
@@ -412,6 +412,28 @@ describe("resolveBasouRootForCommand (declared folder outside git)", () => {
       }),
     ).rejects.toThrow("Not a git repository");
     expect(err).not.toHaveBeenCalled();
+  });
+});
+
+describe("the member lookup, resolving quietly", () => {
+  it("writes nothing about a broken registry, or a registered manifest it cannot read", async () => {
+    const member = await realpath(await gitRepo("quiet-member"));
+    const broken = join(parent, "broken-registry.yaml");
+    await writeFile(broken, "version: 2\n", "utf8");
+    const other = await master("quiet-other", ["."]);
+    await writeFile(basouPaths(other).files.manifest, "not: a manifest\n", "utf8");
+    const cfg = await portfolio([{ dir: other, label: "other" }]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const portfolioConfigPath of [broken, cfg]) {
+      const opts = { portfolioConfigPath };
+      expect(await resolveBasouRootForCommand(member, "hook stop", { ...opts, quiet: true })).toBe(
+        member,
+      );
+      expect(err).not.toHaveBeenCalled();
+      await resolveBasouRootForCommand(member, "orient", opts);
+      expect(err).toHaveBeenCalledOnce();
+      err.mockClear();
+    }
   });
 });
 

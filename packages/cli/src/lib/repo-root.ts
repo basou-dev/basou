@@ -26,9 +26,11 @@ export type ResolveRootOptions = {
   /** Defaults to {@link defaultPortfolioConfigPath}. */
   portfolioConfigPath?: string;
   /**
-   * Leave out the notes on stderr that say where a view or a member resolved to,
-   * for a caller that resolves on a command's behalf without running it (the
-   * capture-coverage check). Diagnostics about a broken registry still print.
+   * Write nothing to stderr: neither where a view, a member or a declared
+   * folder resolved, nor that the registry or a registered manifest could not
+   * be read. For the hooks, whose stderr is not promised to stay out of a
+   * session, and for a caller that resolves without running a command (the
+   * capture-coverage check, which reports what it could not read itself).
    */
   quiet?: boolean;
   /**
@@ -78,7 +80,7 @@ export async function resolveBasouRootForCommand(
   }
   if (await holdsWorkspaceDirectly(cwd, opts.homeDir)) {
     throw new Error(
-      `Not a git repository, and no registered basou workspace declares this folder as a source root, though a folder directly inside it holds a basou workspace. Run 'basou ${commandName}' inside that repository instead; for this folder to resolve to that workspace, the operator lists it in the workspace's import.source_roots, keeping ".", and registers the workspace.`,
+      `Not a git repository, and no registered basou workspace that basou can read declares this folder as a source root, though a folder directly inside it holds a basou workspace. Run 'basou ${commandName}' inside that repository instead; for this folder to resolve to that workspace, the operator lists it in the workspace's import.source_roots, keeping ".", and registers the workspace.`,
       { cause: resolution.cause },
     );
   }
@@ -147,7 +149,7 @@ export async function resolveWorkspaceRoot(
   // where no master claims it and the original "Workspace not initialized"
   // message is preserved). Normal repos pay nothing: the store probe short-circuits.
   if (!(await hasBasouStore(root))) {
-    const master = await resolveMemberToMaster(root, configPath);
+    const master = await resolveMemberToMaster(root, configPath, { quiet: opts.quiet === true });
     if (master !== undefined) {
       if (opts.quiet !== true) {
         console.error(
@@ -299,12 +301,13 @@ async function hasBasouStore(root: string): Promise<boolean> {
  * is a fixable operator error that would otherwise hide behind the downstream
  * "Workspace not initialized" message (whose advice — run `basou init` — would
  * wrongly create a competing store inside the member). The notes name no other
- * workspace: the hooks resolve through here as well, and what a hook writes to
- * stderr is not promised to stay out of a session.
+ * workspace, and `quiet`, which the hooks pass, prints none: what a hook writes
+ * to stderr is not promised to stay out of a session.
  */
 export async function resolveMemberToMaster(
   repoRoot: string,
   configPath: string,
+  opts: { quiet?: boolean } = {},
 ): Promise<MemberMaster | undefined> {
   let workspaces: Awaited<ReturnType<typeof loadPortfolioConfig>>;
   try {
@@ -315,7 +318,7 @@ export async function resolveMemberToMaster(
     // malformed registry is a fixable operator error worth surfacing.
     if (!(error instanceof Error) || !error.message.startsWith("No portfolio config at")) {
       const detail = error instanceof Error ? error.message : String(error);
-      console.error(`Ignoring ~/.basou/portfolio.yaml: ${detail}`);
+      if (opts.quiet !== true) console.error(`Ignoring ~/.basou/portfolio.yaml: ${detail}`);
     }
     return undefined;
   }
@@ -345,7 +348,11 @@ export async function resolveMemberToMaster(
       // The note names no workspace: the hooks resolve through here too, and
       // another registered workspace's name must not reach a session through
       // them. `basou view --portfolio --check` names it for the operator.
-      if (error instanceof Error && error.message !== "YAML file not found") {
+      if (
+        opts.quiet !== true &&
+        error instanceof Error &&
+        error.message !== "YAML file not found"
+      ) {
         console.error(
           `Skipping a registered workspace whose manifest could not be read (${error.message}); 'basou view --portfolio --check' names it.`,
         );

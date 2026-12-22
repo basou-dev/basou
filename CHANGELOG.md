@@ -12,35 +12,62 @@ All notable changes to **basou** are recorded here. The project follows
   one off. Until now the file was edited by hand, and no command wrote it.
   `add` refuses a linked git worktree, a copy of a registered workspace (the
   same `workspace.id` at another path), a directory that is not a repository's
-  top folder, a `.basou/` or manifest that is a link, and a repository another
-  registered workspace declares as a source root; it says what registering
-  hands over, and to whom. Comments and other entries are kept, and the file
-  is replaced in one step. `basou portfolio`, `basou portfolio list` and
-  `--json` are unchanged.
+  top folder, a `.basou/` or manifest that is a link, a repository another
+  registered workspace declares as a source root, and a path that is empty or
+  holds a control character; it says some of what registering hands over, and
+  to whom. The other entries are kept, and so are the file's comments but
+  those beside or inside an entry taken off; taking the last entry off removes
+  the file. The file is replaced in one step, under a lock, so that two
+  commands run at once cannot drop each other's entry. `basou portfolio`,
+  `basou portfolio list` and `--json` are unchanged for a registry basou
+  reads.
 - **The SessionStart hook says why it hands a session no position**, with one
-  fixed sentence, where it was silent: in a workspace that is not registered,
-  a linked worktree, a source root holding a `.basou/` of its own, a folder of
-  repositories outside git that no workspace declares or that does not resolve
-  to one, and anywhere while `~/.basou/portfolio.yaml` cannot be read. The
-  sentences hold no path, name or recorded text, and ask the session to tell
-  the operator. The same hook serves Codex and Claude Code. The Stop hook
-  stays silent there.
+  fixed notice, where it was silent: in a workspace that is not registered, a
+  linked worktree with a `.basou/`, a source root holding a `.basou/` of its
+  own, a folder outside git that holds a workspace's repository and that no
+  registered workspace declares, a declared one that does not resolve, and,
+  wherever it is not always silent (`/`, the OS temporary directory), while
+  `~/.basou/portfolio.yaml` is there but cannot be read. The notices hold no
+  path of a workspace, no name and no recorded text; those that leave the
+  operator something to decide ask the session to tell them. The same hook
+  serves Codex and Claude Code. The Stop hook gives none of these notices.
 - **`basou init` and `basou orient` say when a workspace is not registered**:
-  `init` on stderr, with the command that registers it (its stdout is still
-  one line), `orient` in a first line on stdout.
+  `init` on stderr, with the command that registers it, where `add` would not
+  refuse it as a worktree or a declared source root (its stdout is still one
+  line), `orient` in a first line on stdout.
 
 ### Changed
 
-- **A registry whose `version` is not `1` is refused.** The commands that need
-  `~/.basou/portfolio.yaml` read it without looking at `version`; one that is
-  present and is not `1` is now an error naming it (`basou portfolio` and
-  `basou view --portfolio` exit non-zero). basou writes only `version: 1`, and
-  a file without one is still read. `docs/spec/compatibility.md` lists this
-  under "A layout basou never creates may come to be refused".
+- **A registry whose `version` is not `1` is refused.** basou read
+  `~/.basou/portfolio.yaml` without looking at `version`; one that is present
+  and is not the number `1` (a quoted `"1"` and an empty value included) is now
+  refused, naming it. basou writes only `version: 1`, and a file without one
+  is still read. `docs/spec/compatibility.md` lists this under "A layout basou
+  never creates may come to be refused". With such a file:
+    - `basou portfolio` (`--json` too), `basou view --portfolio` and `basou
+      refresh --portfolio` exit non-zero;
+    - in a member repository without a `.basou/` of its own, the commands that
+      work on a workspace's store say the file is ignored and, as with no
+      registry, most of them fail (`basou orient`, `status`, `note`,
+      `refresh`, `verify`, `task`, `decision capture` and the like);
+    - `basou board measure` reports the portfolio under `not_found` and exits
+      non-zero;
+    - `basou orient`, `basou refresh`, `basou protocol sync` and `basou board
+      record` go on without checking for the names of other registered
+      workspaces, and say so on stderr: `basou orient` withholds no line, and
+      `basou board record` records an input it would have refused;
+    - the SessionStart hook hands over no position and says the file could not
+      be read, and the hooks still exit `0`.
+- **A registry that is there but cannot be used is said on stderr** by `basou
+  orient`, `basou refresh` and `basou protocol sync`, with the reason. They
+  went on without a word, `basou orient` printing the lines it would have
+  withheld. `basou board record` gives the reason too. A registry that cannot
+  be opened is reported by its name, where the error named no file.
 - **A folder outside git that directly holds a workspace's repository is no
-  longer told to run `git init`.** The error says which repository to run the
-  command in, and how the operator declares the folder. The exit code is
-  unchanged.
+  longer told to run `git init`.** The error says to run the command inside
+  the repository instead and, for a command that works on a workspace's store,
+  how the operator declares the folder. The home directory and the folders
+  above it are told as before. The exit code is unchanged.
 - **A folder outside git that a registered workspace declares as a source
   root now resolves to that workspace.** The folder that holds a workspace's
   repositories, declared in `import.source_roots` so the sessions started in
@@ -81,8 +108,9 @@ All notable changes to **basou** are recorded here. The project follows
   stops a start.
 - **The hooks resolve their workspace quietly, and the member lookup names no
   other workspace.** The notes saying where a view or a member resolved, and
-  the note that `~/.basou/portfolio.yaml` is being ignored, are no longer
-  written to stderr by the hooks. A repository that two registered
+  the notes that `~/.basou/portfolio.yaml` is being ignored or that a
+  registered workspace's manifest could not be read, are no longer written to
+  stderr by the hooks. A repository that two registered
   workspaces declare is reported with how many declare it, not their names,
   and a registered workspace whose manifest cannot be read is skipped without
   naming it (`basou view --portfolio --check` names it).

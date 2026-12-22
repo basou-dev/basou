@@ -446,16 +446,32 @@ describe("basou orient", () => {
     expect(joinCalls(quietErr)).not.toContain("are withheld");
   });
 
-  it("prints the position whole, with no warning, when the registry cannot be read", async () => {
+  it("prints the position whole, and says it was not checked, when the registry cannot be used", async () => {
     const { repo, portfolio } = await setupNamingOther();
-    await writeFile(portfolio, "workspaces: [unterminated\n");
+    for (const [text, why] of [
+      ["workspaces: [unterminated\n", "is not valid YAML"],
+      ["version: 2\nentries: []\n", "has version 2; this basou reads only version 1"],
+    ] as const) {
+      await writeFile(portfolio, text);
+      const out = captureStdout();
+      const err = captureStderr();
+      await doRunOrient({}, { ...ctxFor(repo), portfolioConfigPath: portfolio });
 
-    const out = captureStdout();
+      expect(joinCalls(out)).toContain("beta-planning");
+      expect(joinCalls(err)).toBe(
+        `basou: ignoring ~/.basou/portfolio.yaml (~/.basou/portfolio.yaml ${why}); this workspace's position was not checked for the names of other registered workspaces.`,
+      );
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("says nothing about the check when there is no registry", async () => {
+    const { repo, portfolio } = await setupNamingOther();
+    await rm(portfolio);
+    captureStdout();
     const err = captureStderr();
     await doRunOrient({}, { ...ctxFor(repo), portfolioConfigPath: portfolio });
-
-    expect(joinCalls(out)).toContain("beta-planning");
-    expect(joinCalls(err)).not.toContain("registered workspace");
+    expect(joinCalls(err)).toBe("");
   });
 
   it("prints exactly the file when nothing names another workspace", async () => {

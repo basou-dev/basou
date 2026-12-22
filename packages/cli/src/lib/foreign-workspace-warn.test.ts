@@ -309,6 +309,20 @@ describe("warnIfPositionNamesOtherWorkspaces", () => {
     expect(stderr).toContain("lines 4, 6)");
   });
 
+  it("says the position was not checked when the registry cannot be used, and nothing with none", async () => {
+    const paths = await writePosition(samplePosition().body);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await warnIfPositionNamesOtherWorkspaces({ paths, configPath: join(dir, "absent.yaml") });
+    expect(err).not.toHaveBeenCalled();
+    await writeFile(configPath, "version: 2\n");
+    await warnIfPositionNamesOtherWorkspaces({ paths, configPath });
+    const stderr = err.mock.calls.flat().join(" ");
+    err.mockRestore();
+    expect(stderr).toMatch(
+      /^basou: ignoring ~\/.basou\/portfolio.yaml \(.*version 2.*\); this workspace's position was not checked/,
+    );
+  });
+
   it("judges the file as written when it is not what was remembered", async () => {
     const position = samplePosition();
     const paths = await writePosition(position.body);

@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   access,
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -132,6 +133,25 @@ describe("basou portfolio add", () => {
     expect(logs.join("\n")).not.toContain("@example.com");
   });
 
+  it("judges that sign by the first commit that added it, whatever the case of the address", async () => {
+    const a = await repo("a", IDS[0]);
+    await git(a, "add", "-f", ".basou/manifest.yaml");
+    await git(a, "commit", "-qm", "x", "--author", "Own <OWN@Example.com>");
+    await git(a, "rm", "-q", "--cached", ".basou/manifest.yaml");
+    await git(a, "commit", "-qm", "y");
+    await git(a, "add", "-f", ".basou/manifest.yaml");
+    await git(a, "commit", "-qm", "z", "--author", "Other <other@example.com>");
+    await add(a);
+    expect(logs.join("\n")).not.toContain("user.email");
+  });
+
+  it("does not list a source root inside the repository as outside it", async () => {
+    const a = await repo("a", IDS[0], [".", "packages/x"]);
+    await mkdir(join(a, "packages", "x"), { recursive: true });
+    await add(a);
+    expect(logs.join("\n")).not.toContain("outside its repository");
+  });
+
   /** Assert `add(path)` is refused with `message` and the registry is not touched. */
   async function refused(path: string, message: string): Promise<void> {
     const before = (await absent(configPath)) ? null : await registry();
@@ -186,7 +206,25 @@ describe("basou portfolio add", () => {
     await refused(`${a} `, "whitespace");
     await refused(`${a}\n`, "control character");
     await expect(add(a, { label: " " })).rejects.toThrow("must not be empty");
-    await expect(add(a, { label: "a\nb" })).rejects.toThrow("control character");
+    for (const label of ["a\nb", "a\u009b31mb"]) {
+      await expect(add(a, { label })).rejects.toThrow("control character");
+    }
+    expect(await absent(configPath)).toBe(true);
+  });
+
+  it("refuses an empty path rather than taking the current directory for it", async () => {
+    const a = await repo("a", IDS[0]);
+    await expect(add("", { cwd: a })).rejects.toThrow("The path is empty");
+    expect(await absent(configPath)).toBe(true);
+  });
+
+  it("refuses a folder whose own name it could not hold, reached by a link or as the current directory", async () => {
+    const odd = await repo("t\tab", IDS[0]);
+    await symlink(odd, join(dir, "link"));
+    await expect(add("link")).rejects.toThrow("control character");
+    await expect(add(undefined, { cwd: odd })).rejects.toThrow("control character");
+    const spaced = await repo("spaced ", IDS[1]);
+    await expect(add(undefined, { cwd: spaced })).rejects.toThrow("whitespace");
     expect(await absent(configPath)).toBe(true);
   });
 
@@ -231,7 +269,36 @@ describe("basou portfolio remove", () => {
     const before = await registry();
     await expect(remove("b")).rejects.toThrow("not registered");
     await expect(remove()).rejects.toThrow("basou portfolio remove <path>");
+    await expect(doRunPortfolioRemove("", { configPath, cwd: join(dir, "a") })).rejects.toThrow(
+      "The path is empty",
+    );
     expect(await registry()).toBe(before);
+  });
+
+  it("says none is registered when there is no registry", async () => {
+    await expect(remove("a")).rejects.toThrow(
+      "There is no ~/.basou/portfolio.yaml: no workspace is registered.",
+    );
+  });
+
+  it("takes off a path with a control character, registered by hand, and shows it escaped", async () => {
+    await mkdir(join(dir, "home", ".basou"), { recursive: true });
+    const odd = join(dir, "t\tab");
+    await writeFile(configPath, `workspaces:\n  - path: ${JSON.stringify(odd)}\n  - path: /keep\n`);
+    expect(await remove(odd)).toEqual({ removed: odd, registryRemoved: false });
+    expect(await registry()).toBe("workspaces:\n  - path: /keep\n");
+    expect(logs.at(-1)).toContain(`Removed ${join(dir, "t\\tab")} from`);
+  });
+
+  it("expands a leading ~", async () => {
+    vi.stubEnv("HOME", dir);
+    try {
+      const a = await repo("a", IDS[0]);
+      await add(a);
+      expect(await remove("~/a")).toEqual({ removed: a, registryRemoved: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -240,13 +307,74 @@ describe("rewriteRegistry", () => {
     await add(await repo("a", IDS[0]));
     const { writeFileSync } = await import("node:fs");
     await expect(
-      rewriteRegistry(configPath, () => {
+      rewriteRegistry(configPath, await registry(), () => {
         writeFileSync(configPath, "theirs\n");
         return "ours\n";
       }),
     ).rejects.toThrow("changed while basou was editing it");
     expect(await registry()).toBe("theirs\n");
   });
+
+  it("abandons the write when the file is not the one the change was judged against", async () => {
+    await add(await repo("a", IDS[0]));
+    const before = await registry();
+    await expect(rewriteRegistry(configPath, null, () => "ours\n")).rejects.toThrow(
+      "changed while basou was editing it",
+    );
+    expect(await registry()).toBe(before);
+  });
+
+  it("never reports an entry registered that a command run at once dropped", async () => {
+    const all = [await repo("a", IDS[0]), await repo("b", IDS[1]), await repo("c", IDS[2])];
+    for (let round = 0; round < 5; round += 1) {
+      const outcomes = await Promise.allSettled(all.map((path) => add(path)));
+      const added = all.filter((_, i) => outcomes[i]?.status === "fulfilled");
+      expect(added.length).toBeGreaterThan(0);
+      const text = await registry();
+      for (const path of added) expect(text).toContain(`  - path: ${path}\n`);
+      for (const outcome of outcomes) {
+        if (outcome.status === "rejected") {
+          expect(String(outcome.reason)).toMatch(/Another basou command is changing|changed while/);
+        }
+      }
+      await rm(configPath);
+    }
+  });
+
+  it("is refused while another command holds the lock, and takes over one a dead command left", async () => {
+    const a = await repo("a", IDS[0]);
+    const lock = `${configPath}.lock`;
+    await mkdir(join(dir, "home", ".basou"), { recursive: true });
+    const holder = (pid: number | undefined) =>
+      writeFile(lock, JSON.stringify({ pid, acquired_at: new Date().toISOString() }));
+    await holder(process.pid);
+    await expect(add(a)).rejects.toThrow(
+      "Another basou command is changing ~/.basou/portfolio.yaml; nothing was written.",
+    );
+    expect(await absent(configPath)).toBe(true);
+    await holder(spawnSync(process.execPath, ["-e", ""]).pid);
+    expect(await add(a)).toMatchObject({ status: "added" });
+    expect(await absent(lock)).toBe(true);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "says the operator runs it where the process may not write",
+    async () => {
+      await add(await repo("a", IDS[0]));
+      const b = await repo("b", IDS[1]);
+      const before = await registry();
+      const home = join(dir, "home", ".basou");
+      await chmod(home, 0o500);
+      try {
+        await expect(add(b)).rejects.toThrow(
+          "Cannot write ~/.basou/portfolio.yaml from here (not permitted); the operator runs this command in their own terminal.",
+        );
+      } finally {
+        await chmod(home, 0o700);
+      }
+      expect(await registry()).toBe(before);
+    },
+  );
 });
 
 describe("the portfolio command surface around add and remove", () => {

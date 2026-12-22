@@ -156,8 +156,9 @@ describe("the registry version", () => {
       ['"1"', '"1"'],
       ["", "null (empty)"],
       ["[1]", "a list"],
-      ["{a: 1}", "a object"],
-      ['"a\\nb"', '"a?b"'],
+      ["{a: 1}", "an object"],
+      ["true", "a boolean"],
+      ['"a\\nb\\x9b"', '"a?b?"'],
     ]) {
       const path = await writeConfig(`version: ${value}\nworkspaces:\n  - path: /a\n`);
       await expect(loadPortfolioConfig(path)).rejects.toThrow(
@@ -167,7 +168,78 @@ describe("the registry version", () => {
   });
 });
 
+describe("a registry that cannot be used", () => {
+  it("names the version even when the file holds no list", async () => {
+    await expect(
+      loadPortfolioConfig(await writeConfig("version: 2\nentries: []\n")),
+    ).rejects.toThrow("has version 2;");
+  });
+
+  it("names the file, and why, when it cannot be opened", async () => {
+    await expect(loadPortfolioConfig(tmpdir())).rejects.toThrow(
+      "~/.basou/portfolio.yaml could not be read: it is a directory.",
+    );
+  });
+});
+
 describe("addPortfolioEntryText / removePortfolioEntriesText", () => {
+  it("keeps the comment lines above a removed entry, over the next one or at the end", () => {
+    const text = [
+      "workspaces:",
+      "  - path: /a # beside a",
+      "  # above b",
+      "  # - path: /disabled",
+      "  - path: /b # beside b",
+      "    # inside b",
+      "    label: b",
+      "",
+      "  # above c",
+      "  - path: /c",
+      "  # at the end",
+      "",
+    ].join("\n");
+    expect(removePortfolioEntriesText(text, new Set(["/b"])).text).toBe(
+      [
+        "workspaces:",
+        "  - path: /a # beside a",
+        "",
+        "  # above b",
+        "  # - path: /disabled",
+        "",
+        "  # above c",
+        "  - path: /c",
+        "  # at the end",
+        "",
+      ].join("\n"),
+    );
+    expect(removePortfolioEntriesText(text, new Set(["/b", "/c"])).text).toBe(
+      [
+        "workspaces:",
+        "  - path: /a # beside a",
+        "  # above b",
+        "  # - path: /disabled",
+        "",
+        "  # above c",
+        "  # at the end",
+        "",
+      ].join("\n"),
+    );
+    const top = removePortfolioEntriesText(
+      "workspaces:\n  # top\n  - path: /a\n  # above b\n  - path: /b\n",
+      new Set(["/a"]),
+    ).text;
+    expect(top).toBe("workspaces:\n  # top\n  # above b\n  - path: /b\n");
+  });
+
+  it("says which YAML it does not rewrite, rather than what the parser says", () => {
+    const alias = "defaults: &l\n  - path: /a\nworkspaces: *l\n";
+    expect(() => addPortfolioEntryText(alias, { path: "/b" })).toThrow("as a YAML alias");
+    const anchored = "workspaces:\n  - &a\n    path: /a\n  - path: /b\nother: *a\n";
+    expect(() => removePortfolioEntriesText(anchored, new Set(["/a"]))).toThrow(
+      "a YAML alias in it refers to what this would take out. Nothing was written",
+    );
+  });
+
   it("starts a version 1 registry when there is none", () => {
     expect(addPortfolioEntryText(null, { path: "/a", label: "a" })).toBe(
       "version: 1\nworkspaces:\n  - path: /a\n    label: a\n",

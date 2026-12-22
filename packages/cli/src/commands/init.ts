@@ -8,6 +8,7 @@ import {
 } from "@basou/core";
 import type { Command } from "commander";
 import { extractCauseLabel, isVerbose, renderCliError } from "../lib/error-render.js";
+import { isLinkedWorktree } from "../lib/folder-probes.js";
 import { readRegisteredWorkspaces, realpathOrNull } from "../lib/registered-workspaces.js";
 import { resolveRepositoryRootInPlace } from "../lib/repo-root.js";
 
@@ -125,7 +126,9 @@ export async function doRunInit(options: InitOptions, ctx: InitContext): Promise
 
 /**
  * Say on stderr that the new workspace is not registered, with the command
- * that registers it, unless the registry already lists it. `init` does not
+ * that registers it, unless the registry already lists it or `basou portfolio
+ * add` would refuse it (a linked worktree, a repository a registered workspace
+ * declares as a source root). `init` does not
  * register: that a repository's `.basou` may speak to sessions is a separate,
  * explicit step of the operator's. stdout stays the one line it was, and a
  * registry that cannot be read is said to be so instead of being guessed at.
@@ -144,7 +147,11 @@ async function noteUnregistered(
       return;
     }
     const root = (await realpathOrNull(repositoryRoot)) ?? repositoryRoot;
-    if (registry.state === "readable" && registry.workspaces.some((ws) => ws.root === root)) return;
+    const workspaces = registry.state === "readable" ? registry.workspaces : [];
+    if (workspaces.some((ws) => ws.root === root)) return;
+    // Where `basou portfolio add` would refuse, its command is not advice.
+    if (workspaces.some((ws) => (ws.sourceRoots ?? []).includes(root))) return;
+    if (await isLinkedWorktree(root)) return;
     console.error(
       `Not registered in ~/.basou/portfolio.yaml: basou does not hand this workspace's position to sessions until the operator registers it with: basou portfolio add ${shellQuote(root)}`,
     );

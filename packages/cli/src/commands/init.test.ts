@@ -14,7 +14,13 @@ import {
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { basouPaths, readManifest } from "@basou/core";
+import {
+  basouPaths,
+  createManifest,
+  ensureBasouDirectory,
+  readManifest,
+  writeManifest,
+} from "@basou/core";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { doRunInit, registerInitCommand, runInit } from "./init.js";
@@ -101,6 +107,45 @@ describe("doRunInit: the unregistered line", () => {
 
   it("says nothing when the registry already lists it", async () => {
     expect((await initWith("workspaces:\n  - path: REPO\n")).err).toEqual([]);
+  });
+
+  it("says nothing where `basou portfolio add` would refuse: a declared member, a linked worktree", async () => {
+    const repo = await realpath(getTmpRepo());
+    const planning = join(repo, "planning");
+    await execFileAsync("git", ["init", "-q", planning], { env: ENV });
+    await writeManifest(
+      await ensureBasouDirectory(planning),
+      createManifest({
+        workspaceName: "planning",
+        workspaceId: "ws_01HXABCDEF1234567890ABCDEF",
+        now: new Date("2026-05-09T03:00:00.000Z"),
+        sourceRoots: [".", ".."],
+      }),
+    );
+    expect((await initWith(`workspaces:\n  - path: ${planning}\n`)).err).toEqual([]);
+    vi.restoreAllMocks();
+
+    await execFileAsync("git", ["commit", "-q", "--allow-empty", "-m", "x"], {
+      cwd: repo,
+      env: ENV,
+    });
+    const tree = join(repo, "tree");
+    await execFileAsync("git", ["worktree", "add", "-q", tree], { cwd: repo, env: ENV });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await doRunInit({}, { cwd: tree, portfolioConfigPath: join(repo, "absent.yaml") });
+    expect(err).not.toHaveBeenCalled();
+  });
+
+  it("quotes the path as one shell word", async () => {
+    const repo = join(await realpath(getTmpRepo()), "it's a repo");
+    await execFileAsync("git", ["init", "-q", repo], { env: ENV });
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await doRunInit({}, { cwd: repo, portfolioConfigPath: join(repo, "absent.yaml") });
+    const command = String(err.mock.calls[0]?.[0]).split("basou portfolio add ")[1];
+    const { stdout } = await execFileAsync("sh", ["-c", `printf %s ${command}`]);
+    expect(stdout).toBe(repo);
   });
 
   it("says the registry could not be read, and still succeeds", async () => {

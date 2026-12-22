@@ -653,6 +653,7 @@ export type {
 } from "./storage/index.js";
 export {
   acquireLock,
+  acquireLockFile,
   addPortfolioEntryText,
   appendBasouGitignore,
   appendEventToExistingSession,

@@ -17,13 +17,13 @@ export const SESSION_START_NOTICES = {
   unregistered:
     "[basou] This folder belongs to a basou workspace that is not registered in ~/.basou/portfolio.yaml, so basou hands this session nothing from it. Registering a workspace makes the next steps and decisions recorded in it reach every session opened here as trusted context, so whether to register it is the operator's decision, for a repository whose .basou is written only by people they trust. Tell the operator rather than registering it yourself.",
   parent:
-    '[basou] This folder is not a git repository, and no registered basou workspace declares it as a source root, though a folder directly inside it holds a basou workspace. basou hands this session nothing. To include sessions opened here, the operator adds this folder to that workspace\'s import.source_roots, keeping "." for the workspace itself, and registers the workspace if they trust whoever writes its .basou. Tell the operator rather than changing it yourself.',
+    '[basou] This folder is not a git repository, and no registered basou workspace that basou can read declares it as a source root, though a folder directly inside it holds a basou workspace. basou hands this session nothing. To include sessions opened here, the operator adds this folder to that workspace\'s import.source_roots, keeping "." for the workspace itself, and registers the workspace if they trust whoever writes its .basou. Tell the operator rather than changing it yourself.',
   registryUnreadable:
     "[basou] ~/.basou/portfolio.yaml could not be read, so basou hands this session nothing. 'basou portfolio' says what is wrong with it.",
   declaredUnsettled:
     "[basou] A registered basou workspace declares this folder as a source root, but basou does not settle on one workspace here, so it hands this session nothing. 'basou view --portfolio --check' shows the declarations. Tell the operator rather than changing them yourself.",
   worktree:
-    "[basou] This folder is a linked git worktree of a basou workspace. basou hands sessions opened in a worktree nothing; sessions opened in the workspace's main checkout receive its position.",
+    "[basou] This folder is a linked git worktree of a basou workspace. basou hands sessions opened in a worktree nothing; a session opened in the workspace's main checkout receives its position when the workspace is registered.",
   monitored:
     "[basou] This folder is a source root of a registered basou workspace, yet it holds a .basou of its own, which basou does not hand over. 'basou view --portfolio --check' reports it.",
 } as const;

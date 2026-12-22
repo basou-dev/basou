@@ -314,6 +314,21 @@ describe("basou protocol sync (foreign-workspace advisory)", () => {
     expect(joinCalls(err)).toBe("");
   });
 
+  it("says the block was not checked when the registry cannot be used", async () => {
+    captureStdout();
+    const err = captureStderr();
+    await writeFile(portfolioPath, "version: 2\n");
+
+    await doRunProtocolSync(
+      { config: configPath, target: targetPath },
+      { portfolioConfigPath: portfolioPath },
+    );
+
+    expect(joinCalls(err)).toBe(
+      "basou: ignoring ~/.basou/portfolio.yaml (~/.basou/portfolio.yaml has version 2; this basou reads only version 1); the protocol block was not checked for the names of other registered workspaces.",
+    );
+  });
+
   it("stays silent when there is no portfolio registry", async () => {
     captureStdout();
     const err = captureStderr();

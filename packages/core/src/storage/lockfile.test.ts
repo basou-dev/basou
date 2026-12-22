@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmod,
   mkdir,
@@ -14,7 +15,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { atomicCreate } from "./atomic.js";
 import { basouPaths, ensureBasouDirectory } from "./basou-dir.js";
-import { acquireLock } from "./lockfile.js";
+import { acquireLock, acquireLockFile } from "./lockfile.js";
 
 // Pass-through vi.fn wrapper so a single test can inject a non-EEXIST,
 // non-ENOENT failure; every other call delegates to the real implementation.
@@ -199,6 +200,27 @@ describe("acquireLock", () => {
       expect(await readdir(paths().locks)).toEqual([]);
     },
   );
+});
+
+describe("acquireLockFile", () => {
+  it("locks a file in no store: made with its directory, refused while held, taken over from a dead process", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "basou-lockfile-path-"));
+    try {
+      const lockPath = join(dir, "home", "registry.yaml.lock");
+      const held = await acquireLockFile(lockPath);
+      await expect(acquireLockFile(lockPath)).rejects.toThrow("Lock is held by another process");
+      await held.release();
+      await expect(readFile(lockPath, "utf8")).rejects.toThrow("ENOENT");
+      // A process that has exited: its pid is free, and the lock is recent.
+      const { pid } = spawnSync(process.execPath, ["-e", ""]);
+      await writeFile(lockPath, JSON.stringify({ pid, acquired_at: new Date().toISOString() }));
+      const taken = await acquireLockFile(lockPath);
+      expect(JSON.parse(await readFile(lockPath, "utf8")).pid).toBe(process.pid);
+      await taken.release();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("ensureBasouDirectory + locks", () => {

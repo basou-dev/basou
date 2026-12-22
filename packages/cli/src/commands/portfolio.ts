@@ -5,7 +5,9 @@ import {
   addPortfolioEntryText,
   basouPaths,
   defaultPortfolioConfigPath,
+  displayPath,
   loadPortfolioConfig,
+  PortfolioConfigMissingError,
   portfolioPathExists,
   portfolioPathInitialized,
   readManifest,
@@ -16,7 +18,7 @@ import {
 import type { Command } from "commander";
 import { isVerbose, renderCliError } from "../lib/error-render.js";
 import { canonical, isLinkedWorktree } from "../lib/folder-probes.js";
-import { rewriteRegistry } from "../lib/portfolio-registry.js";
+import { registryTextNow, rewriteRegistry } from "../lib/portfolio-registry.js";
 import {
   isInside,
   readRegisteredWorkspaces,
@@ -96,7 +98,7 @@ export function registerPortfolioCommand(program: Command): void {
   program
     .command("portfolio")
     .description(
-      "List the workspaces you orient across (read-only): every planning master registered in ~/.basou/portfolio.yaml, with its path and whether it exists / is initialized. The headless text/JSON counterpart to the `basou view --portfolio` GUI — for discovering where a sibling project lives without opening a browser. `basou portfolio add [path]` registers a workspace there, and `basou portfolio remove <path>` takes one off: registering is the operator's decision, since a registered workspace's next steps and decisions reach every session opened in it as trusted context",
+      "List the workspaces you orient across: every planning master registered in ~/.basou/portfolio.yaml, with its path and whether it exists / is initialized. The listing is read-only: the headless text/JSON counterpart to the `basou view --portfolio` GUI — for discovering where a sibling project lives without opening a browser. `basou portfolio add [path]` registers a workspace there, and `basou portfolio remove <path>` takes one off: registering is the operator's decision, since a registered workspace's next steps and decisions reach every session opened in it as trusted context",
     )
     // Accept the explicit `list` spelling as an alias for the bare command, so
     // both `basou portfolio` and `basou portfolio list` work (an agent reaching
@@ -283,10 +285,11 @@ export function renderPortfolioList(result: PortfolioListResult): string {
   return lines.join("\n");
 }
 
-// Characters below the space and DEL: never part of a path or a label typed on
-// purpose, and they could reshape the YAML or the terminal line they land in.
+// The C0 and C1 control characters and DEL: never part of a path or a label
+// typed on purpose, and they could reshape the YAML or the terminal line they
+// land in.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
 
 /** Expand a leading `~` / `~/`, as the registry's reader does. */
 function expandTilde(p: string): string {
@@ -296,18 +299,31 @@ function expandTilde(p: string): string {
 }
 
 /**
- * Refuse a path argument that the registry could not hold as typed: a control
- * character, or leading or trailing whitespace (git and the registry's reader
- * both drop it, so `a ` could come to stand for `a`).
+ * Refuse a path argument that names nothing as typed: an empty one (an unset
+ * shell variable, say), which would stand for the current directory, or one
+ * with leading or trailing whitespace (git and the registry's reader both drop
+ * it, so `a ` could come to stand for `a`).
  */
 function assertPathArgument(raw: string): void {
-  if (CONTROL_CHARACTER.test(raw)) {
-    throw new Error("The path contains a control character; basou does not register such a path.");
+  if (raw.length === 0) {
+    throw new Error("The path is empty; name the workspace's repository.");
   }
   if (raw !== raw.trim()) {
     throw new Error(
       "The path begins or ends with whitespace; basou does not register such a path.",
     );
+  }
+}
+
+/**
+ * Refuse to register a path the registry's lines, or a terminal's, could not
+ * hold: one with a control character. For `add` only, and for the path as
+ * resolved too, which a link or the current directory can spell without one:
+ * `remove` has to take off whatever was registered by hand.
+ */
+function assertRegistrablePath(path: string): void {
+  if (CONTROL_CHARACTER.test(path)) {
+    throw new Error("The path contains a control character; basou does not register such a path.");
   }
 }
 
@@ -329,8 +345,9 @@ export type PortfolioAddResult =
  * registered workspace declares as a source root (it resolves to that
  * workspace). A path already registered is reported and nothing is written.
  *
- * Writing is {@link rewriteRegistry}: atomic, abandoned on a concurrent edit,
- * and reported as the operator's to run where the process may not write.
+ * Writing is {@link rewriteRegistry}: under a lock, atomic, abandoned on a
+ * concurrent edit, and reported as the operator's to run where the process may
+ * not write.
  */
 export async function doRunPortfolioAdd(
   pathArgument: string | undefined,
@@ -349,10 +366,13 @@ export async function doRunPortfolioAdd(
     }
   }
   const raw = pathArgument ?? ".";
+  assertRegistrablePath(raw);
   assertPathArgument(raw);
 
   const target = await realpathOrNull(resolve(cwd, expandTilde(raw)));
   if (target === null) throw new Error("The path does not exist.");
+  assertRegistrablePath(target);
+  assertPathArgument(target);
   let top: string;
   try {
     top = await canonical(await resolveRepositoryRoot(target));
@@ -401,6 +421,7 @@ export async function doRunPortfolioAdd(
     throw new Error("The workspace manifest could not be read.", { cause: error });
   }
 
+  const seen = await registryTextNow(configPath);
   const registry = await readRegisteredWorkspaces(configPath);
   if (registry.state === "unreadable") {
     throw new Error(
@@ -432,7 +453,7 @@ export async function doRunPortfolioAdd(
   }
 
   const entry = label !== undefined ? { path: target, label } : { path: target };
-  await rewriteRegistry(configPath, (current) => addPortfolioEntryText(current, entry));
+  await rewriteRegistry(configPath, seen, (current) => addPortfolioEntryText(current, entry));
 
   const lines = [
     `Registered ${target} in ~/.basou/portfolio.yaml (label: ${label ?? "(no label)"}).`,
@@ -483,7 +504,18 @@ export async function doRunPortfolioRemove(
   const target = resolve(cwd, expandTilde(pathArgument));
   const targetReal = await realpathOrNull(target);
 
-  const entries = await loadPortfolioConfig(configPath);
+  const seen = await registryTextNow(configPath);
+  let entries: Awaited<ReturnType<typeof loadPortfolioConfig>>;
+  try {
+    entries = await loadPortfolioConfig(configPath);
+  } catch (error: unknown) {
+    if (error instanceof PortfolioConfigMissingError) {
+      throw new Error("There is no ~/.basou/portfolio.yaml: no workspace is registered.", {
+        cause: error,
+      });
+    }
+    throw error;
+  }
   const matching = new Set<string>();
   for (const entry of entries) {
     if (entry.path === target) {
@@ -499,13 +531,13 @@ export async function doRunPortfolioRemove(
       "This path is not registered in ~/.basou/portfolio.yaml; 'basou portfolio' lists the registered workspaces.",
     );
   }
-  const outcome = await rewriteRegistry(configPath, (current) => {
+  const outcome = await rewriteRegistry(configPath, seen, (current) => {
     if (current === null) throw new Error("~/.basou/portfolio.yaml is gone; nothing was written.");
     return removePortfolioEntriesText(current, matching).text;
   });
   const shown = targetReal ?? target;
   const lines = [
-    `Removed ${shown} from ~/.basou/portfolio.yaml. Sessions opened in it no longer receive its position.`,
+    `Removed ${displayPath(shown)} from ~/.basou/portfolio.yaml. Sessions opened in it no longer receive its position.`,
   ];
   if (outcome === "removed") {
     lines.push(

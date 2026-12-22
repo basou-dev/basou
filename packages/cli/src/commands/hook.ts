@@ -200,7 +200,8 @@ export function registerHookCommand(program: Command): void {
       "SessionStart hook (Codex; Claude Code too): print the current position of the workspace the " +
         "session was opened in (read from the payload's cwd) so the tool adds it to that session's " +
         "context. Lines that name another registered workspace are withheld, with a note saying how " +
-        "many. Stays silent outside a registered basou workspace; never fails the session.",
+        "many. Outside a registered workspace it hands over no position: it prints one fixed notice " +
+        "where basou is near, and nothing elsewhere. Never fails the session.",
     )
     .addHelpText("after", HOOK_SESSION_START_HELP)
     .action(async () => {
@@ -391,16 +392,21 @@ folder that does not resolve, and why) and prints the workspace's
 current position — the same text as 'basou orient' — which Codex adds to that
 session's context as developer text. The position is computed at that moment
 from that cwd and stored nowhere: a Codex opened in another workspace gets that
-workspace's position, and one opened outside any basou workspace (or before the
-desktop app has bound a folder, when cwd is '/') gets nothing. That is how one
+workspace's position, and one opened outside any registered workspace (or before
+the desktop app has bound a folder, when cwd is '/') gets none. That is how one
 user-global hook serves every workspace without any workspace's position ever
 being written where another workspace's session would read it.
 
 Only a workspace registered in ~/.basou/portfolio.yaml has its position printed.
-In one that is not registered, a linked worktree of one, a folder basou cannot
-settle on one workspace for, or while that file cannot be read, the hook prints
-one fixed '[basou]' sentence saying so, with nothing recorded in it, and asks the
-session to tell the operator.
+The hook prints one fixed '[basou]' notice instead, with nothing recorded in it,
+in a workspace that is not registered, in a linked worktree that holds a .basou,
+in a source root of a registered workspace that holds a .basou of its own, in a
+folder outside git that directly holds a workspace's repository or that basou
+does not settle on one workspace for, and while that file is there but cannot be
+read. Where the operator has something to decide, the notice asks the session to
+tell them. Elsewhere it prints nothing, which does not mean that nothing is
+recorded: it is also silent where it cannot tell which workspace a repository
+belongs to, and when a position cannot be rendered or filtered.
 
 Lines of the position that name ANOTHER registered workspace (a recorded path
 under it, a captured decision that mentions it) are withheld: each run of them
@@ -830,7 +836,8 @@ export type HookSessionStartContext = {
   /**
    * Render what the hook says for a cwd. Defaults to {@link renderSessionStart}:
    * the position of a workspace the operator has registered, rendered without
-   * writing, or a fixed notice where basou reaches no registered one. Injectable for tests of the handler's own logic.
+   * writing, or a fixed notice where basou reaches no registered one.
+   * Injectable for tests of the handler's own logic.
    */
   render?: (cwd: string) => Promise<{ body: string }>;
   /** The operator's workspace registry (`~/.basou/portfolio.yaml`). Injectable for tests. */
@@ -1478,7 +1485,7 @@ function describeSessionStartInstall(outcome: SessionStartInstallOutcome, dryRun
   }
   const prefix = dryRun ? "[dry-run] Would " : "";
   if (action === "replaced") {
-    return `${prefix}${dryRun ? "replace" : "Replaced"} the hand-registered 'basou orient' SessionStart hook with 'basou hook session-start': the same position, plus the baseline the Stop hook measures the session's file changes against. It differs in two ways: it speaks only for a workspace registered in ~/.basou/portfolio.yaml, and it does not rewrite .basou/orientation.md at session start.`;
+    return `${prefix}${dryRun ? "replace" : "Replaced"} the hand-registered 'basou orient' SessionStart hook with 'basou hook session-start': the same position, plus the baseline the Stop hook measures the session's file changes against. It differs in two ways: it hands over the position only of a workspace registered in ~/.basou/portfolio.yaml, and it does not rewrite .basou/orientation.md at session start.`;
   }
   if (action === "updated") {
     return `${prefix}${dryRun ? "update" : "Updated"} the basou SessionStart hook.`;
@@ -2100,7 +2107,7 @@ export async function doRunCodexHookStatus(options: HookInstallOptions): Promise
   } else {
     const matcher = location.matcher ?? "(every source)";
     console.log(
-      `basou Codex SessionStart hook: registered in ${hooksPath} (matcher: ${matcher}); speaks only for workspaces registered in ~/.basou/portfolio.yaml.`,
+      `basou Codex SessionStart hook: registered in ${hooksPath} (matcher: ${matcher}); hands over a position only in workspaces registered in ~/.basou/portfolio.yaml.`,
     );
     // The Codex handler carries the same fail-open wrapper as the Claude Stop
     // hook and the same silence, and it is the more consequential of the two:
