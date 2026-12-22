@@ -31,6 +31,20 @@ All notable changes to **basou** are recorded here. The project follows
   path of a workspace, no name and no recorded text; those that leave the
   operator something to decide ask the session to tell them. The same hook
   serves Codex and Claude Code. The Stop hook gives none of these notices.
+- **`basou orient` says how many recent Codex sessions no workspace imports.**
+  "Is this current" gains one line when Codex sessions started in the last
+  seven days near a basou workspace (in one that is not registered, a linked
+  worktree with a `.basou/`, the folder holding a workspace's repository, a
+  folder outside git inside a declared source root, or a subdirectory of a
+  declared one that holds a `.basou/` of its own) match no registered
+  workspace's source roots. The SessionStart hook hands it over with the rest of
+  the position. The line holds a number and no name or path, and is never
+  withheld. It takes its room from the note that other hosts' freshness cannot
+  be judged here, which is left out where both do not fit. It is not shown
+  without a registry basou can read.
+- **`basou view --portfolio --check` marks those directories with `*` and lists
+  them first**, and says `(no longer exists)` of a listed directory that is
+  gone. The counts and the exit code are unchanged.
 - **`basou init` and `basou orient` say when a workspace is not registered**:
   `init` on stderr, with the command that registers it, where `add` would not
   refuse it as a worktree or a declared source root (its stdout is still one

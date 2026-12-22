@@ -328,7 +328,10 @@ and a line under the generated line says how many were withheld in all and that
 the session should tell the operator rather than go and read them. Neither
 names the workspace or the text that matched. A line is judged by the recorded
 texts it was made from, whole — a title cut short can keep only the start of a
-name — and then by the line as written. `basou orient` prints the same withheld
+name — and then by the line as written. Two lines are basou's own words around a
+date or a number and are never withheld: the progress board's, and the count of
+[recent Codex sessions near a workspace](#153-portfolio-mode-cross-workspace-orientation).
+`basou orient` prints the same withheld
 form on stdout; `.basou/orientation.md` keeps every line, and `basou orient`
 says on stderr which lines of that file they are, judging them as the hook does
 (`basou refresh` warns too, for the position it writes, which merges no other
@@ -675,6 +678,39 @@ under no root) is one group for each case:
   and the importer only ever lists `encodeProjectDir(root)` directories, so the
   file is never read. Usually a sign that the workspace is registered under a
   different path spelling than the sessions ran in.
+
+Rows marked `*` come first: a Codex session started there in the last seven
+days (168 hours, by the time its `session_meta` records) **near a basou
+workspace**, so its absence is more likely an oversight than a scratch
+directory. Near means that the `cwd` is
+
+- in a workspace that is not registered, or in a linked worktree with a
+  `.basou/`;
+- a directory outside git that directly holds a workspace's repository, but for
+  the home directory and the folders above it;
+- a directory outside git inside a source root a registered workspace declares,
+  a workspace view included: a session started in a view is imported only when
+  the view is a source root itself;
+- a subdirectory of a declared source root that holds a `.basou/` of its own.
+
+Not near: a directory that no longer exists, one under the OS temporary
+directory, a repository without a `.basou/`, a subdirectory of a registered
+workspace's repository, and a view outside every source root. A row whose
+directory is gone says `(no longer exists)`; it stays listed, because the old
+path of a project that moved can still be declared.
+
+`basou orient` counts those sessions, in one line of "Is this current" when
+there are any: `N Codex session(s) started near a basou workspace in the last 7
+days match no registered workspace's source root`. The SessionStart hook hands
+over the same position, so the line reaches the sessions of every registered
+workspace. It holds a number and no name or path, and is never
+[withheld](#user-global-context-faces-codexagentsmd-claudeclaudemd). It is left out
+when there is no registry basou can read, and in the `.basou/orientation.md`
+that `basou refresh` writes. The number is of sessions and a row is a directory,
+with its older logs and Claude Code's, so the two do not add up to each other.
+The count reads only the date folders the seven days can reach, a day added on
+each side; a session filed further from the time it records is marked and not
+counted.
 
 Only `import.source_roots` starts capture. Registering a path in
 `~/.basou/portfolio.yaml` adds a workspace to this view and imports nothing by

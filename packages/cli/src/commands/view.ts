@@ -180,6 +180,7 @@ export async function doRunView(options: ViewOptions, ctx: ViewContext): Promise
         ...(ctx.portfolioConfigPath !== undefined
           ? { portfolioConfigPath: ctx.portfolioConfigPath }
           : {}),
+        now: nowProviderOf(ctx)(),
       });
       console.log("");
       for (const line of formatCoverageReport(coverage)) console.log(line);

@@ -28,6 +28,7 @@ import {
   warnIfRegistryIgnored,
 } from "../lib/foreign-workspace-warn.js";
 import { loadHostsConfig } from "../lib/hosts-config.js";
+import { countRecentNearWorkspaces } from "../lib/portfolio-coverage.js";
 import { probeStaleness, refreshAll } from "../lib/provenance-actions.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import type { ImportContext } from "./import.js";
@@ -43,7 +44,10 @@ export type OrientContext = ImportContext & {
   portfolioConfigPath?: string;
   /** Prepare what stdout carries. Defaults to {@link preparePositionHandover}; injectable for tests. */
   prepareHandover?: typeof preparePositionHandover;
-  /** Defaults to `os.tmpdir()`, under which the unregistered line is not printed. Injectable for tests. */
+  /**
+   * Defaults to `os.tmpdir()`, under which the unregistered line is not printed
+   * and no session counts as started near a workspace. Injectable for tests.
+   */
   tempDir?: string;
 };
 
@@ -237,6 +241,17 @@ export async function renderOrientationForRoot(
     await refreshAll({ options: {}, ctx: probeCtx, paths, nowIso });
   }
   const staleness = await probeStaleness({ ctx: probeCtx, paths, nowIso });
+  // Advisory, and across the whole registry rather than this workspace: a
+  // failure costs the line, never the position.
+  const nearbyUncaptured = await countRecentNearWorkspaces({
+    now: new Date(nowIso),
+    ...(ctx.codexSessionsDir !== undefined ? { codexSessionsDir: ctx.codexSessionsDir } : {}),
+    ...(ctx.portfolioConfigPath !== undefined
+      ? { portfolioConfigPath: ctx.portfolioConfigPath }
+      : {}),
+    ...(ctx.zstd !== undefined ? { zstd: ctx.zstd } : {}),
+    ...(ctx.tempDir !== undefined ? { tempDir: ctx.tempDir } : {}),
+  }).catch(() => null);
 
   // Federation (zero-network): merge other hosts' trails listed in
   // ~/.basou/hosts.yaml, each a LOCAL path the operator's own tooling (an SSHFS
@@ -260,6 +275,7 @@ export async function renderOrientationForRoot(
     paths,
     nowIso,
     staleness,
+    nearbyUncaptured,
     board: await glanceDefaultBoard(repositoryRoot, paths),
     verbose: options.verbose === true,
     federatedRoots,

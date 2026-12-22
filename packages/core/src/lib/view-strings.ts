@@ -191,6 +191,13 @@ export type ViewStrings = {
     fallbackStaleReferenceLabel: string;
     trackNudge: string;
     federatedFreshnessNote: string;
+    /**
+     * In "is this current": how many recent Codex sessions started near a basou
+     * workspace match no registered workspace's source roots, and where to see
+     * the directories. basou's own words around a count: see
+     * {@link isPositionNearbyLine}.
+     */
+    nearbyUncaptured: (n: number) => string;
     bannerUnverifiable: (n: number) => string;
     bannerStale: (parts: string) => string;
     partNew: (n: number) => string;
@@ -318,6 +325,26 @@ export function isPositionBoardLine(line: string): boolean {
   );
 }
 
+// The position's line on uncaptured Codex sessions, by language.
+const NEARBY_LINE = {
+  en: (n: number) =>
+    `⚠️ ${n} Codex session(s) started near a basou workspace in the last 7 days match no registered workspace's source root. See \`basou view --portfolio --check\`.`,
+  ja: (n: number) =>
+    `⚠️ 直近 7 日に basou の workspace の近くで始めた Codex の記録のうち、${n} 本は登録済みのどの workspace の取り込み元にも当たりません。場所は \`basou view --portfolio --check\` で見られます。`,
+} as const;
+
+/**
+ * Whether a line of a position is, to the letter, the one that counts recent
+ * uncaptured Codex sessions: fixed words of basou's around a number, which
+ * carry no name of the operator's. A scan for other workspaces' names passes
+ * it over, as it does the progress-board line, so a workspace named like one
+ * of its words (`portfolio`, say) does not withhold it.
+ */
+export function isPositionNearbyLine(line: string): boolean {
+  const count = Number(/\d+(?= (?:Codex|本))/.exec(line)?.[0]);
+  return Object.values(NEARBY_LINE).some((render) => render(count) === line);
+}
+
 const EN: ViewStrings = {
   relativeAge: relativeAgeEn,
   common: {
@@ -379,6 +406,7 @@ const EN: ViewStrings = {
       'Once the next essential direction is settled, record it as a track: `basou decision capture` with `"kind":"track"` (the batch form, piped as JSON), or `basou decision record --track` for a single one typed by hand — it stays surfaced here every session until closed.',
     federatedFreshnessNote:
       "Note: the freshness verdict covers only this machine's local store. Missed work on other hosts cannot be assessed here (run `basou refresh` on each host to sync).",
+    nearbyUncaptured: NEARBY_LINE.en,
     bannerUnverifiable: (n) =>
       `> ⚠️ **Re-import needed** — ${n} session(s) changed in the native logs but cannot be imported by a plain refresh. Re-import with \`basou refresh --force\` (details under "Is this current" at the bottom).`,
     bannerStale: (parts) =>
@@ -530,6 +558,7 @@ const JA: ViewStrings = {
       '次に作るべき本質的な方向性が定まったら track 化すると、close まで毎 session ここに継続表示されます。まとめて JSON で渡すなら `basou decision capture` に `"kind":"track"` を、手で 1 件書くなら `basou decision record --track` を使ってください。',
     federatedFreshnessNote:
       "注: 鮮度判定はこのマシンのローカルストアのみが対象です。他ホストの取りこぼしは判定できません(各ホストで basou refresh を実行し同期してください)。",
+    nearbyUncaptured: NEARBY_LINE.ja,
     bannerUnverifiable: (n) =>
       `> ⚠️ **再取り込みが必要** — native ログが変化したが通常の refresh では取り込めないセッションが ${n} 件あります。\`basou refresh --force\` で再取り込みしてください(詳細は末尾「これは最新か」)。`,
     bannerStale: (parts) =>

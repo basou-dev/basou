@@ -8,6 +8,8 @@ import {
   createManifest,
   ensureBasouDirectory,
   GENERATED_START,
+  readManifest,
+  viewStrings,
   writeManifest,
   writeYamlFile,
 } from "@basou/core";
@@ -445,6 +447,59 @@ describe("basou orient", () => {
     expect(joinCalls(quietErr)).toContain("`basou orient` without --quiet prints them");
     expect(joinCalls(quietErr)).not.toContain("are withheld");
   });
+
+  // The count's own words must not withhold it: a registered workspace can be
+  // named like any of them.
+  for (const lang of ["en", "ja"] as const) {
+    it(`shows how many recent Codex sessions near a workspace none imports, never withheld (${lang})`, async () => {
+      const { repo, portfolio } = await setupNamingOther();
+      const near = await realpath(await mkdtemp(join(tmpdir(), "basou-orient-near-")));
+      try {
+        await execFileAsync("git", ["init", "-q", near], { env: ENV });
+        const manifest = createManifest({ workspaceName: "near", now: FIXED_DATE });
+        await writeManifest(await ensureBasouDirectory(near), manifest);
+        const own = basouPaths(repo);
+        const current = await readManifest(own);
+        await writeManifest(
+          own,
+          { ...current, repos: [{ path: ".", language: lang }] },
+          { force: true },
+        );
+        await writeFile(
+          portfolio,
+          `${await readFile(portfolio, "utf8")}${[
+            ...["portfolio", "Codex", "source root", "last 7 days", "near a basou"],
+            ...["直近 7 日", "取り込み元", "近くで始めた", "Codex の記録"],
+          ]
+            .map((name) => `  - path: ${JSON.stringify(join("/elsewhere", name))}\n`)
+            .join("")}`,
+        );
+        await writeCodexRolloutAt(near, "codex-near");
+        const ctx = {
+          ...ctxFor(repo),
+          nowProvider: () => new Date("2026-05-11T00:00:00.000Z"),
+          portfolioConfigPath: portfolio,
+          tempDir: join(near, "no-temp"),
+        };
+        const line = viewStrings(lang).orientation.nearbyUncaptured(1);
+        const out = captureStdout();
+        captureStderr();
+        await doRunOrient({}, ctx);
+        const printed = joinCalls(out).split("\n");
+        expect(printed).toContain(line);
+        // The lines that do name another workspace are still withheld.
+        expect(joinCalls(out)).not.toContain("beta-planning");
+        const file = await readFile(own.files.orientation, "utf8");
+        expect(file.split("\n")).toContain(line);
+        // A week later it is no longer recent.
+        out.mockClear();
+        await doRunOrient({}, { ...ctx, nowProvider: () => new Date("2026-05-18T00:00:00.000Z") });
+        expect(joinCalls(out)).not.toContain(line.slice(-40));
+      } finally {
+        await rm(near, { recursive: true, force: true });
+      }
+    });
+  }
 
   it("prints the position whole, and says it was not checked, when the registry cannot be used", async () => {
     const { repo, portfolio } = await setupNamingOther();

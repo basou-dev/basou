@@ -51,6 +51,13 @@ export type OrientationRendererInput = {
     unverifiableSessions?: number;
   } | null;
   /**
+   * How many Codex sessions of the last seven days started near a basou
+   * workspace and match no registered workspace's source roots, counted by the
+   * CLI, which holds the registry and the native logs. Shown as one line in "is
+   * this current" when above zero. `null` / omitted = not counted, and no line.
+   */
+  nearbyUncaptured?: number | null;
+  /**
    * Append the raw freshness telemetry (ISO timestamp, per-source counts, source
    * roots, suspect count) under the plain verdict. Off by default so the section
    * reads as a verdict for a supervisor, not developer diagnostics.
@@ -818,6 +825,7 @@ export async function renderOrientation(
   const language = input.language ?? (await resolveViewLanguageFromPaths(input.paths));
   const { body, lineSources } = formatOrientationBody(summary, {
     staleness: input.staleness ?? null,
+    nearbyUncaptured: input.nearbyUncaptured ?? null,
     verbose: input.verbose === true,
     language,
     board: input.board ?? null,
@@ -842,9 +850,9 @@ export async function renderOrientation(
  * -- and a non-blank line is at least 6 code units, so replacing one adds at
  * most 18 (a replacement is at most 24, indent included). Replacements are
  * apart from each other, so there are at most half the body's lines, rounded
- * up; with every list at its cap the body has at most 124 lines (6 in the
- * header, 10 where you are, 23 recent, 42 in flight, 31 heading, 7 current,
- * 5 between sections), so at most 62 replacements -- 1,116 more than
+ * up; with every list at its cap the body has at most 126 lines (6 in the
+ * header, 10 where you are, 23 recent, 42 in flight, 31 heading, 9 current,
+ * 5 between sections), so at most 63 replacements -- 1,134 more than
  * {@link ORIENTATION_BODY_BUDGET}, rounded up. The notice withholding adds up
  * top is already inside the header's share. Still under the 10,000 observed
  * to be passed whole.
@@ -933,7 +941,9 @@ export const ORIENTATION_BODY_BUDGET = 8_000;
  * session and decision, the newest recent session, the recorded next step, the
  * freshness verdict -- are kept even when they alone exceed the share. Each
  * share was sized so that does not happen in English, the longer of the two
- * languages, with every recorded text at its display cap.
+ * languages, with every recorded text at its display cap. One of those lines
+ * gives way to another: the note on other hosts' freshness is left out when the
+ * count of uncaptured Codex sessions needs its room (see `currencySection`).
  */
 export const ORIENTATION_SECTION_BUDGET = {
   header: 700,
@@ -972,6 +982,7 @@ function formatOrientationBody(
       updatedSessions: number;
       unverifiableSessions?: number;
     } | null;
+    nearbyUncaptured: number | null;
     verbose: boolean;
     language: ViewLanguage;
     board: BoardGlance | null;
@@ -985,7 +996,7 @@ function formatOrientationBody(
     recentSection(summary, t, now),
     inFlightSection(summary, t),
     forwardSection(summary, t, now),
-    currencySection(summary, opts.staleness, opts.verbose, t, now),
+    currencySection(summary, opts.staleness, opts.nearbyUncaptured, opts.verbose, t, now),
   ];
   // Sections are separated by one blank line, which carries nothing recorded.
   const all = new Rows();
@@ -1551,23 +1562,37 @@ function forwardSection(summary: OrientationSummary, t: ViewStrings, now: Date):
  * ISO / per-source counts / source roots / a zero suspect count are diagnostics
  * and move under `--verbose`, which is outside the budget (a session-start hook
  * does not ask for it).
+ *
+ * The share holds the verdict with either the count of uncaptured Codex
+ * sessions or the note on other hosts, not always with both. When it does not,
+ * the note goes: it is the same words every time, the header's `hosts:` line
+ * still says other hosts are merged in, and a verdict that calls the capture
+ * current already says "on this host", while the count is shown nowhere else a
+ * session looks.
  */
 function currencySection(
   summary: OrientationSummary,
   staleness: Parameters<typeof stalenessBanner>[0],
+  nearbyUncaptured: number | null,
   verbose: boolean,
   t: ViewStrings,
   now: Date,
 ): Rows {
   const lines = new Rows(t.orientation.headingCurrency, "");
   for (const line of freshnessVerdict(summary, staleness, now, t)) lines.push(line);
+  if (nearbyUncaptured !== null && nearbyUncaptured > 0) {
+    lines.push("");
+    lines.push(t.orientation.nearbyUncaptured(nearbyUncaptured));
+  }
   // The verdict above reflects the LOCAL store only (the dry-run probe reads
   // this machine's native logs). With federated hosts merged in, do not let it
   // imply the whole multi-host view is current — the other hosts' freshness is
   // unknowable here (their native logs are not on this machine).
   if (summary.hosts.length > 0) {
-    lines.push("");
-    lines.push(t.orientation.federatedFreshnessNote);
+    const note = new Rows("", t.orientation.federatedFreshnessNote);
+    if (linesCost(lines) + linesCost(note) <= ORIENTATION_SECTION_BUDGET.currency) {
+      lines.append(note);
+    }
   }
 
   if (verbose) {

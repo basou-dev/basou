@@ -301,6 +301,7 @@ export {
   boardInitStrings,
   boardPageStrings,
   isPositionBoardLine,
+  isPositionNearbyLine,
   presetStrings,
   resolveAnchorContentLanguage,
   resolveRepoContentLanguage,

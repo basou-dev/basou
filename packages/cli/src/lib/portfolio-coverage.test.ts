@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,6 +11,7 @@ import { FAKE_ZSTD, fakeZstdCompress } from "./fake-zstd.js";
 import {
   type CoverageResult,
   checkPortfolioCoverage,
+  countRecentNearWorkspaces,
   formatCoverageReport,
   uncapturedTotal,
 } from "./portfolio-coverage.js";
@@ -603,6 +604,242 @@ describe("checkPortfolioCoverage", () => {
 
     expect(r.logsScanned).toBe(r.attributed + grouped + r.unplaceable + r.unreadable);
     expect(r.logsScanned).toBe(3);
+  });
+});
+
+describe("recent Codex sessions near a workspace", () => {
+  const NOW = new Date("2026-05-10T12:00:00.000Z");
+  const HOUR = 60 * 60 * 1000;
+  const WEEK = 168 * HOUR;
+  let sessions: string;
+  let registry: string;
+
+  beforeEach(async () => {
+    sessions = join(getParent(), "codex");
+    registry = join(getParent(), "portfolio.yaml");
+  });
+
+  /** A rollout that started `age` before NOW, filed under the UTC date shifted by `shift` days. */
+  async function rollout(id: string, cwd: string, age: number, shift = 0): Promise<void> {
+    const timestamp = new Date(NOW.getTime() - age).toISOString();
+    const filed = new Date(NOW.getTime() - age + shift * 24 * HOUR).toISOString().slice(0, 10);
+    const dir = join(sessions, ...filed.split("-"));
+    await mkdir(dir, { recursive: true });
+    const meta = { type: "session_meta", timestamp, payload: { id, cwd } };
+    await writeFile(join(dir, `rollout-${id}.jsonl`), `${JSON.stringify(meta)}\n`);
+  }
+
+  async function register(...dirs: string[]): Promise<void> {
+    await writeFile(registry, `workspaces:\n${dirs.map((d) => `  - path: ${d}\n`).join("")}`);
+  }
+
+  const context = () => ({
+    claudeProjectsDir: join(getParent(), "claude"),
+    codexSessionsDir: sessions,
+    portfolioConfigPath: registry,
+    now: NOW,
+    homeDir: join(getParent(), "home"),
+    // The fixture is under the OS temporary directory, which is left out.
+    tempDir: join(getParent(), "temp"),
+  });
+  const count = () => countRecentNearWorkspaces(context());
+
+  it("counts the sessions no registered workspace imports, started near one", async () => {
+    const app = join(getParent(), "app");
+    const other = join(getParent(), "other");
+    const plain = join(getParent(), "plain");
+    await initWorkspace(app, ["."]);
+    await initWorkspace(other, ["."]);
+    await mkdir(plain);
+    await register(app);
+    expect(await count()).toBe(0);
+    await rollout("imported", app, HOUR);
+    await rollout("plain", plain, HOUR);
+    await rollout("gone", join(getParent(), "gone"), HOUR);
+    expect(await count()).toBe(0);
+    await rollout("a", other, HOUR);
+    await rollout("b", other, 2 * HOUR);
+    expect(await count()).toBe(2);
+    await register(app, other);
+    expect(await count()).toBe(0);
+  });
+
+  it("counts a folder outside git inside a declared root, as the import leaves it out", async () => {
+    const app = join(getParent(), "projects", "app");
+    await initWorkspace(app, [".", ".."]);
+    await mkdir(join(getParent(), "projects", "docs"));
+    await register(app);
+    await rollout("parent", join(getParent(), "projects"), HOUR);
+    expect(await count()).toBe(0);
+    await rollout("docs", join(getParent(), "projects", "docs"), HOUR);
+    expect(await count()).toBe(1);
+    const { groups } = await checkPortfolioCoverage([wsEntry(app)], context());
+    expect(groups.map(({ cwd, kind, recentNear }) => [cwd, kind, recentNear])).toEqual([
+      [join(getParent(), "projects", "docs"), "below_declared_root", true],
+    ]);
+  });
+
+  it("counts below a declared repository with a store of its own, not in it: that is imported", async () => {
+    const app = join(getParent(), "app");
+    const own = join(getParent(), "own");
+    await initWorkspace(app, [".", "../own"]);
+    await initWorkspace(own, ["."]);
+    await mkdir(join(own, "src"));
+    await register(app);
+    await rollout("own", own, HOUR);
+    expect(await count()).toBe(0);
+    await rollout("src", join(own, "src"), HOUR);
+    expect(await count()).toBe(1);
+  });
+
+  it("counts a session started in a workspace view inside a declared root", async () => {
+    const app = join(getParent(), "projects", "app");
+    const view = join(getParent(), "projects", "view");
+    await initWorkspace(app, [".", ".."]);
+    await mkdir(view);
+    await symlink(app, join(view, "app"));
+    await register(app);
+    await rollout("view", view, HOUR);
+    expect(await count()).toBe(1);
+    const { groups } = await checkPortfolioCoverage([wsEntry(app)], context());
+    expect(groups.map(({ cwd, recentNear }) => [cwd, recentNear])).toEqual([[view, true]]);
+    // Declared itself, the view is imported.
+    const declared = createManifest({ workspaceName: "ws", sourceRoots: [".", "..", "../view"] });
+    await writeManifest(basouPaths(app), declared, { force: true });
+    expect(await count()).toBe(0);
+  });
+
+  it("follows no linked date folder, as the import and the report follow none", async () => {
+    const app = join(getParent(), "app");
+    const other = join(getParent(), "other");
+    await initWorkspace(app, ["."]);
+    await initWorkspace(other, ["."]);
+    await register(app);
+    await rollout("a", other, HOUR);
+    for (const level of ["2026/05/10", "2026/05", "2026"]) {
+      const moved = join(getParent(), "moved");
+      await rename(join(sessions, level), moved);
+      await symlink(moved, join(sessions, level));
+      expect(await count(), level).toBe(0);
+      expect((await checkPortfolioCoverage([wsEntry(app)], context())).groups, level).toEqual([]);
+      await rm(join(sessions, level));
+      await rename(moved, join(sessions, level));
+      expect(await count(), level).toBe(1);
+    }
+  });
+
+  it("counts seven days back to the instant, by the recorded time rather than the date folder", async () => {
+    const app = join(getParent(), "app");
+    await initWorkspace(app, ["."]);
+    const other = join(getParent(), "other");
+    await initWorkspace(other, ["."]);
+    await register(app);
+    await rollout("too-old", other, WEEK + 1);
+    await rollout("too-old-filed-later", other, WEEK + 1, 1);
+    await rollout("ahead", other, -1);
+    expect(await count()).toBe(0);
+    await rollout("oldest", other, WEEK);
+    expect(await count()).toBe(1);
+    // The machine's date can be a day off the UTC one, either way.
+    await rollout("oldest-filed-before", other, WEEK, -1);
+    await rollout("newest-filed-after", other, 0, 1);
+    expect(await count()).toBe(3);
+  });
+
+  it("does not count a session that carries no time, or that cannot be read", async () => {
+    const app = join(getParent(), "app");
+    const other = join(getParent(), "other");
+    await initWorkspace(app, ["."]);
+    await initWorkspace(other, ["."]);
+    await register(app);
+    const dir = join(sessions, "2026", "05", "10");
+    await mkdir(dir, { recursive: true });
+    const meta = JSON.stringify({ type: "session_meta", payload: { id: "x", cwd: other } });
+    await writeFile(join(dir, "rollout-timeless.jsonl"), `${meta}\n`);
+    await writeFile(join(dir, "rollout-broken.jsonl"), "not json\n");
+    const timed = JSON.stringify({
+      type: "session_meta",
+      timestamp: "2026-05-10T11:00:00.000Z",
+      payload: { id: "z", cwd: other },
+    });
+    await writeFile(join(dir, "rollout-z.jsonl.zst"), fakeZstdCompress(`${timed}\n`));
+    expect(await countRecentNearWorkspaces({ ...context(), zstd: null })).toBe(0);
+    expect(await countRecentNearWorkspaces({ ...context(), zstd: FAKE_ZSTD })).toBe(1);
+  });
+
+  it("cannot tell without a registry it can read", async () => {
+    const other = join(getParent(), "other");
+    await initWorkspace(other, ["."]);
+    await rollout("a", other, HOUR);
+    expect(await count()).toBeNull();
+    await writeFile(registry, "version: 2\nworkspaces: []\n");
+    expect(await count()).toBeNull();
+  });
+
+  it("marks those directories in the report, first, and says which are gone", async () => {
+    const app = join(getParent(), "app");
+    const other = join(getParent(), "other");
+    const stale = join(getParent(), "stale");
+    const plain = join(getParent(), "plain");
+    const gone = join(getParent(), "gone");
+    await initWorkspace(app, ["."]);
+    for (const dir of [other, stale]) await initWorkspace(dir, ["."]);
+    await mkdir(plain);
+    await register(app);
+    await rollout("o1", other, HOUR);
+    await rollout("o2", other, 60 * 24 * HOUR);
+    for (const id of ["s1", "s2", "s3"]) await rollout(id, stale, 60 * 24 * HOUR);
+    for (const id of ["p1", "p2", "p3", "p4"]) await rollout(id, plain, HOUR);
+    for (const id of ["g1", "g2", "g3", "g4", "g5"]) await rollout(id, gone, HOUR);
+    // Its parent became a file: gone all the same.
+    const under = join(getParent(), "file", "under");
+    await writeFile(join(getParent(), "file"), "");
+    for (const id of ["u1", "u2", "u3", "u4", "u5", "u6"]) await rollout(id, under, HOUR);
+    await claudeTranscript(context().claudeProjectsDir, "c1", stale);
+
+    const result = await checkPortfolioCoverage([wsEntry(app)], context());
+    expect(result.groups.map(({ cwd, logs, recentNear, gone }) => [cwd, logs, recentNear, gone]))
+      // Only `other` has a recent Codex session near a workspace: `stale` has
+      // old ones and a Claude Code one.
+      .toEqual([
+        [other, 2, true, undefined],
+        [under, 6, undefined, true],
+        [gone, 5, undefined, true],
+        [plain, 4, undefined, undefined],
+        [stale, 4, undefined, undefined],
+      ]);
+    const report = formatCoverageReport(result);
+    expect(report.slice(1, 6)).toEqual([
+      `*    2  ${other} (codex)`,
+      `     6  ${under} (codex) (no longer exists)`,
+      `     5  ${gone} (codex) (no longer exists)`,
+      `     4  ${plain} (codex)`,
+      `     4  ${stale} (claude-code+codex)`,
+    ]);
+    expect(report.filter((l) => l.startsWith("* A Codex session started there"))).toHaveLength(1);
+    expect(await count()).toBe(1);
+  });
+
+  it("does not say a relative cwd is gone, which it cannot look for", async () => {
+    const app = join(getParent(), "app");
+    await initWorkspace(app, ["."]);
+    await register(app);
+    await rollout("r", "no/such/directory", HOUR);
+    const { groups } = await checkPortfolioCoverage([wsEntry(app)], context());
+    expect(groups).toEqual([
+      { cwd: "no/such/directory", logs: 1, sources: ["codex"], kind: "no_declared_root" },
+    ]);
+  });
+
+  it("explains no mark when nothing is marked", async () => {
+    const app = join(getParent(), "app");
+    const plain = join(getParent(), "plain");
+    await initWorkspace(app, ["."]);
+    await mkdir(plain);
+    await register(app);
+    await rollout("p", plain, HOUR);
+    const report = formatCoverageReport(await checkPortfolioCoverage([wsEntry(app)], context()));
+    expect(report.some((l) => l.startsWith("*"))).toBe(false);
   });
 });
 

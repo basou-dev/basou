@@ -1,9 +1,15 @@
 import { createReadStream, type Dirent } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { basouPaths, displayPath, readManifest } from "@basou/core";
+import {
+  basouPaths,
+  displayPath,
+  findErrorCode,
+  loadPortfolioConfig,
+  readManifest,
+} from "@basou/core";
 import { encodeProjectDir, resolveSourceRoots } from "../commands/import.js";
 import {
   CodexRootMatcher,
@@ -11,10 +17,13 @@ import {
   nodeZstd,
   onePerRollout,
   type RolloutEncoding,
+  type RolloutInspection,
   type RootPlacement,
   rolloutEncoding,
   type ZstdApi,
 } from "./codex-rollouts.js";
+import type { FolderShapeOptions } from "./folder-shape.js";
+import { NearWorkspaceJudge } from "./near-workspace.js";
 import { resolveBasouRootForCommand } from "./repo-root.js";
 import type { WorkspaceEntry } from "./view-server.js";
 
@@ -61,6 +70,15 @@ export type UnattributedGroup = {
   kind: UnattributedKind;
   /** For `below_declared_root`, the declared root the cwd sits inside. */
   declaredRoot?: string;
+  /**
+   * Set when a Codex session among these logs started within
+   * {@link RECENT_WINDOW_MS} and near a basou workspace
+   * ({@link NearWorkspaceJudge}): the sessions {@link countRecentNearWorkspaces}
+   * counts for the position. Listed first.
+   */
+  recentNear?: true;
+  /** Set when the cwd names no directory on this machine any more. */
+  gone?: true;
 };
 
 /** Why a registered portfolio entry contributes no declared roots at all. */
@@ -119,7 +137,33 @@ export type CoverageContext = {
    * importer's); `null` reads none. Defaults to the running Node.js's.
    */
   zstd?: ZstdApi | null;
+  /** The instant "recent" is counted back from. Defaults to the current time. */
+  now?: Date;
+  /** Defaults to `os.homedir()`; see {@link FolderShapeOptions}. */
+  homeDir?: string;
+  /** Defaults to `os.tmpdir()`; see {@link FolderShapeOptions}. */
+  tempDir?: string;
 };
+
+/** How far back a Codex session counts as recent: seven days. */
+const RECENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether a session that started at `startedAtMs` started in the seven days before `now`. */
+function isRecent(startedAtMs: number | undefined, now: Date): boolean {
+  if (startedAtMs === undefined) return false;
+  const age = now.getTime() - startedAtMs;
+  return age >= 0 && age <= RECENT_WINDOW_MS;
+}
+
+function shapeOptions(ctx: CoverageContext): FolderShapeOptions {
+  return {
+    ...(ctx.portfolioConfigPath !== undefined
+      ? { portfolioConfigPath: ctx.portfolioConfigPath }
+      : {}),
+    ...(ctx.homeDir !== undefined ? { homeDir: ctx.homeDir } : {}),
+    ...(ctx.tempDir !== undefined ? { tempDir: ctx.tempDir } : {}),
+  };
+}
 
 /**
  * Logs no registered workspace would import. Includes {@link
@@ -169,19 +213,16 @@ export async function checkPortfolioCoverage(
   const claudeProjectsDir = ctx.claudeProjectsDir ?? join(homedir(), ".claude", "projects");
   const codexSessionsDir = ctx.codexSessionsDir ?? join(homedir(), ".codex", "sessions");
 
-  const tally = new Tally(roots);
+  const tally = new Tally();
   const absentTrees: string[] = [];
 
   const claudeFiles = await listClaudeTranscripts(claudeProjectsDir);
   if (claudeFiles === undefined) absentTrees.push(claudeProjectsDir);
   else {
     for (const file of claudeFiles) {
-      await tally.add(
-        file,
-        "claude-code",
-        claudeTranscriptCwd,
-        listedDirs.has(basename(dirname(file))),
-      );
+      const cwd = await claudeTranscriptCwd(file);
+      const listed = listedDirs.has(basename(dirname(file)));
+      tally.add(cwd, "claude-code", listed, (c) => exactPlacement(c, roots));
     }
   }
 
@@ -193,18 +234,63 @@ export async function checkPortfolioCoverage(
     // and the importer's rule for placing a cwd against the roots.
     const zstd = ctx.zstd !== undefined ? ctx.zstd : nodeZstd();
     const codexRoots = new CodexRootMatcher(roots);
+    const now = ctx.now ?? new Date();
     for (const { file, encoding } of codexFiles) {
-      await tally.add(
-        file,
-        "codex",
-        (f) => codexRolloutCwd(f, encoding, zstd),
-        true,
-        (cwd) => codexRoots.place(cwd),
-      );
+      const meta = await inspectRollout(file, encoding, zstd);
+      const cwd = codexRolloutCwd(meta);
+      const placement =
+        typeof cwd === "string" ? await codexRoots.place(cwd) : { kind: "outside" as const };
+      const recent = meta.status === "ok" && isRecent(meta.startedAtMs, now);
+      tally.add(cwd, "codex", true, () => placement, recent);
     }
   }
 
-  return tally.finish(absentTrees, inertWorkspaces);
+  return tally.finish(absentTrees, inertWorkspaces, new NearWorkspaceJudge(shapeOptions(ctx)));
+}
+
+/**
+ * How many Codex sessions started in the last seven days near a basou workspace
+ * match no registered workspace's source roots, for the line `basou orient` and
+ * the session-start hook show. The same rules as {@link checkPortfolioCoverage}
+ * and the rows it marks, over the date folders the window can reach rather than
+ * the whole tree: a rollout filed more than a day off the time it records is
+ * marked there and not counted here. The two numbers are not promised to agree
+ * in any case: the report's rows are directories, and count older sessions and
+ * Claude Code's with them.
+ *
+ * `null` when it cannot be told: there is no registry, or it cannot be read.
+ * Then no workspace is known to be registered, and the report the line points
+ * at does not run either. A rollout that cannot be read, or that carries no
+ * time, is not counted. Reads only; prints nothing.
+ */
+export async function countRecentNearWorkspaces(ctx: CoverageContext = {}): Promise<number | null> {
+  let workspaces: { repoRoot: string }[];
+  try {
+    const registered = await loadPortfolioConfig(ctx.portfolioConfigPath);
+    workspaces = registered.map(({ path }) => ({ repoRoot: resolve(path) }));
+  } catch {
+    return null;
+  }
+  const now = ctx.now ?? new Date();
+  const zstd = ctx.zstd !== undefined ? ctx.zstd : nodeZstd();
+  const sessionsDir = ctx.codexSessionsDir ?? join(homedir(), ".codex", "sessions");
+  const cwds: string[] = [];
+  for (const { file, encoding } of await listRecentCodexRollouts(sessionsDir, now)) {
+    const meta = await inspectRollout(file, encoding, zstd);
+    if (meta.status === "ok" && isRecent(meta.startedAtMs, now)) cwds.push(meta.cwd);
+  }
+  if (cwds.length === 0) return 0;
+
+  const { roots } = await collectDeclaredRoots(workspaces, ctx.portfolioConfigPath);
+  const matcher = new CodexRootMatcher(roots);
+  const judge = new NearWorkspaceJudge(shapeOptions(ctx));
+  let count = 0;
+  for (const cwd of cwds) {
+    const placement = await matcher.place(cwd);
+    if (placement.kind === "root") continue;
+    if (await judge.isNear(cwd, placement.kind === "below")) count += 1;
+  }
+  return count;
 }
 
 /**
@@ -226,7 +312,7 @@ export async function checkPortfolioCoverage(
  * instead, because registration by itself captures nothing.
  */
 async function collectDeclaredRoots(
-  workspaces: ReadonlyArray<WorkspaceEntry>,
+  workspaces: ReadonlyArray<Pick<WorkspaceEntry, "repoRoot">>,
   portfolioConfigPath: string | undefined,
 ): Promise<{ roots: Set<string>; inertWorkspaces: InertWorkspace[] }> {
   const roots = new Set<string>();
@@ -275,6 +361,8 @@ class Tally {
       declaredRoot: string | undefined;
       logs: number;
       sources: Set<CoverageSource>;
+      /** Whether a Codex session among them started in the last seven days. */
+      recent: boolean;
     }
   >();
   private attributed = 0;
@@ -282,26 +370,23 @@ class Tally {
   private unplaceable = 0;
   private unreadable = 0;
 
-  constructor(private readonly declaredRoots: Set<string>) {}
-
   /**
-   * Record one source log. `listedByImport` is whether the importer would even
-   * read this file (the Claude directory guard); a cwd match on a file import
-   * never lists is not capture. `place` is the importer's rule for where a cwd
-   * stands against the roots; absent, the cwd must equal a root (the Claude
-   * Code import's rule).
+   * Record one source log by its cwd: `null` when the file could not be read,
+   * `undefined` when it was but carries no cwd the importer could use.
+   * `listedByImport` is whether the importer would even read this file (the
+   * Claude directory guard); a cwd match on a file import never lists is not
+   * capture. `place` is that importer's rule for where a cwd stands against
+   * the roots. `recent` is whether it is a Codex session of the last seven
+   * days.
    */
-  async add(
-    file: string,
+  add(
+    cwd: string | undefined | null,
     source: CoverageSource,
-    readCwd: (file: string) => Promise<string | undefined | null>,
     listedByImport: boolean,
-    place?: (cwd: string) => Promise<RootPlacement>,
-  ): Promise<void> {
+    place: (cwd: string) => RootPlacement,
+    recent = false,
+  ): void {
     this.scanned++;
-    // `null` = the file could not be read; `undefined` = read fine, but carries
-    // no cwd the importer could use.
-    const cwd = await readCwd(file);
     if (cwd === null) {
       this.unreadable++;
       return;
@@ -310,8 +395,7 @@ class Tally {
       this.unplaceable++;
       return;
     }
-    const placement =
-      place !== undefined ? await place(cwd) : exactPlacement(cwd, this.declaredRoots);
+    const placement = place(cwd);
     const declared = placement.kind === "root";
     if (declared && listedByImport) {
       this.attributed++;
@@ -326,30 +410,40 @@ class Tally {
     const key = JSON.stringify([cwd, kind, declaredRoot ?? null]);
     const group = this.groups.get(key);
     if (group === undefined) {
-      this.groups.set(key, { cwd, kind, declaredRoot, logs: 1, sources: new Set([source]) });
+      const sources = new Set([source]);
+      this.groups.set(key, { cwd, kind, declaredRoot, logs: 1, sources, recent });
     } else {
       group.logs++;
       group.sources.add(source);
+      group.recent ||= recent;
     }
   }
 
-  finish(absentTrees: string[], inertWorkspaces: InertWorkspace[]): CoverageResult {
+  async finish(
+    absentTrees: string[],
+    inertWorkspaces: InertWorkspace[],
+    judge: NearWorkspaceJudge,
+  ): Promise<CoverageResult> {
     const groups: UnattributedGroup[] = [];
-    for (const { cwd, kind, declaredRoot, logs, sources } of this.groups.values()) {
+    for (const { cwd, kind, declaredRoot, logs, sources, recent } of this.groups.values()) {
+      const recentNear = recent && (await judge.isNear(cwd, kind === "below_declared_root"));
       groups.push({
         cwd,
         logs,
         sources: [...sources].sort(),
         kind,
         ...(declaredRoot !== undefined ? { declaredRoot } : {}),
+        ...(recentNear ? { recentNear } : {}),
+        ...((await isGone(cwd)) ? { gone: true as const } : {}),
       });
     }
-    // The two kinds that name a declared root come first (a declaration is in
-    // place and provenance is still dropped), then by size, then by cwd and
-    // enclosing root so the report is deterministic.
+    // The marked groups come first, then the two kinds that name a declared
+    // root (a declaration is in place and provenance is still dropped), then by
+    // size, then by cwd and enclosing root so the report is deterministic.
     const rank = (k: UnattributedKind): number =>
       k === "dir_not_listed" ? 0 : k === "below_declared_root" ? 1 : 2;
     groups.sort((a, b) => {
+      if (a.recentNear !== b.recentNear) return a.recentNear === true ? -1 : 1;
       if (a.kind !== b.kind) return rank(a.kind) - rank(b.kind);
       if (a.logs !== b.logs) return b.logs - a.logs;
       if (a.cwd !== b.cwd) return a.cwd < b.cwd ? -1 : 1;
@@ -381,6 +475,22 @@ function exactPlacement(cwd: string, roots: Set<string>): RootPlacement {
     if (cwd.startsWith(root.endsWith("/") ? root : `${root}/`)) return { kind: "below", root };
   }
   return { kind: "outside" };
+}
+
+/**
+ * Whether a recorded cwd names nothing on this machine any more. Only an
+ * absolute path is asked about (a relative one names nothing without the
+ * directory it was relative to), and only a plain "not there" counts: a path
+ * this process may not look at may well exist.
+ */
+async function isGone(cwd: string): Promise<boolean> {
+  if (!isAbsolute(cwd)) return false;
+  try {
+    await stat(cwd);
+    return false;
+  } catch (error: unknown) {
+    return findErrorCode(error, "ENOENT") || findErrorCode(error, "ENOTDIR");
+  }
 }
 
 /** Whether `entry` is a directory, following a symlink the importer would follow. */
@@ -435,9 +545,7 @@ async function listClaudeTranscripts(projectsRoot: string): Promise<string[] | u
  * compressed, one file per rollout as the importer lists them; or undefined
  * when the tree is absent.
  */
-async function listCodexRollouts(
-  sessionsRoot: string,
-): Promise<Array<{ file: string; encoding: RolloutEncoding }> | undefined> {
+async function listCodexRollouts(sessionsRoot: string): Promise<ListedRollout[] | undefined> {
   const found: string[] = [];
   const walk = async (dir: string): Promise<void> => {
     let entries: Dirent[];
@@ -460,10 +568,49 @@ async function listCodexRollouts(
     return undefined;
   }
   await walk(sessionsRoot);
-  return onePerRollout(found.sort()).map((file) => ({
+  return listed(found);
+}
+
+type ListedRollout = { file: string; encoding: RolloutEncoding };
+
+/** One entry per rollout, in a stable order. */
+function listed(files: string[]): ListedRollout[] {
+  return onePerRollout(files.sort()).map((file) => ({
     file,
     encoding: rolloutEncoding(basename(file)) as RolloutEncoding,
   }));
+}
+
+/**
+ * The rollouts that can have started in the seven days before `now`. Codex
+ * files a rollout under the date it started (`YYYY/MM/DD`) on the machine's
+ * clock, whose date is within a day of the UTC one, so a day is added on each
+ * side of the window; the caller still judges each by the time it records. A
+ * linked date folder is not followed, as the importer does not follow one.
+ */
+async function listRecentCodexRollouts(sessionsRoot: string, now: Date): Promise<ListedRollout[]> {
+  const day = 24 * 60 * 60 * 1000;
+  const found: string[] = [];
+  const last = now.getTime() + day;
+  for (let at = now.getTime() - RECENT_WINDOW_MS - day; at <= last; at += day) {
+    let dir = sessionsRoot;
+    let entries: Dirent[];
+    try {
+      for (const part of new Date(at).toISOString().slice(0, 10).split("-")) {
+        dir = join(dir, part);
+        if (!(await lstat(dir)).isDirectory()) throw new Error("Not a directory");
+      }
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue; // no session that day, linked, or unreadable
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && rolloutEncoding(entry.name) !== undefined) {
+        found.push(join(dir, entry.name));
+      }
+    }
+  }
+  return listed(found);
 }
 
 /**
@@ -502,7 +649,7 @@ async function claudeTranscriptCwd(file: string): Promise<string | undefined | n
 }
 
 /**
- * A Codex rollout's cwd, read through the importer's own {@link inspectRollout}
+ * A Codex rollout's cwd, as the importer's own {@link inspectRollout} reads it,
  * so the guard is identical: the FIRST non-empty record must be a `session_meta`
  * carrying a non-empty `id` and `cwd`. Anything else is a rollout the Codex
  * import never treats as a candidate, and is reported as unplaceable rather
@@ -510,12 +657,7 @@ async function claudeTranscriptCwd(file: string): Promise<string | undefined | n
  * rollout that could not be read (a compressed one included, when this
  * Node.js has no zstd) is `null`: the import cannot place it either.
  */
-async function codexRolloutCwd(
-  file: string,
-  encoding: RolloutEncoding,
-  zstd: ZstdApi | null,
-): Promise<string | undefined | null> {
-  const meta = await inspectRollout(file, encoding, zstd);
+function codexRolloutCwd(meta: RolloutInspection): string | undefined | null {
   if (meta.status === "unreadable") return null;
   return meta.status === "ok" ? meta.cwd : undefined;
 }
@@ -529,6 +671,10 @@ const GROUP_LIST_CAP = 10;
  * remedy line already covers it.
  */
 function groupNote(group: UnattributedGroup): string {
+  return `${group.gone === true ? " (no longer exists)" : ""}${kindNote(group)}`;
+}
+
+function kindNote(group: UnattributedGroup): string {
   if (group.kind === "below_declared_root") {
     return ` — inside declared root ${displayPath(group.declaredRoot ?? "")}, and the recorded cwd must BE a source root`;
   }
@@ -581,7 +727,10 @@ export function formatCoverageReport(result: CoverageResult): string[] {
     // The cwd is kept as recorded (it is what import compares); only the line
     // printed here passes through the display rule, so an escape sequence in a
     // recorded directory cannot act on the terminal.
-    lines.push(`  ${String(g.logs).padStart(4)}  ${displayPath(g.cwd)} (${via})${groupNote(g)}`);
+    const mark = g.recentNear === true ? "*" : " ";
+    lines.push(
+      `${mark} ${String(g.logs).padStart(4)}  ${displayPath(g.cwd)} (${via})${groupNote(g)}`,
+    );
   }
   const rest = result.groups.length - GROUP_LIST_CAP;
   if (rest > 0) {
@@ -593,6 +742,11 @@ export function formatCoverageReport(result: CoverageResult): string[] {
   if (result.unplaceable > 0) {
     lines.push(
       `  ${String(result.unplaceable).padStart(4)}  (no directory to name: the log records no cwd import can use, so import drops it)`,
+    );
+  }
+  if (result.groups.some((g) => g.recentNear === true)) {
+    lines.push(
+      "* A Codex session started there in the last 7 days, near a basou workspace: these are the ones `basou orient` counts, and the likeliest to be missing by mistake. A row counts every log of its directory, older ones and Claude Code's included.",
     );
   }
   if (result.groups.some((g) => g.kind === "below_declared_root")) {

@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { basouPaths } from "@basou/core";
+import { basouPaths, viewStrings } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   describeForeignWorkspaceLines,
@@ -188,6 +188,24 @@ describe("findNamedPositionLines", () => {
       check,
     );
     expect(report?.lines).toEqual([3]);
+  });
+
+  it("passes over the uncaptured count the same way, and not a recorded text shaped like it", async () => {
+    await writeFile(
+      configPath,
+      `workspaces:\n  - path: ${selfPath}\n  - path: ${join(dir, "portfolio")}\n`,
+    );
+    const line = viewStrings("en").orientation.nearbyUncaptured(3);
+    const body = ["# Orientation", "> Generated at x", line, line, `${line} Then portfolio.`];
+    const position = {
+      body: body.join("\n"),
+      lineSources: [[], [], [line], [], []],
+      language: "en" as const,
+    };
+    const handed = await preparePositionHandover({ position, selfPath, configPath });
+    if (!handed.checked) throw new Error("registry expected");
+    expect(handed.report?.lines).toEqual([3, 5]);
+    expect(handed.text.split("\n").filter((l) => l === line)).toHaveLength(1);
   });
 
   // What goes out is UTF-8: a lone surrogate half is written as a replacement
