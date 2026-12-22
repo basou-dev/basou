@@ -67,7 +67,7 @@ import { preparePositionHandover } from "../lib/foreign-workspace-warn.js";
 import { DEFAULT_TARGET_PATH as PROTOCOL_TARGET_PATH } from "../lib/protocols-config.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import { SESSION_START_NOTICES, sessionStartNotice } from "../lib/session-start-notice.js";
-import { renderOrientationForRoot } from "./orient.js";
+import { type OrientContext, renderOrientationForRoot } from "./orient.js";
 
 /** Read at most this many trailing bytes of a transcript (keeps the per-turn hook bounded). */
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
@@ -846,6 +846,8 @@ export type HookSessionStartContext = {
   homeDir?: string;
   /** Defaults to `os.tmpdir()`, under which only a registered workspace is spoken for. Injectable for tests. */
   tempDir?: string;
+  /** Codex's native sessions tree. Defaults to `~/.codex/sessions`. Injectable for tests. */
+  codexSessionsDir?: string;
   /**
    * Observe the session's file changes through git. Defaults to
    * {@link observeSessionFromPayload}; tests inject a spy (or a no-op) so a
@@ -881,6 +883,7 @@ export async function renderRegisteredWorkspacePosition(
   cwd: string,
   portfolioConfigPath: string = defaultPortfolioConfigPath(),
   prepare: typeof preparePositionHandover = preparePositionHandover,
+  overrides: Pick<OrientContext, "tempDir" | "codexSessionsDir"> = {},
 ): Promise<{ body: string }> {
   const root = await resolveBasouRootForCommand(cwd, "hook session-start", {
     portfolioConfigPath,
@@ -889,7 +892,12 @@ export async function renderRegisteredWorkspacePosition(
   if (!(await isRegisteredWorkspace(root, portfolioConfigPath))) {
     throw new Error("The workspace is not registered in the portfolio; the hook stays silent.");
   }
-  const rendered = await renderOrientationForRoot(root, {}, { cwd }, { write: false });
+  const rendered = await renderOrientationForRoot(
+    root,
+    {},
+    { ...overrides, cwd, portfolioConfigPath },
+    { write: false },
+  );
   // Second gate, on the CONTENT. The position is assembled from recorded paths
   // and captured decisions, and either can carry another registered
   // workspace's name. Nobody reads a hook's stderr, and its stdout is about to
@@ -929,13 +937,16 @@ export async function renderRegisteredWorkspacePosition(
  */
 export async function renderSessionStart(
   cwd: string,
-  opts: FolderShapeOptions = {},
+  opts: FolderShapeOptions & Pick<OrientContext, "codexSessionsDir"> = {},
 ): Promise<{ body: string }> {
   const { shape, registry } = await classifyFolder(cwd, opts);
   if (shape.kind === "placeholder") return { body: "" };
   if (registry === "unreadable") return { body: SESSION_START_NOTICES.registryUnreadable };
   if (shape.kind === "registered") {
-    return await renderRegisteredWorkspacePosition(cwd, opts.portfolioConfigPath);
+    return await renderRegisteredWorkspacePosition(cwd, opts.portfolioConfigPath, undefined, {
+      ...(opts.tempDir !== undefined ? { tempDir: opts.tempDir } : {}),
+      ...(opts.codexSessionsDir !== undefined ? { codexSessionsDir: opts.codexSessionsDir } : {}),
+    });
   }
   return { body: sessionStartNotice(shape) ?? "" };
 }
@@ -1000,6 +1011,7 @@ export async function doRunHookSessionStart(ctx: HookSessionStartContext): Promi
           : {}),
         ...(ctx.homeDir !== undefined ? { homeDir: ctx.homeDir } : {}),
         ...(ctx.tempDir !== undefined ? { tempDir: ctx.tempDir } : {}),
+        ...(ctx.codexSessionsDir !== undefined ? { codexSessionsDir: ctx.codexSessionsDir } : {}),
       }));
 
   const raw = await readStdin();

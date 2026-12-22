@@ -202,6 +202,21 @@ describe("inspectRollout", () => {
     });
   });
 
+  it("reads when the session started: the record's time, or else the one inside it", async () => {
+    const file = join(dir, "rollout-a.jsonl");
+    const at = async (record: unknown, inside: unknown) => {
+      const payload = { id: "s-1", cwd: "/work/project", timestamp: inside };
+      await writeFile(file, JSON.stringify({ type: "session_meta", timestamp: record, payload }));
+      const meta = await inspectRollout(file, "plain", null);
+      return meta.status === "ok" ? meta.startedAtMs : meta.status;
+    };
+    expect(await at("2026-05-08T01:00:00.000Z", "2026-05-08T02:00:00.000Z")).toBe(
+      Date.UTC(2026, 4, 8, 1),
+    );
+    expect(await at(undefined, "2026-05-08T02:00:00.000Z")).toBe(Date.UTC(2026, 4, 8, 2));
+    expect(await at("not a time", 7)).toBeUndefined();
+  });
+
   it("reads a first record with no trailing newline", async () => {
     const file = join(dir, "rollout-a.jsonl");
     await writeFile(file, meta());

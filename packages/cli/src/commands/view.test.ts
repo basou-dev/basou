@@ -893,6 +893,49 @@ describe("basou view safety preflight", () => {
     }
   });
 
+  it("--check marks a directory near a workspace with a Codex session of the last seven days", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "basou-pf-near-")));
+    // The fixture is under the OS temporary directory, which is left out.
+    vi.stubEnv("TMPDIR", join(root, "no-temp"));
+    const [ws, other] = [join(root, "ws"), join(root, "other")];
+    for (const dir of [ws, other]) await execFileAsync("git", ["init", "-q", dir], { env: ENV });
+    await initWorkspaceAt(ws, WS_ID_A, "ws");
+    await initWorkspaceAt(other, WS_ID_B, "other");
+    const config = join(root, "portfolio.yaml");
+    await writeFile(config, `workspaces:\n  - path: ${ws}\n`);
+    const dir = join(getCodexRoot(), "2026", "09", "07");
+    await mkdir(dir, { recursive: true });
+    const timestamp = "2026-09-07T00:00:00.000Z";
+    const meta = { type: "session_meta", timestamp, payload: { id: "cx", cwd: other } };
+    await writeFile(join(dir, "rollout-cx.jsonl"), `${JSON.stringify(meta)}\n`);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    const at = async (now: string) => {
+      logs.length = 0;
+      await doRunView(
+        { port: 0, portfolio: true, check: true },
+        {
+          cwd: root,
+          openBrowser: () => {},
+          portfolioConfigPath: config,
+          nowProvider: () => new Date(now),
+          ...hermeticLogRoots(),
+        },
+      );
+      return logs.filter((l) => l.includes(`${other} (codex)`));
+    };
+    try {
+      expect(await at("2026-09-14T00:00:00.000Z")).toEqual([`*    1  ${other} (codex)`]);
+      expect(await at("2026-09-14T00:00:00.001Z")).toEqual([`     1  ${other} (codex)`]);
+    } finally {
+      vi.unstubAllEnvs();
+      process.exitCode = 0;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("--check omits capture coverage for ad-hoc --workspace paths", async () => {
     // `--workspace` REPLACES the registry, so a registry-wide claim would be
     // false there: every other registered workspace's logs would be reported as

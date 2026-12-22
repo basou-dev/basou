@@ -344,6 +344,13 @@ sessions)`, `## What is in flight` (structured facts), `## Where you are
 heading`, `## Is this current` (capture freshness / coverage) — localized per
 §10.0.
 
+**Codex sessions no workspace imports.** `## Is this current` says, under its
+verdict, how many Codex sessions of the last seven days started near a basou
+workspace and match no registered workspace's source roots, when there are any
+([what counts](cli-commands.md#153-portfolio-mode-cross-workspace-orientation)).
+It is about the whole machine, not this workspace. `basou orient` and the
+SessionStart hook show it; the file as `basou refresh` writes it does not.
+
 **Open tracks lead the forward section.** `## Where you are heading` opens
 with `### Open tracks (shown until closed) (N)` when any track is open. The
 tracks are chosen and ordered as in `handoff.md` (§10.3), newest first; when
@@ -381,7 +388,13 @@ spare, because the limit is internal to the tool and can move.
   another section. The lines a section always carries —
   headings and counts, the latest session and decision with their notes, the
   newest recent session, the recorded next step, the freshness verdict — are
-  kept whatever the share.
+  kept whatever the share, but for one: in "Is this current", the note that
+  freshness is judged on this host only is left out when it does not fit beside
+  the count of recent Codex sessions no workspace imports. In English that is
+  when the verdict is that the capture is current, or that sessions need a
+  re-import; in Japanese both always fit. The `> hosts:` line at the top still
+  names the hosts merged in, and a verdict that calls the capture current says
+  "on this host".
 - **Recorded texts are cut to a length**: session labels, decision, track and
   task titles, and an approval's kind and reason to 200 code units; host labels
   to 40; the recorded next step in the forward section to 1,000. A list shows

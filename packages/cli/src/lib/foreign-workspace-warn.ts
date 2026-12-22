@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import {
   type BasouPaths,
   isPositionBoardLine,
+  isPositionNearbyLine,
   loadPortfolioConfig,
   PortfolioConfigMissingError,
   readMarkdownFile,
@@ -130,17 +131,26 @@ function asWritten(text: string): string {
 }
 
 /**
- * Scan a position as written. The progress-board line is basou's own words
- * around a date and a version; blanked, not dropped, so the line numbers stay
- * the text's. `isExempt` says which board-shaped lines may be passed over:
- * by default all of them (the file alone cannot tell more), and for a
- * rendered position only those made from no recorded text -- a line made from
- * a session's label can be shaped like the board line too.
+ * Whether a line is shaped like one of the two the scan passes over: the
+ * progress-board line (basou's own words around a date and a version) and the
+ * count of uncaptured Codex sessions (the same around a number).
+ */
+function isFixedLine(line: string): boolean {
+  return isPositionBoardLine(line) || isPositionNearbyLine(line);
+}
+
+/**
+ * Scan a position as written, but for the lines of basou's own words
+ * ({@link isFixedLine}); blanked, not dropped, so the line numbers stay the
+ * text's. `isExempt` says which lines of that shape may be passed over: by
+ * default all of them (the file alone cannot tell more), and for a rendered
+ * position only those made from no recorded text -- a line made from a
+ * session's label can be shaped like the board line too.
  */
 function scanPositionText(
   check: ForeignNameCheck,
   text: string,
-  isExempt: (line: string, index: number) => boolean = isPositionBoardLine,
+  isExempt: (line: string, index: number) => boolean = isFixedLine,
 ): ForeignWorkspaceHit[] {
   return check.scan(
     asWritten(text)
@@ -208,7 +218,7 @@ export function findNamedPositionLines(
     }
   });
   const isExempt = (line: string, index: number): boolean =>
-    isPositionBoardLine(line) && (position.lineSources[index]?.length ?? 0) === 0;
+    isFixedLine(line) && (position.lineSources[index]?.length ?? 0) === 0;
   for (const hit of scanPositionText(check, position.body, isExempt)) {
     workspaces.add(hit.workspacePath);
     for (const line of hit.lines) named.add(line);
@@ -274,13 +284,13 @@ export async function preparePositionHandover(args: {
   const report = findNamedPositionLines(args.position, check);
   if (report === null) return { checked: true, text: args.position.body, report: null };
   const withheld = new Set(report.lines.map((line) => line - 1));
-  // The board line, by its text, is the one line the last scan may pass over.
+  // The last scan may pass over the lines the first one did, by their text.
   const bodyLines = args.position.body.split("\n");
-  const boardLines = new Set(
+  const fixedLines = new Set(
     bodyLines.filter(
       (line, index) =>
         !withheld.has(index) &&
-        isPositionBoardLine(line) &&
+        isFixedLine(line) &&
         (args.position.lineSources[index]?.length ?? 0) === 0,
     ),
   );
@@ -294,7 +304,7 @@ export async function preparePositionHandover(args: {
   } catch (error: unknown) {
     throw new PositionWithholdError(report, { cause: error });
   }
-  if (scanPositionText(check, text, (line) => boardLines.has(line)).length > 0) {
+  if (scanPositionText(check, text, (line) => fixedLines.has(line)).length > 0) {
     throw new PositionWithholdError(report);
   }
   return { checked: true, text, report };

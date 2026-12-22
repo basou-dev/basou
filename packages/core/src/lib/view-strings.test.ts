@@ -8,6 +8,7 @@ import { createManifest, writeManifest } from "../storage/manifest.js";
 import {
   boardPageStrings,
   isPositionBoardLine,
+  isPositionNearbyLine,
   presetStrings,
   resolveAnchorContentLanguage,
   resolveRepoContentLanguage,
@@ -270,6 +271,24 @@ describe("presetStrings", () => {
         expect(line.length).toBeGreaterThan(0);
       }
     }
+  });
+});
+
+describe("isPositionNearbyLine", () => {
+  it("knows the line on uncaptured Codex sessions, to the letter, in either language", () => {
+    for (const lang of ["en", "ja"] as const) {
+      for (const n of [1, 7, 12, 9_999]) {
+        const line = viewStrings(lang).orientation.nearbyUncaptured(n);
+        const digits = new RegExp(`${n}(?= (?:Codex|本))`);
+        expect(line).toMatch(digits);
+        expect(isPositionNearbyLine(line)).toBe(true);
+        for (const other of [`- ${line}`, `${line} and more`, line.replace(digits, "0x1")]) {
+          expect(isPositionNearbyLine(other)).toBe(false);
+        }
+      }
+    }
+    expect(isPositionNearbyLine("")).toBe(false);
+    expect(isPositionNearbyLine("⚠️ 3 Codex session(s) of a project")).toBe(false);
   });
 });
 

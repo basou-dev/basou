@@ -29,6 +29,7 @@ import {
   readSessionObservation,
   renderProtocolStamp,
   STOP_HOOK_TIMEOUT_SECONDS,
+  viewStrings,
   writeManifest,
   writeYamlFile,
 } from "@basou/core";
@@ -1644,6 +1645,8 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
   // placeholder; point that elsewhere unless a test is about it.
   async function fire(cwd: string, tempDir = join(dir, "no-temp")): Promise<string> {
     let out = "";
+    // Codex's own sessions tree, moved into the fixture.
+    const codexSessionsDir = join(dir, "codex-sessions");
     await doRunHookSessionStart({
       readStdin: async () => JSON.stringify({ session_id: "s", cwd, source: "startup" }),
       write: (t) => {
@@ -1651,6 +1654,7 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
       },
       portfolioConfigPath: portfolioPath,
       tempDir,
+      codexSessionsDir,
       observe: async () => {},
     });
     return out;
@@ -1662,6 +1666,20 @@ describe("hook session-start against a real workspace (allowlist, no write)", ()
     expect(out).toContain("# Orientation");
     expect(out.endsWith("\n")).toBe(true);
     await expect(access(basouPaths(repo).files.orientation)).rejects.toThrow();
+  });
+
+  it("hands over the count of recent Codex sessions near a workspace that none imports", async () => {
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    const other = join(dir, "other");
+    await execFileAsync("git", ["init", "-q", other], { env: ENV });
+    await ensureBasouDirectory(other);
+    const timestamp = new Date(Date.now() - 60_000).toISOString();
+    const day = join(dir, "codex-sessions", ...timestamp.slice(0, 10).split("-"));
+    await mkdir(day, { recursive: true });
+    const meta = { type: "session_meta", timestamp, payload: { id: "near", cwd: other } };
+    await writeFile(join(day, "rollout-near.jsonl"), `${JSON.stringify(meta)}\n`);
+    const out = await fire(repo);
+    expect(out.split("\n")).toContain(viewStrings("en").orientation.nearbyUncaptured(1));
   });
 
   /** Every file under the store, with its size: what an unwritten store keeps. */

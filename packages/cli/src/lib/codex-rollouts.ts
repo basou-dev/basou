@@ -319,7 +319,18 @@ function isInside(path: string, dir: string): boolean {
 
 /** What a rollout's first record says, or why it says nothing usable. */
 export type RolloutInspection =
-  | { status: "ok"; id: string; cwd: string; cliVersion?: string }
+  | {
+      status: "ok";
+      id: string;
+      cwd: string;
+      cliVersion?: string;
+      /**
+       * When the session started, in epoch milliseconds: the time of the
+       * `session_meta` record, or the one inside it. Left out when neither is
+       * a time.
+       */
+      startedAtMs?: number;
+    }
   /** Read, but its first record is not a `session_meta` with an id and a cwd. */
   | { status: "unrecognized" }
   /** Not read: gone, refused, or compressed and not decompressible here (or cut short). */
@@ -366,9 +377,20 @@ export async function inspectRollout(
   const { id, cwd, cli_version: cliVersion } = payload;
   if (typeof id !== "string" || id.length === 0) return { status: "unrecognized" };
   if (typeof cwd !== "string" || cwd.length === 0) return { status: "unrecognized" };
-  return typeof cliVersion === "string" && cliVersion.length > 0
-    ? { status: "ok", id, cwd, cliVersion }
-    : { status: "ok", id, cwd };
+  const startedAtMs = timeOf(parsed.timestamp) ?? timeOf(payload.timestamp);
+  return {
+    status: "ok",
+    id,
+    cwd,
+    ...(typeof cliVersion === "string" && cliVersion.length > 0 ? { cliVersion } : {}),
+    ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+  };
+}
+
+function timeOf(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 /**

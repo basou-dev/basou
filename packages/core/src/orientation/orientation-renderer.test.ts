@@ -3181,6 +3181,19 @@ describe("orientation budget", () => {
       expect(lines).toContain(t.orientation.suspectSessionsHeading(30));
       expect(result.body).toContain(t.orientation.bannerUnverifiable(3));
 
+      // The count of uncaptured Codex sessions on top still fits.
+      const withCount = await renderOrientation({
+        paths,
+        nowIso: NOW,
+        language: lang,
+        federatedRoots,
+        staleness: { newSessions: 4, updatedSessions: 2, unverifiableSessions: 3 },
+        board: { lastRecordAt: at(48), axisVersion: 4 },
+        nearbyUncaptured: 9_999,
+      });
+      expect(asFile(withCount.body).length).toBeLessThanOrEqual(ORIENTATION_BODY_BUDGET);
+      expect(withCount.body).toContain(t.orientation.nearbyUncaptured(9_999));
+
       // Nothing planned is listed, and every list says how much it left out.
       for (let n = 30; n < 150; n++) expect(result.body).not.toContain(`task ${n} word`);
       expect(result.body).toContain("task 0 word");
@@ -3306,6 +3319,108 @@ describe("orientation budget", () => {
       expect(forward).toContain(`: ${recorded} [session `);
     });
   }
+
+  // The section's always-carried lines, in every state of the verdict, with and
+  // without other hosts, and the count of uncaptured Codex sessions on top.
+  for (const lang of ["en", "ja"] as const) {
+    it(`the currency section holds the uncaptured count within its share, in every state (${lang})`, async () => {
+      const t = viewStrings(lang).orientation;
+      const near = t.nearbyUncaptured(9_999);
+      const laptop = await setupSeparatePaths();
+      const sessionAt = { status: "completed", startedAt: at(24 * 999 + 23), endedAt: at(1) };
+      await placeSession(laptop, { id: SES(b32(900)), ...sessionAt });
+      const many = 9_999;
+      const probes = {
+        unprobed: null,
+        current: { newSessions: 0, updatedSessions: 0 },
+        stale: { newSessions: many, updatedSessions: many },
+        updated: { newSessions: 0, updatedSessions: many },
+        unverifiable: { newSessions: 0, updatedSessions: 0, unverifiableSessions: many },
+      };
+      const noteLeftOut: string[] = [];
+      for (const store of ["empty", "sound", "suspect"] as const) {
+        const paths = await setupSeparatePaths();
+        if (store !== "empty") {
+          await placeSession(paths, { id: SES(b32(901)), source: "import", ...sessionAt });
+        }
+        if (store === "suspect") {
+          await placeSession(paths, { id: SES(b32(902)), status: "running", startedAt: at(900) });
+        }
+        for (const [state, staleness] of Object.entries(probes)) {
+          for (const hosts of [false, true]) {
+            const { body } = await renderOrientation({
+              paths,
+              nowIso: NOW,
+              language: lang,
+              staleness,
+              nearbyUncaptured: many,
+              federatedRoots: hosts ? [{ paths: laptop, host: "laptop" }] : [],
+            });
+            const name = `${store}/${state}/${hosts}`;
+            const section = body.slice(body.indexOf(t.headingCurrency));
+            expect(section.length + 1, name).toBeLessThanOrEqual(
+              ORIENTATION_SECTION_BUDGET.currency,
+            );
+            const lines = section.split("\n");
+            // A paragraph of its own under the verdict, which is never cut.
+            expect(lines[lines.indexOf(near) - 1], name).toBe("");
+            expect(lines.indexOf(near), name).toBeGreaterThan(2);
+            if (!hosts) expect(section, name).not.toContain(t.federatedFreshnessNote);
+            else if (!section.endsWith(`\n\n${t.federatedFreshnessNote}`)) noteLeftOut.push(name);
+            // Without the count, the note always has its room.
+            if (hosts) {
+              const without = await renderOrientation({
+                paths,
+                nowIso: NOW,
+                language: lang,
+                staleness,
+                nearbyUncaptured: 0,
+                federatedRoots: [{ paths: laptop, host: "laptop" }],
+              });
+              expect(without.body.endsWith(t.federatedFreshnessNote), name).toBe(true);
+              // What the note is about is said at the top either way.
+              expect(body, name).toContain("> hosts: local, laptop");
+            }
+          }
+        }
+      }
+      expect(noteLeftOut).toEqual(
+        lang === "ja"
+          ? []
+          : [
+              "empty/current/true",
+              "empty/unverifiable/true",
+              "sound/current/true",
+              "sound/unverifiable/true",
+              "suspect/current/true",
+              "suspect/unverifiable/true",
+            ],
+      );
+    });
+  }
+
+  it("shows the uncaptured count only above zero, made from no recorded text", async () => {
+    const paths = await setupSeparatePaths();
+    const t = viewStrings("en").orientation;
+    for (const nearbyUncaptured of [undefined, null, 0]) {
+      const { body } = await renderOrientation({
+        paths,
+        nowIso: NOW,
+        language: "en",
+        ...(nearbyUncaptured !== undefined ? { nearbyUncaptured } : {}),
+      });
+      expect(body).not.toContain("near a basou workspace");
+    }
+    const { body, lineSources } = await renderOrientation({
+      paths,
+      nowIso: NOW,
+      language: "en",
+      nearbyUncaptured: 3,
+    });
+    const index = body.split("\n").indexOf(t.nearbyUncaptured(3));
+    expect(index).toBeGreaterThan(0);
+    expect(lineSources[index]).toEqual([]);
+  });
 
   it("counts planned tasks and lists only the ones in progress", async () => {
     const paths = await setupSeparatePaths();
