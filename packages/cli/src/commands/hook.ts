@@ -381,7 +381,11 @@ whether Codex has trusted it.
 
 Codex runs the hook when a session starts and passes the session's cwd on stdin.
 basou resolves the workspace from that cwd (a member repo resolves to its
-planning master, a workspace view to its master) and prints the workspace's
+planning master, a workspace view to its master, and a folder outside git that
+a registered workspace declares as a source root to that workspace, when only
+that workspace declares it and it directly holds that workspace or a member
+repository it declares; 'basou view --portfolio --check' notes each declared
+folder that does not resolve, and why) and prints the workspace's
 current position — the same text as 'basou orient' — which Codex adds to that
 session's context as developer text. The position is computed at that moment
 from that cwd and stored nowhere: a Codex opened in another workspace gets that
@@ -664,7 +668,10 @@ async function codexSessionFromPayload(
   const configPath = portfolioConfigPath ?? defaultPortfolioConfigPath();
   let root: string;
   try {
-    root = await resolveBasouRootForCommand(cwd, "hook stop", { portfolioConfigPath: configPath });
+    root = await resolveBasouRootForCommand(cwd, "hook stop", {
+      portfolioConfigPath: configPath,
+      quiet: true,
+    });
   } catch {
     return null;
   }
@@ -839,8 +846,9 @@ export type HookSessionStartContext = {
  * checked-in "next step" into developer context the model trusts more than the
  * repository's own AGENTS.md. So the hook speaks only for a workspace the
  * operator has registered in `~/.basou/portfolio.yaml`: the resolved root (a
- * member repo resolves to its planning master, a view to its master) must be
- * one of the registered paths. That file is the operator's own allowlist, and
+ * member repo resolves to its planning master, a view to its master, a declared
+ * folder outside git to the workspace that declares it) must be one of the
+ * registered paths. That file is the operator's own allowlist, and
  * nothing inside a repository can add to it. An unregistered workspace — a
  * clone, or a greenfield `basou init` not yet registered — gets silence.
  *
@@ -857,6 +865,7 @@ export async function renderRegisteredWorkspacePosition(
 ): Promise<{ body: string }> {
   const root = await resolveBasouRootForCommand(cwd, "hook session-start", {
     portfolioConfigPath,
+    quiet: true,
   });
   if (!(await isRegisteredWorkspace(root, portfolioConfigPath))) {
     throw new Error("The workspace is not registered in the portfolio; the hook stays silent.");
@@ -928,8 +937,8 @@ export async function runHookSessionStart(ctx: HookSessionStartContext = {}): Pr
  * Read the SessionStart payload, take its `cwd`, and print that workspace's
  * position, with the lines that name another registered workspace withheld.
  * Silent — by returning, not by printing — when the payload has no usable
- * `cwd`, when the cwd is not inside a git repo (the desktop app opens a
- * placeholder thread at `/` before a folder is chosen), when the repo is not a
+ * `cwd`, when the cwd resolves to no workspace (outside git, the desktop app
+ * opens a placeholder thread at `/` before a folder is chosen), when the repo is not a
  * basou workspace, when the workspace is not registered in the operator's
  * portfolio, or when the position could not be filtered: none of those is an
  * error the session should hear about. The output is plain text; Codex, and
@@ -1014,6 +1023,7 @@ async function observeSessionFromPayload(
   try {
     root = await resolveBasouRootForCommand(cwd, "hook observe", {
       portfolioConfigPath: configPath,
+      quiet: true,
     });
   } catch {
     return; // not a basou workspace => nothing to observe

@@ -11,8 +11,11 @@ out on disk.
 - A single logical project may still span several sibling repositories;
   `basou import` aggregates their native logs into one workspace via the
   repeatable `--project` flag / `manifest.import.source_roots` (see
-  terminal-and-import.md §14.3). Per-subproject workspaces inside a monorepo
-  remain out of scope.
+  terminal-and-import.md §14.3). A command run in a declared root resolves to
+  the aggregating workspace when the workspace is registered: a member repo
+  without a `.basou/`, and, from `1.9.0`, a declared folder outside git within
+  the limits cli-commands.md states. Per-subproject workspaces inside a
+  monorepo remain out of scope.
 - A session is **bound to a single workspace**. Cross-repository work is
   split across separate sessions, which a multi-root import attributes to
   the aggregating workspace.

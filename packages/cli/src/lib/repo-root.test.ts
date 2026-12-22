@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -99,9 +99,12 @@ describe("resolveMemberToMaster", () => {
       { dir: m2, label: "b" },
     ]);
 
-    await expect(resolveMemberToMaster(member, cfg)).rejects.toThrow(
-      /declared as a source root by 2 portfolio workspaces \(a, b\)/,
+    const rejection = resolveMemberToMaster(member, cfg);
+    await expect(rejection).rejects.toThrow(
+      /declared as a source root by 2 registered workspaces\./,
     );
+    // No other workspace's name: the hooks resolve through here as well.
+    await expect(rejection).rejects.not.toThrow(/\ba\b.*\bb\b/);
   });
 
   it("returns undefined when the portfolio registry is absent", async () => {
@@ -169,7 +172,10 @@ describe("resolveMemberToMaster", () => {
 
     const found = await resolveMemberToMaster(member, cfg);
     expect(found?.root).toBe(await realpath(good));
-    expect(err).toHaveBeenCalledWith(expect.stringContaining("Skipping portfolio workspace 'bad'"));
+    expect(err).toHaveBeenCalledWith(
+      expect.stringContaining("Skipping a registered workspace whose manifest could not be read"),
+    );
+    expect(err).not.toHaveBeenCalledWith(expect.stringContaining("'bad'"));
   });
 
   it("a master with no import.source_roots never claims a separate member", async () => {
@@ -224,7 +230,7 @@ describe("resolveBasouRootForCommand (member → master)", () => {
 
     await expect(
       resolveBasouRootForCommand(member, "orient", { portfolioConfigPath: cfg }),
-    ).rejects.toThrow(/declared as a source root by 2 portfolio workspaces/);
+    ).rejects.toThrow(/declared as a source root by 2 registered workspaces/);
   });
 
   it("returns a storeless member unchanged when no registry exists (preserves downstream init message)", async () => {
@@ -233,6 +239,175 @@ describe("resolveBasouRootForCommand (member → master)", () => {
       portfolioConfigPath: join(parent, "nope.yaml"),
     });
     expect(await realpath(root)).toBe(await realpath(member));
+  });
+});
+
+describe("resolveBasouRootForCommand (declared folder outside git)", () => {
+  let home: string;
+
+  beforeEach(async () => {
+    home = join(parent, "home");
+    await mkdir(home);
+  });
+
+  /** `<parent>/projects`, holding `app` (a master declaring `.`, `..` and `../api`) and `api`. */
+  async function projects(): Promise<{ folder: string; app: string }> {
+    const folder = join(parent, "projects");
+    await mkdir(folder);
+    const app = await master("projects/app", [".", "..", "../api"]);
+    await gitRepo("projects/api");
+    return { folder, app };
+  }
+
+  async function messageOf(cwd: string, cfg: string): Promise<string> {
+    try {
+      await resolveBasouRootForCommand(cwd, "note", { portfolioConfigPath: cfg, homeDir: home });
+    } catch (error: unknown) {
+      return (error as Error).message;
+    }
+    throw new Error("expected a rejection");
+  }
+
+  it("resolves a folder its one registered workspace declares, saying so", async () => {
+    const { folder, app } = await projects();
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const root = await resolveBasouRootForCommand(folder, "note", {
+      portfolioConfigPath: cfg,
+      homeDir: home,
+    });
+    expect(root).toBe(await realpath(app));
+    expect(err).toHaveBeenCalledWith(
+      `Resolved declared source root to ${await realpath(app)} (via portfolio: app).`,
+    );
+  });
+
+  it("resolves it quietly when asked to", async () => {
+    const { folder, app } = await projects();
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await resolveBasouRootForCommand(folder, "hook session-start", {
+      portfolioConfigPath: cfg,
+      homeDir: home,
+      quiet: true,
+    });
+    expect(err).not.toHaveBeenCalled();
+  });
+
+  it("does not resolve a folder that an unregistered workspace declares", async () => {
+    const { folder } = await projects();
+    const unrelated = await master("unrelated", ["."]);
+    const cfg = await portfolio([{ dir: unrelated, label: "unrelated" }]);
+    expect(await messageOf(folder, cfg)).toBe(
+      "Not a git repository. Run 'git init' first, then re-run 'basou note'.",
+    );
+  });
+
+  it("does not resolve a folder below the declared one", async () => {
+    const { folder, app } = await projects();
+    const docs = join(folder, "docs");
+    await mkdir(docs);
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    expect(await messageOf(docs, cfg)).toBe(
+      "Not a git repository. Run 'git init' first, then re-run 'basou note'.",
+    );
+  });
+
+  it("says a declared folder that does not settle is one, instead of advising git init", async () => {
+    const { folder, app } = await projects();
+    const other = await master("projects/other", ["."]);
+    const cfg = await portfolio([
+      { dir: app, label: "app" },
+      { dir: other, label: "other" },
+    ]);
+    const message = await messageOf(folder, cfg);
+    expect(message).toBe(
+      "Not a git repository. A registered basou workspace declares this folder as a source root, but basou does not settle on one workspace here; 'basou view --portfolio --check' says why. Run 'basou note' inside the workspace's repository instead.",
+    );
+    expect(message).not.toContain(parent);
+  });
+
+  it("does not resolve the home directory a workspace declares", async () => {
+    const app = await master("home/app", [".", ".."]);
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    expect(await messageOf(home, cfg)).toContain("does not settle on one workspace here");
+  });
+
+  it("does not use the declaration of a workspace whose manifest is a link", async () => {
+    const { folder, app } = await projects();
+    const manifest = join(app, ".basou", "manifest.yaml");
+    const elsewhere = join(parent, "elsewhere-manifest.yaml");
+    await writeFile(elsewhere, await readFile(manifest, "utf8"), "utf8");
+    await rm(manifest);
+    await symlink(elsewhere, manifest);
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    expect(await messageOf(folder, cfg)).toContain("does not settle on one workspace here");
+  });
+
+  it("leaves a git repository resolving as before", async () => {
+    const { app } = await projects();
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const api = join(parent, "projects", "api");
+    expect(
+      await resolveBasouRootForCommand(api, "note", { portfolioConfigPath: cfg, homeDir: home }),
+    ).toBe(await realpath(app)); // the member, as before
+  });
+
+  it("lets a workspace view take precedence over a declaration", async () => {
+    const { folder, app } = await projects();
+    const linked = await master("linked", ["."]);
+    await symlink(linked, join(folder, "linked-link"));
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      await resolveBasouRootForCommand(folder, "note", { portfolioConfigPath: cfg, homeDir: home }),
+    ).toBe(await realpath(linked));
+  });
+
+  it("does not resolve while another registered workspace's manifest cannot be read, naming none", async () => {
+    const { folder, app } = await projects();
+    const broken = await corruptMaster("broken");
+    const cfg = await portfolio([
+      { dir: app, label: "app" },
+      { dir: broken, label: "secret-name" },
+    ]);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const message = await messageOf(folder, cfg);
+    expect(message).toContain("does not settle on one workspace here");
+    expect(message).not.toContain("secret-name");
+    for (const call of err.mock.calls) expect(String(call[0])).not.toContain("secret-name");
+  });
+
+  it("does not count a declared folder that is not a repository as the member directly inside", async () => {
+    const folder = join(parent, "projects");
+    await mkdir(folder);
+    await mkdir(join(folder, "notes"));
+    const planning = await master("elsewhere/planning", [
+      ".",
+      "../../projects",
+      "../../projects/notes",
+    ]);
+    const cfg = await portfolio([{ dir: planning, label: "planning" }]);
+    expect(await messageOf(folder, cfg)).toContain("does not settle on one workspace here");
+  });
+
+  it("says nothing on stderr about a broken registry when resolving quietly", async () => {
+    const folder = join(parent, "plain");
+    await mkdir(folder);
+    const cfg = join(parent, "broken-portfolio.yaml");
+    await writeFile(cfg, "workspaces: []\n", "utf8");
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      resolveBasouRootForCommand(folder, "hook stop", {
+        portfolioConfigPath: cfg,
+        homeDir: home,
+        quiet: true,
+      }),
+    ).rejects.toThrow("Not a git repository");
+    expect(err).not.toHaveBeenCalled();
   });
 });
 
@@ -294,6 +469,20 @@ describe("resolveRepositoryRootInPlace", () => {
     await expect(resolveRepositoryRootInPlace(broken, "init")).rejects.toThrow(
       /^Git command failed$/,
     );
+  });
+
+  it("does not advise git init in a folder a registered workspace declares", async () => {
+    const folder = join(parent, "projects");
+    await mkdir(folder);
+    const app = await master("projects/app", [".", ".."]);
+    const cfg = await portfolio([{ dir: app, label: "app" }]);
+    for (const commandName of ["init", "exec", "run", "project new"]) {
+      await expect(
+        resolveRepositoryRootInPlace(folder, commandName, { portfolioConfigPath: cfg }),
+      ).rejects.toThrow(
+        `Not a git repository: a registered basou workspace declares this folder as a source root. Run 'basou ${commandName}' inside a repository instead.`,
+      );
+    }
   });
 
   it("keeps the git init advice for a plain directory", async () => {

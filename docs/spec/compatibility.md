@@ -61,14 +61,22 @@ additive, as accepting more of an input shape is — but only when every
 invocation accepted before is parsed and behaves as before. Making an option's
 value optional does not qualify: `--file --json` reads a file named `--json`
 today, and would parse `--json` as a flag instead. Accepting a refused value
-moves the invocations it accepts from a non-zero exit to `0`, one of the ways
-an invocation crosses zero within `1.x`; the others are a command [coming to
-refuse a layout basou never
-creates](#a-layout-basou-never-creates-may-come-to-be-refused), in the
-opposite direction, what [the progress
-board](#the-progress-board-every-version-is-read-and-what-may-grow) states
-for `basou board`, and the rule a `repos` entry of `basou review record` is
-judged by ([Guaranteed surfaces](#guaranteed-surfaces), item 1), either way.
+moves the invocations it accepts from a non-zero exit to `0`. These are all
+the ways an invocation crosses zero within `1.x`:
+
+- **From a non-zero exit to `0`:** a flag coming to accept a value it refuses
+  (this section), a [directory outside git coming to resolve to a registered
+  workspace](#a-directory-outside-git-may-come-to-resolve-to-a-registered-workspace),
+  and the portfolio safety check [ceasing to report an overlap where it can
+  show there is
+  none](#the-portfolio-safety-check-may-stop-reporting-an-overlap-where-it-can-show-there-is-none).
+- **From `0` to a non-zero exit:** a command [coming to refuse a layout basou
+  never creates](#a-layout-basou-never-creates-may-come-to-be-refused).
+- **Either way:** what [the progress
+  board](#the-progress-board-every-version-is-read-and-what-may-grow) states
+  for `basou board`, and the rule a `repos` entry of `basou review record` is
+  judged by ([Guaranteed surfaces](#guaranteed-surfaces), item 1).
+
 A [split of the
 non-zero values](#exit-codes-zero-is-success-and-a-failures-value-may-be-refined)
 never crosses zero.
@@ -235,6 +243,75 @@ bounded by three things:
 a session that is not a directory, and its `events_not_a_file` and
 `yaml_not_a_file` reasons, for a session file that is not a regular file, were
 added this way before `1.0`.
+
+### A directory outside git may come to resolve to a registered workspace
+
+A command that works on a workspace's store first resolves the directory it
+runs in to a workspace: a git repository to its toplevel, a workspace view to
+the repo it links, and a member repo to the registered planning master whose
+`import.source_roots` declare it. `init`, `project new`, `exec` and `run` work
+in the directory they run in instead, and this section does not cover them.
+"Outside git" here means where git finds no repository. Within `1.x` a
+directory that resolves to nothing today may come to resolve to a registered
+workspace, so a command that failed there for that reason (`basou orient`
+saying "Not a git repository", say) no longer fails for it and reads or writes
+that workspace's store, and the hooks speak for that workspace there and record
+what they observe in its store. This is bounded by five things:
+
+1. **Only a directory outside git, that is not a workspace view, and that
+   resolves to nothing today, and only for the commands that resolve a view or
+   a member today.** A directory that resolves today keeps resolving where it
+   does. This section allows no change for a directory inside a git working
+   tree, nor for `init`, `project new`, `exec` and `run`.
+2. **Only to a workspace registered in `~/.basou/portfolio.yaml`, and only
+   through the manifest under the registered path, with neither that `.basou/`
+   nor the manifest a link.** Nothing in the directory can choose the workspace
+   it resolves to, or make it resolve without that workspace's own
+   declaration; what the directory holds only decides whether the conditions
+   are met. A manifest that no registry entry names cannot make it resolve.
+3. **Commands other than the hooks say where they resolved,** on stderr, as
+   they do for a view or a member.
+4. **The conditions only loosen.** A directory that resolves to a workspace
+   keeps resolving to it for as long as the registry, the manifests of the
+   workspaces it names, the home directory, the directories involved and what
+   git reports for them stay as they are. A later minor may resolve more
+   directories, never fewer, except where the registry, a manifest or a store
+   comes to be refused as [A layout basou never creates may come to be
+   refused](#a-layout-basou-never-creates-may-come-to-be-refused) allows.
+5. **The changelog lists each such change.**
+
+`1.9.0` added this for a directory that exactly one registered workspace
+declares as a source root, through a `.basou/` and a manifest that are not
+links, while every registered workspace's manifest that is present can be
+read, when the directory is not the root directory `/`, the home directory or
+a folder above it, holds no other registered workspace (an entry with a
+`.basou/` of its own) and no source root another registered workspace
+declares, and directly holds the workspace or a member repository it declares
+(a declared source root that is the top folder of a git repository) — the
+folder that holds a workspace's repositories, say. A directory outside git
+below a declared one does not resolve. `basou view --portfolio --check` notes
+each declared directory outside git that does not resolve, and why.
+
+### The portfolio safety check may stop reporting an overlap where it can show there is none
+
+`basou view --check` reports an `overlap` when a workspace sits inside one of
+its own source roots, each source root resolved from the workspace's path as
+registered, and exits non-zero for it; the portfolio view refuses to start on
+it unless `--skip-safety-check` is given. The check exists because such a
+workspace's `.basou/` could land in a repository that has to stay free of one.
+Within `1.x` the check may stop reporting an overlap, and so stop exiting
+non-zero and stop refusing to start on it, only where basou can show that the
+workspace's `.basou/` lands in no git working tree but the workspace's own. A
+layout it cannot show that for is reported and refused as before, and each
+change is listed in the changelog. This section only relaxes the check.
+"Outside git" here means where git finds no repository.
+
+`1.9.0` stopped reporting the overlap of a workspace inside a source root that
+is outside git, when the folder directly holding the workspace is outside git
+too and the workspace's `.basou/` is a plain directory — the source root being
+the folder that holds a workspace's repositories, declared so the sessions
+started in it are imported. Where git cannot tell, or the workspace's `.basou/`
+is a link or missing, the overlap is reported and refused as before.
 
 ### The import envelope version may move at a minor
 

@@ -5,6 +5,7 @@ import {
   assertBasouRootSafe,
   type BoardLiveMeasurement,
   basouPaths,
+  defaultPortfolioConfigPath,
   findErrorCode,
   loadPortfolioConfig,
   type Manifest,
@@ -14,7 +15,12 @@ import {
 import { type Command, InvalidArgumentError } from "commander";
 import { isVerbose, renderCliError } from "../lib/error-render.js";
 import { checkPortfolioCoverage, formatCoverageReport } from "../lib/portfolio-coverage.js";
-import { checkPortfolioSafety, formatSafetyReport } from "../lib/portfolio-safety.js";
+import {
+  checkDeclaredFolders,
+  checkPortfolioSafety,
+  formatDeclarationNotes,
+  formatSafetyReport,
+} from "../lib/portfolio-safety.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import {
   type RemoteUrlResolver,
@@ -157,6 +163,15 @@ export async function doRunView(options: ViewOptions, ctx: ViewContext): Promise
     // touching the exit code — a coverage gap is provenance not collected, not
     // a write risk.
     if (isWholeRegistry) {
+      // The declared folders that resolve to no workspace are a matter of the
+      // whole registry, as resolution is: a note each, never a finding.
+      const notes = formatDeclarationNotes(
+        await checkDeclaredFolders(ctx.portfolioConfigPath ?? defaultPortfolioConfigPath()),
+      );
+      if (notes.length > 0) {
+        console.log("");
+        for (const line of notes) console.log(line);
+      }
       const coverage = await checkPortfolioCoverage(deps.workspaces, {
         ...(ctx.claudeProjectsDir !== undefined
           ? { claudeProjectsDir: ctx.claudeProjectsDir }

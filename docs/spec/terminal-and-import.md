@@ -322,6 +322,15 @@ Discovery therefore accepts a set of **source roots** instead of one:
   and empty entries are rejected so the committed manifest stays path-clean.
 - Precedence: explicit `--project` flags, else `import.source_roots`, else
   the repository root alone (the prior single-root behaviour).
+- A declared root outside git is not only where sessions are imported from.
+  From `1.9.0`, when the workspace is registered in `~/.basou/portfolio.yaml`,
+  a session or a command opened in that folder resolves to the workspace,
+  within the limits [cli-commands](cli-commands.md#which-workspace-a-command-works-on)
+  states (the folder that holds the workspace's repositories, say), so the
+  session-start hook hands it the workspace's position and a command run there
+  works on the workspace. A folder outside git below such a declared root is
+  not covered by that declaration, by the import or by the resolution (inside a
+  declared git repository, the repository's own top folder decides as before).
 
 Each session is sanitized against its own `working_directory`, so
 aggregating sibling repos never relativizes a path across repositories or

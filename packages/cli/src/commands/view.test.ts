@@ -842,6 +842,57 @@ describe("basou view safety preflight", () => {
     }
   });
 
+  it("--check notes a declared folder that does not resolve, only for the whole registry, without setting the exit code", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "basou-pf-declared-")));
+    const folder = join(root, "projects");
+    await mkdir(join(folder, "app"), { recursive: true });
+    await mkdir(join(folder, "other"), { recursive: true });
+    const app = await initWorkspaceAt(join(folder, "app"), WS_ID_A, "app");
+    await execFileAsync("git", ["-c", "init.defaultBranch=main", "init"], { cwd: app, env: ENV });
+    await writeManifest(
+      basouPaths(app),
+      createManifest({
+        workspaceName: "app",
+        now: FIXED_DATE,
+        workspaceId: WS_ID_A,
+        sourceRoots: [".", ".."],
+      }),
+      { force: true },
+    );
+    // A second registered workspace inside the declared folder: it does not resolve.
+    const other = await initWorkspaceAt(join(folder, "other"), WS_ID_B, "other");
+    await execFileAsync("git", ["-c", "init.defaultBranch=main", "init"], { cwd: other, env: ENV });
+    const config = join(root, "portfolio.yaml");
+    await writeFile(config, `version: 1\nworkspaces:\n  - path: ${app}\n  - path: ${other}\n`);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
+      logs.push(a.map(String).join(" "));
+    });
+    try {
+      await doRunView(
+        { port: 0, portfolio: true, check: true },
+        { cwd: root, openBrowser: () => {}, portfolioConfigPath: config, ...hermeticLogRoots() },
+      );
+      const out = logs.join("\n");
+      expect(out).toContain("Declared folders outside git: 1 not resolved to a workspace");
+      expect(out).toContain(`[note] ${folder}`);
+      // A note is not a finding: the declared folder is no overlap, and the
+      // note does not set the exit code.
+      expect(out).toContain("Portfolio safety: OK");
+      expect(process.exitCode).not.toBe(1);
+
+      logs.length = 0;
+      await doRunView(
+        { port: 0, workspace: [app, other], check: true },
+        { cwd: root, openBrowser: () => {}, ...hermeticLogRoots() },
+      );
+      expect(logs.join("\n")).not.toContain("Declared folders outside git");
+    } finally {
+      process.exitCode = 0;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("--check omits capture coverage for ad-hoc --workspace paths", async () => {
     // `--workspace` REPLACES the registry, so a registry-wide claim would be
     // false there: every other registered workspace's logs would be reported as
