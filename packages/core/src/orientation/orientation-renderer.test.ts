@@ -3344,11 +3344,16 @@ describe("orientation budget", () => {
           await placeSession(paths, { id: SES(b32(901)), source: "import", ...sessionAt });
         }
         if (store === "suspect") {
-          await placeSession(paths, { id: SES(b32(902)), status: "running", startedAt: at(900) });
+          const id = SES(b32(902));
+          await placeSession(
+            paths,
+            { id, status: "running", startedAt: at(900) },
+            startedLine(id, "E01", at(900)) + endedLine(id, "E02", at(899)),
+          );
         }
         for (const [state, staleness] of Object.entries(probes)) {
           for (const hosts of [false, true]) {
-            const { body } = await renderOrientation({
+            const { body, suspectCount } = await renderOrientation({
               paths,
               nowIso: NOW,
               language: lang,
@@ -3357,6 +3362,7 @@ describe("orientation budget", () => {
               federatedRoots: hosts ? [{ paths: laptop, host: "laptop" }] : [],
             });
             const name = `${store}/${state}/${hosts}`;
+            expect(suspectCount, name).toBe(store === "suspect" ? 1 : 0);
             const section = body.slice(body.indexOf(t.headingCurrency));
             expect(section.length + 1, name).toBeLessThanOrEqual(
               ORIENTATION_SECTION_BUDGET.currency,
