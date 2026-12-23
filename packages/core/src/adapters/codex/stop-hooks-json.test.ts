@@ -8,6 +8,7 @@ import {
 } from "./hooks-json.js";
 import {
   findBasouCodexStopHook,
+  findBasouCodexStopHooks,
   removeCodexStopHook,
   upsertCodexStopHook,
 } from "./stop-hooks-json.js";
@@ -57,6 +58,30 @@ describe("upsertCodexStopHook", () => {
     const stop = groupsOf(upgraded.hooksFile, "Stop");
     expect(stop).toHaveLength(1);
     expect(stop[0]?.hooks[0]?.command).toBe(withReview);
+  });
+
+  it("leaves one handler where there were several, so that none goes on holding the turn", () => {
+    const notice = buildStopHookCommand({ cliEntry: entry, notice: true });
+    const held = { type: "command", command: stopCmd, timeout: STOP_HOOK_TIMEOUT_SECONDS };
+    const foreign = { type: "command", command: "notify-done" };
+    const twice = {
+      hooks: { Stop: [{ hooks: [{ ...held }, foreign, { ...held }] }, { hooks: [{ ...held }] }] },
+    };
+    expect(findBasouCodexStopHooks(twice).map((h) => [h.groupIndex, h.handlerIndex])).toEqual([
+      [0, 0],
+      [0, 2],
+      [1, 0],
+    ]);
+    const { hooksFile, action } = upsertCodexStopHook(twice, notice);
+    expect(action).toBe("updated");
+    expect(hooksFile).toEqual({
+      hooks: { Stop: [{ hooks: [{ ...held, command: notice }, foreign] }] },
+    });
+
+    // The first is already as basou writes it: the others still go, and that is an update.
+    const mixed = { hooks: { Stop: [...groupsOf(hooksFile, "Stop"), { hooks: [held] }] } };
+    expect(upsertCodexStopHook(mixed, notice)).toEqual({ hooksFile, action: "updated" });
+    expect(upsertCodexStopHook(hooksFile, notice)).toEqual({ hooksFile, action: "unchanged" });
   });
 
   it("refuses a Stop key that is not an array", () => {
@@ -109,6 +134,19 @@ describe("removeCodexStopHook / findBasouCodexStopHook", () => {
     expect(removeCodexStopHook(foreign)).toEqual({ hooksFile: foreign, action: "absent" });
     expect(findBasouCodexStopHook(foreign)).toBeNull();
     expect(findBasouCodexStopHook(undefined)).toBeNull();
+  });
+
+  it("leaves another tool's command that only holds basou's words", () => {
+    for (const command of [
+      "other-basou hook stop",
+      "printf '%s' 'basou hook stop'",
+      "basou hook stop-all",
+    ]) {
+      const foreign = { hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } };
+      expect(removeCodexStopHook(foreign)).toEqual({ hooksFile: foreign, action: "absent" });
+      const installed = groupsOf(upsertCodexStopHook(foreign, stopCmd).hooksFile, "Stop");
+      expect(installed.map((group) => group.hooks[0]?.command)).toEqual([command, stopCmd]);
+    }
   });
 
   it("does not take the SessionStart command for a Stop handler", () => {

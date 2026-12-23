@@ -30,6 +30,7 @@ describe("buildSessionStartHookCommand / isBasouSessionStartHookCommand", () => 
       isBasouSessionStartHookCommand("node /x/some-cli/dist/index.js hook session-start"),
     ).toBe(false);
     expect(isBasouSessionStartHookCommand(`node '${entry}' hook stop`)).toBe(false);
+    expect(isBasouSessionStartHookCommand("other-basou hook session-start")).toBe(false);
   });
 
   it("shell-quotes an entry path with a space", () => {
@@ -40,6 +41,21 @@ describe("buildSessionStartHookCommand / isBasouSessionStartHookCommand", () => 
 });
 
 describe("upsertSessionStartHook", () => {
+  it("keeps a second SessionStart handler of basou's: its matcher may cover another source", () => {
+    const own = (matcher: string) => ({
+      matcher,
+      hooks: [{ type: "command", command: "basou hook session-start" }],
+    });
+    const { hooksFile } = upsertSessionStartHook(
+      { hooks: { SessionStart: [own("startup"), own("resume")] } },
+      cmd,
+    );
+    const groups = (hooksFile.hooks as { SessionStart: unknown[] }).SessionStart;
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({ matcher: "startup", hooks: [{ command: cmd }] });
+    expect(groups[1]).toEqual(own("resume"));
+  });
+
   it("installs into an absent file as its own matcher group with the canonical handler", () => {
     const { hooksFile, action } = upsertSessionStartHook(undefined, cmd);
     expect(action).toBe("installed");

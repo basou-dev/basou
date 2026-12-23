@@ -131,7 +131,8 @@ the request to stop, and exit `0` on them. The `1` is not promised: a caller
 that tests for exactly `1` may see another non-zero value within `1.x`.
 
 **The hook handlers exit `0` once their command line parses.** `basou hook
-stop` and `basou hook session-start` are run by an agent's hook runner, and a
+stop`, `basou hook session-start` and `basou hook user-prompt-submit` are run by
+an agent's hook runner, and a
 hook that fails must not stop the agent, so once their arguments parse they
 exit `0` whatever the payload, the transcript or the workspace, including when
 they fail. Their outcome is not reported by their exit code. A command line
@@ -525,6 +526,37 @@ where today's rule does not, or stop giving it where today's rule does.
    when the reminder is given. What the reminder says is prose, which [is not
    guaranteed](#what-is-not-guaranteed); this section is about whether it is
    given.
+
+### Reminders to a Codex session: no turn is held, when one is given may improve
+
+From `1.10.0`, `basou hook stop --notice` shows the user of a Codex session one
+line when a turn ends with something not recorded, and `basou hook
+user-prompt-submit` hands the agent the reminder with the user's next message.
+Which work owes a reminder, what counts as new work since the last one, which
+turns show the line, and which part of the session is read are the same kind of
+judgement as the [review
+reminder](#the-stop-hooks-review-reminder-the-flag-is-guaranteed-when-it-is-given-may-improve)'s,
+and **may change within a `1.x` line** in either direction. For the review
+reminder that `--require-review` adds to either command, the section above
+holds, but for how it is given. What bounds this one:
+
+1. **Neither holds the agent or the user.** `basou hook stop --notice` never
+   holds a turn and tells the agent nothing. `basou hook user-prompt-submit`
+   only adds context to the message: it never blocks or alters it.
+2. **`basou hook stop` without `--notice` keeps its meaning.** In a Codex session
+   `basou hook stop --block` holds the turn with the reminder, as it has since
+   `1.8.0`. In a Claude Code session `--notice` says nothing so far; a later
+   minor may have it show the user a line there too, within item 1.
+3. **What `basou hook install codex --stop` registers never holds a turn, from
+   `1.10.0` on.** `1.8.0` and `1.9.0` documented and registered the form that
+   does. `1.10.0` replaced it, once, because a held turn put the answer the user
+   had asked for out of sight. A later minor may register another form only if it
+   reminds the same sessions and keeps item 1. `--block` given with target
+   `codex` stays accepted, exits 0 and changes nothing that is registered. A hook
+   already registered is not rewritten until install is run again, which leaves
+   one Stop hook of basou's.
+4. **The changelog lists each change** to when a reminder or the line is given,
+   and to what install registers.
 
 ### Observed files: six properties are guaranteed, the attribution may improve
 

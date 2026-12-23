@@ -3,6 +3,67 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Added
+
+- **`basou hook user-prompt-submit`, a Codex UserPromptSubmit hook.** When the
+  user sends a Codex session its next message, it hands the agent what the last
+  turns left owed: the reminder to record decisions and the next step, the
+  review reminder under `--require-review`, and protocols synced into
+  `~/.codex/AGENTS.md` after the session started. The text says that it is
+  basou's, that the user's message comes first, and that the final reply must
+  hold the whole answer to it. The capture reminder is given once for the work
+  it covers, and again only after another open-ended answer, or once at least
+  `--min-edits` files have changed since (one, for `--min-edits 0`), each
+  counted once. Files git shows changed count too, whoever changed them, once
+  the session has run a tool again. `basou hook install codex --stop` registers
+  it, `basou hook uninstall codex` removes it, and `basou hook status codex`
+  and `basou protocol list` report it and whether Codex trusts it. It says
+  nothing to a Claude Code session.
+- **`basou hook stop --notice` shows the user of a Codex session one line**
+  when a turn that changed a file, had a free-form answer or shipped ends, and
+  the session has done work that calls for a reminder without recording a
+  decision or next step, or a review. It tells the agent nothing and holds no
+  turn. The line says whether Codex is reminded with the next message, and
+  after such a turn it still comes when Codex was reminded and recorded
+  nothing. A file that only git shows, seen changed before, is not one the turn
+  changed. It is in Japanese where the workspace's anchor repository declares
+  `language: ja`, in English otherwise. In a Claude Code session it says
+  nothing. With `--block` it is a usage error.
+
+### Changed
+
+- **`basou hook install codex --stop` no longer registers the form that holds
+  the turn.** It registered `basou hook stop --block`, which made Codex write
+  one more message after its answer, and the Codex desktop app shows a turn's
+  last message in place of the ones before it, so the answer went out of sight.
+  It now registers `basou hook stop --notice` and `basou hook
+  user-prompt-submit`, and rewrites a hook an earlier basou registered, leaving
+  one Stop hook of basou's where there were several. **After upgrading, run it
+  again with the same flags, then review both hooks in Codex**, which skips a
+  new or changed hook until it is trusted, and start a new conversation. Until
+  then the hook already registered goes on as before: `basou hook stop` with
+  `--block`, or with neither flag, does in a Codex session what it did.
+  `docs/spec/compatibility.md` bounds the change ("Reminders to a Codex
+  session: no turn is held, when one is given may improve").
+- **`basou hook install codex --block` says on stderr that `--block` has no
+  effect there.** It had none before, and nothing said so.
+- **`basou hook install codex` and `basou hook uninstall codex` leave a hook
+  whose command only holds basou's words**, such as `other-basou hook stop` or a
+  `printf` of `basou hook stop`. They took it for basou's own, and rewrote or
+  removed it.
+- **`basou hook status codex` says when the registered Stop hook is the form
+  that holds the turn, or one that reaches no Codex session**, and how to leave
+  it. `basou protocol list` names the hook that hands a Codex session an
+  update: the UserPromptSubmit hook, or a Stop hook in the `--block` form where
+  that is the one Codex runs.
+- `basou board guide` tells the agent what to do with a reminder that comes with
+  the user's next message, as it did for one that comes when a turn ends.
+- basou's hooks do in a Claude Code session what they did. `basou protocol list`
+  words one line otherwise, for a block edited by hand: its text "is handed to
+  no running session", with no mention of the Stop hook.
+
 ## 1.9.0 — 2026-12-22
 
 ### Added

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { FirstSeenFile } from "../../session/observation.js";
 import type { CodexRolloutRecord } from "./rollout-importer.js";
-import { evaluateCodexStopHook, isCodexRollout } from "./stop-hook.js";
+import {
+  CODEX_REMINDER_LEAD,
+  evaluateCodexStopHook,
+  isCodexRollout,
+  lastCodexToolActivityAt,
+} from "./stop-hook.js";
 
 // Rollout records in the shapes the import reads (see rollout-importer.test.ts):
 // the content is made up, only the shapes follow the samples.
@@ -129,6 +135,21 @@ function hookPrompt(reason: string): CodexRolloutRecord {
   };
 }
 
+/** What Codex records when a hook adds context to a turn: the text, as a developer message. */
+function added(text: string, role = "developer"): CodexRolloutRecord {
+  return {
+    type: "response_item",
+    timestamp: ts(),
+    payload: { type: "message", role, content: [{ type: "input_text", text }] },
+  };
+}
+
+const turn = (): CodexRolloutRecord => ({
+  type: "event_msg",
+  timestamp: ts(),
+  payload: { type: "task_started" },
+});
+
 const evaluate = (
   records: CodexRolloutRecord[],
   extra: { observedFileCount?: number; minEdits?: number } = {},
@@ -195,6 +216,14 @@ describe("evaluateCodexStopHook: the capture reminder", () => {
     if (patched.kind !== "nudge") throw new Error("expected a reminder");
     expect(patched.additionalContext).toContain("This session edited 3 files but recorded");
     expect(patched.additionalContext).not.toContain("git shows");
+  });
+
+  it("at the end of a turn, compares git's count with the edits, not with the files edited", () => {
+    const records = [sessionMeta(), fileChange("/w/a"), fileChange("/w/a"), fileChange("/w/a")];
+    const result = evaluate(records, { observedFileCount: 2 });
+    if (result.kind !== "nudge") throw new Error("expected a reminder");
+    expect(result.additionalContext).toContain("This session edited 3 files but recorded");
+    expect(result.additionalContext).not.toContain("git shows");
   });
 
   it("uses the larger of the patch count and the observed count, never their sum", () => {
@@ -267,6 +296,249 @@ describe("evaluateCodexStopHook: the capture reminder", () => {
       fileChange("/w/b"),
     ]);
     expect(both.fileCount).toBe(2);
+  });
+});
+
+describe("evaluateCodexStopHook: with the next message, a capture reminder is given once for the work it covers", () => {
+  type Extra = { observedFiles?: FirstSeenFile[]; minEdits?: number };
+  const evaluate = (records: CodexRolloutRecord[], { observedFiles = [], ...extra }: Extra = {}) =>
+    evaluateCodexStopHook({
+      records,
+      stopHookActive: false,
+      forNextMessage: true,
+      observedFileCount: observedFiles.length,
+      observedFiles,
+      ...extra,
+    });
+  /** The files as an observation made at this point of the rollout first holds them. */
+  const seen = (...paths: string[]): FirstSeenFile[] => {
+    const firstSeenAt = ts();
+    return paths.map((path) => ({ path, firstSeenAt }));
+  };
+  const nudgeOf = (result: ReturnType<typeof evaluate>): string => {
+    if (result.kind !== "nudge") throw new Error(`not reminded: ${result.reason}`);
+    return result.additionalContext;
+  };
+  const given = (records: CodexRolloutRecord[], observedFiles: FirstSeenFile[] = []): string =>
+    `${CODEX_REMINDER_LEAD}\n\n${nudgeOf(evaluate(records, { observedFiles }))}`;
+  const reasonOf = (result: ReturnType<typeof evaluate>): string =>
+    result.kind === "silent" ? result.reason : "nudge";
+  const work = [sessionMeta(), turn(), fileChange("/w/a", "/w/b")];
+
+  it("is silent after it, and reminds again once enough files changed since", () => {
+    const told = [...work, turn(), added(given(work))];
+    expect(reasonOf(evaluate(told))).toBe("already_reminded");
+    expect(reasonOf(evaluate([...told, fileChange("/w/c")]))).toBe("already_reminded");
+    expect(reasonOf(evaluate([...told, fileChange("/w/c", "/w/d")]))).toBe("nudge");
+    // Even with no threshold, something new is needed.
+    expect(reasonOf(evaluate(told, { minEdits: 0 }))).toBe("already_reminded");
+    expect(reasonOf(evaluate([...told, fileChange("/w/c")], { minEdits: 0 }))).toBe("nudge");
+  });
+
+  it("counts a file once however often it is edited, in what it says and in what is new", () => {
+    const often = [sessionMeta(), turn(), fileChange("/w/a"), fileChange("/w/a")];
+    // The threshold is of edits, as for the reminder at the end of a turn.
+    expect(nudgeOf(evaluate(often))).toContain("This session edited 1 file but");
+    const told = [...often, turn(), added(given(often))];
+    const same = [...told, fileChange("/w/b"), fileChange("/w/b"), fileChange("/w/b")];
+    expect(reasonOf(evaluate(same))).toBe("already_reminded");
+    // A file it covered, changed again, is new work as much as another file is.
+    expect(reasonOf(evaluate([...same, fileChange("/w/a")]))).toBe("nudge");
+    expect(nudgeOf(evaluate([...same, fileChange("/w/a")]))).toContain("edited 2 files");
+  });
+
+  it("counts each apply_patch call where the files are not known", () => {
+    const calls = [sessionMeta(), turn(), applyPatch("p1", "custom"), applyPatch("p2", "custom")];
+    const told = [...calls, turn(), added(given(calls)), applyPatch("p3", "custom")];
+    expect(reasonOf(evaluate(told))).toBe("already_reminded");
+    expect(reasonOf(evaluate([...told, applyPatch("p4", "custom")]))).toBe("nudge");
+  });
+
+  it("reminds again after a new free-form answer", () => {
+    const told = [...work, added(given(work))];
+    const asked = [...told, userInput("q1", ["A", "B"]), userInputAnswer("q1", "neither: do C")];
+    expect(reasonOf(evaluate(asked))).toBe("nudge");
+    // That answer is covered by the reminder it caused.
+    expect(reasonOf(evaluate([...asked, added(given(asked))]))).toBe("already_reminded");
+  });
+
+  it("does not take files seen before the reminder for new ones, whenever the turn ended", () => {
+    // The turn was cut off, so the files were first observed as the reminder was
+    // given; the next turn only reads.
+    const cut = [sessionMeta(), turn(), exec("c1", "make")];
+    const files = seen("/w/a", "/w/b");
+    const told = [...cut, turn(), added(given(cut, files)), exec("c2", "cat a")];
+    expect(reasonOf(evaluate(told, { observedFiles: files }))).toBe("already_reminded");
+  });
+
+  it("tells observed files apart by name, not by how many there are", () => {
+    const shell = [sessionMeta(), turn(), exec("c1", "make")];
+    const files = seen("/w/a", "/w/b", "/w/c");
+    const told = [...shell, turn(), added(given(shell, files)), exec("c2", "git switch other")];
+    // As many as before, and none of them the same.
+    expect(reasonOf(evaluate(told, { observedFiles: seen("/w/d", "/w/e", "/w/f") }))).toBe("nudge");
+    // One new file among those already covered is not enough.
+    expect(reasonOf(evaluate(told, { observedFiles: [...files, ...seen("/w/d")] }))).toBe(
+      "already_reminded",
+    );
+  });
+
+  it("counts observed files only from the session's next tool call on", () => {
+    const shell = [sessionMeta(), turn(), exec("c1", "make")];
+    const files = seen("/w/a", "/w/b");
+    const told = [...shell, turn(), added(given(shell, files))];
+    const others = [...files, ...seen("/w/c", "/w/d")];
+    expect(reasonOf(evaluate(told, { observedFiles: others }))).toBe("already_reminded");
+    const ran = [...told, exec("c2", "ls")];
+    expect(reasonOf(evaluate(ran, { observedFiles: others }))).toBe("already_reminded");
+    const own = [...others, ...seen("/w/e", "/w/f")];
+    expect(reasonOf(evaluate(ran, { observedFiles: own }))).toBe("nudge");
+    // It is the first call after the reminder that counts, not the newest.
+    expect(reasonOf(evaluate([...ran, exec("c3", "ls")], { observedFiles: own }))).toBe("nudge");
+  });
+
+  it("says nothing in a session that did nothing, even with no threshold", () => {
+    expect(reasonOf(evaluate([sessionMeta(), turn()], { minEdits: 0 }))).toBe("not_substantive");
+    const one = [sessionMeta(), turn(), fileChange("/w/a")];
+    expect(reasonOf(evaluate(one, { minEdits: 0 }))).toBe("nudge");
+  });
+
+  it("for a block at the end of the turn, neither marks the reminder nor takes one for given", () => {
+    const told = [...work, turn(), added(given(work))];
+    const result = evaluateCodexStopHook({ records: told, stopHookActive: false });
+    if (result.kind !== "nudge") throw new Error("not reminded");
+    expect(result.additionalContext).not.toContain("basou:capture-reminded");
+    expect(result.additionalContext).toContain("just stop");
+    expect(result.additionalContext).toContain("capture them now");
+  });
+
+  it("goes by the newest reminder", () => {
+    const told = [...work, added(given(work)), fileChange("/w/c", "/w/d")];
+    const again = [...told, added(given(told))];
+    expect(reasonOf(evaluate(again))).toBe("already_reminded");
+  });
+
+  it("does not take the same text anywhere else for a reminder given", () => {
+    const text = given(work);
+    const mark = "basou:capture-reminded";
+    for (const other of [
+      added(text, "user"),
+      added(text, "assistant"),
+      added(`# Orientation\n\n${mark}`),
+      added(`(${mark}) [basou:reminder]`),
+      hookPrompt(text),
+      exec("c9", `echo "${CODEX_REMINDER_LEAD} ${mark}"`),
+      { type: "response_item", payload: { type: "function_call_output", output: text } },
+    ] as CodexRolloutRecord[]) {
+      expect(reasonOf(evaluate([...work, other]))).toBe("nudge");
+    }
+  });
+
+  it("finds a reminder joined with another hook's text, whatever its words", () => {
+    for (const text of [
+      `other hook\n${given(work)}`,
+      "[basou:reminder] Worded otherwise by another version. (basou:capture-reminded)",
+    ]) {
+      expect(reasonOf(evaluate([...work, added(text)]))).toBe("already_reminded");
+    }
+  });
+});
+
+describe("evaluateCodexStopHook: addedThisTurn", () => {
+  const addedBy = (...records: CodexRolloutRecord[]): boolean =>
+    evaluate([sessionMeta(), fileChange("/w/a"), turn(), ...records]).addedThisTurn;
+
+  it("is whether the newest turn changed a file, had a free-form answer or shipped", () => {
+    expect(addedBy()).toBe(false);
+    expect(addedBy(exec("c1", "ls"), script("s1", ""), scriptOutput("s1"))).toBe(false);
+    expect(addedBy(fileChange("/w/a"))).toBe(true);
+    expect(addedBy(exec("c1", "git push"))).toBe(true);
+    expect(addedBy(script("s1", 'await tools.exec_command({cmd: "git push"})'))).toBe(true);
+    expect(addedBy(userInput("q1", ["A"]), userInputAnswer("q1", "A"))).toBe(false);
+    expect(addedBy(userInput("q1", ["A"]), userInputAnswer("q1", "neither"))).toBe(true);
+    expect(addedBy(fileChange("/w/b"), turn(), exec("c1", "ls"))).toBe(false);
+  });
+
+  it("leaves the ship of a script that was cut off to the turn it ran in", () => {
+    const push = script("cut", 'await tools.exec_command({cmd: "git push"})');
+    const records = [sessionMeta(), turn(), fileChange("/w/a", "/w/b"), push];
+    const judge = (more: CodexRolloutRecord[], forNextMessage = true) =>
+      evaluateCodexStopHook({
+        records: [...records, ...more],
+        stopHookActive: false,
+        forNextMessage,
+      });
+    const first = judge([]);
+    expect(first.addedThisTurn).toBe(true);
+    if (!first.review.fires) throw new Error("no review reminder");
+    const told = [turn(), added(first.review.additionalContext)];
+    expect(judge(told).addedThisTurn).toBe(false);
+    expect(judge(told).review).toEqual({ fires: false, reason: "already_reminded" });
+
+    // A later ship is owed its own review.
+    const again = [...told, fileChange("/w/c", "/w/d"), exec("later", "git push")];
+    const second = judge(again).review;
+    if (!second.fires) throw new Error("no second review reminder");
+    expect(second.additionalContext).toContain("basou:review-reminded:later");
+    // The text of the Stop hook itself keeps the order it had.
+    expect(judge(again, false).review.fires).toBe(false);
+  });
+
+  it("counts a file first observed after the turn's first tool call", () => {
+    const at = (observedFiles: FirstSeenFile[], records: CodexRolloutRecord[]): boolean =>
+      evaluateCodexStopHook({ records, stopHookActive: false, observedFiles }).addedThisTurn;
+    const before = [{ path: "/w/a", firstSeenAt: ts() }];
+    const ran = [sessionMeta(), turn(), exec("c1", "make")];
+    const after = [{ path: "/w/b", firstSeenAt: ts() }];
+    expect(at(before, ran)).toBe(false);
+    expect(at(after, ran)).toBe(true);
+    expect(at(after, [...ran, exec("c2", "cat b")])).toBe(true);
+    expect(at(after, [sessionMeta(), turn()])).toBe(false);
+  });
+
+  it("takes all of the part read for the turn when it does not hold the turn's start", () => {
+    expect(evaluate([sessionMeta(), fileChange("/w/a")]).addedThisTurn).toBe(true);
+    expect(evaluate([sessionMeta(), exec("c1", "ls")]).addedThisTurn).toBe(false);
+  });
+});
+
+describe("lastCodexToolActivityAt", () => {
+  const NOW = "2030-01-01T00:00:00.000Z";
+  const at = (records: CodexRolloutRecord[]): string | undefined =>
+    lastCodexToolActivityAt(records, NOW);
+  const output = (callId: string): CodexRolloutRecord => ({
+    ...exec(callId, ""),
+    payload: { type: "function_call_output", call_id: callId, output: "" },
+  });
+  const event = (type: string): CodexRolloutRecord => ({ ...turn(), payload: { type } });
+
+  it("is when a tool last finished, whatever was said since", () => {
+    expect(at([sessionMeta(), turn()])).toBeUndefined();
+    const records = [sessionMeta(), turn()];
+    for (const [call, done] of [
+      [exec("c1", "make"), output("c1")],
+      [script("c2", "text(1)"), scriptOutput("c2")],
+      [added("x"), fileChange("/w/a.ts")],
+    ] as const) {
+      records.push(call, done, added("x"), turn());
+      expect(at(records)).toBe(done.timestamp);
+    }
+  });
+
+  it("is now while a call has no output, and the end of its turn once that is over", () => {
+    const running = [sessionMeta(), turn(), exec("c1", "ls"), output("c1"), exec("c2", "make")];
+    expect(at([...running, added("x")])).toBe(NOW);
+    for (const over of [event("turn_aborted"), event("task_complete"), turn()]) {
+      expect(at([...running, over, added("x"), turn()])).toBe(over.timestamp);
+    }
+    // Another call's output does not end it.
+    expect(at([...running, output("c1")])).toBe(NOW);
+    const call: CodexRolloutRecord = {
+      type: "response_item",
+      timestamp: ts(),
+      payload: { type: "web_search_call" },
+    };
+    expect(at([sessionMeta(), turn(), call])).toBe(call.timestamp);
   });
 });
 

@@ -181,8 +181,18 @@ export type StopHookEvaluationInput = {
   minEdits?: number;
 };
 
-/** Why the hook stayed silent (useful for tests and `--json` introspection). */
-export type StopHookSilentReason = "stop_hook_active" | "not_substantive" | "already_captured";
+/**
+ * Why the hook stayed silent (useful for tests and `--json` introspection).
+ * `already_reminded`: a capture reminder was given, and what the session did
+ * since is not enough for another. Only a reading that hands its reminders over with
+ * the user's next message finds earlier ones
+ * ({@link StopHookSessionScan.withNextMessage}).
+ */
+export type StopHookSilentReason =
+  | "stop_hook_active"
+  | "not_substantive"
+  | "already_captured"
+  | "already_reminded";
 
 /**
  * Why the review gate stayed silent. The gate fires only when a ship act not yet
@@ -344,7 +354,42 @@ export type StopHookSessionScan = StopHookCounts & {
    * shipped something, since finding them means reading every record again.
    */
   remindedShipIds: () => ReadonlySet<string>;
+  /**
+   * Set for a reminder handed over with the user's next message (Codex) instead
+   * of at the end of a turn. Such a reminder shares the turn with a request, so
+   * its text never tells the agent to stop, and it is given once for the work it
+   * covers. Absent, the text is the one a Stop hook gives, on every turn that
+   * still owes it.
+   */
+  withNextMessage?: {
+    /**
+     * How many files the reminder says the session changed. `fileCount` counts
+     * edits, so one file edited three times is 3 there and 1 here.
+     */
+    files: number;
+    /**
+     * What the session did after its newest capture reminder; absent when the
+     * part of the session read holds none.
+     */
+    sinceLastReminder?: WorkSinceCaptureReminder;
+  };
 };
+
+/** What a session did after a capture reminder, as {@link decideStopHook} weighs it. */
+export type WorkSinceCaptureReminder = {
+  /** Files it changed, each counted once however often it was edited. */
+  files: number;
+  /** Free-form answers. */
+  decisionPoints: number;
+};
+
+/**
+ * The mark a capture reminder handed over with the user's next message carries.
+ * The reading that looks for an earlier reminder goes by it, not by the words
+ * around it, so those can change without a session being reminded twice across
+ * an upgrade.
+ */
+export const CAPTURE_REMINDER_MARK = "basou:capture-reminded";
 
 /**
  * Apply the Stop hook's rules to a scanned session: the capture verdict and,
@@ -365,6 +410,7 @@ export function decideStopHook(
     reviewed: scan.reviewed,
     reminded: scan.acts.some((act) => act.kind === "ship") ? scan.remindedShipIds() : new Set(),
     minEdits,
+    withNextMessage: scan.withNextMessage !== undefined,
   });
 
   if (scan.captured) {
@@ -374,14 +420,29 @@ export function decideStopHook(
   // substantive when it edited enough files OR hit a free-form decision point —
   // the precise signals indicating decision-worthy work the next session should
   // be able to resume from.
-  const substantive = fileCount >= minEdits || decisionPointCount > 0;
+  // A reminder handed over with the next message also comes before the first
+  // turn, where a `minEdits` of 0 would find work in a session that did none.
+  const enough = scan.withNextMessage !== undefined ? Math.max(1, minEdits) : minEdits;
+  const substantive = fileCount >= enough || decisionPointCount > 0;
   if (!substantive) {
     return { kind: "silent", reason: "not_substantive", review, ...counts };
+  }
+  // The same bar again, over what was done since the last reminder: a turn that
+  // added nothing to what it covered is not reminded again.
+  const since = scan.withNextMessage?.sinceLastReminder;
+  if (since !== undefined && since.files < enough && since.decisionPoints === 0) {
+    return { kind: "silent", reason: "already_reminded", review, ...counts };
   }
 
   return {
     kind: "nudge",
-    additionalContext: renderNudge(counts, scan.fileCountFromObservation === true),
+    additionalContext: renderNudge(
+      scan.withNextMessage === undefined
+        ? counts
+        : { ...counts, fileCount: scan.withNextMessage.files },
+      scan.fileCountFromObservation === true,
+      scan.withNextMessage !== undefined,
+    ),
     review,
     ...counts,
   };
@@ -423,6 +484,7 @@ function evaluateReviewGate(input: {
   reviewed: boolean;
   reminded: ReadonlySet<string>;
   minEdits: number;
+  withNextMessage: boolean;
 }): ReviewGateResult {
   let newestShip = -1;
   let newestRemindedShip = -1;
@@ -443,7 +505,7 @@ function evaluateReviewGate(input: {
 
   const newest = input.acts[newestShip];
   const shipId = newest?.kind === "ship" ? newest.id : undefined;
-  return { fires: true, additionalContext: renderReviewNudge(shipId) };
+  return { fires: true, additionalContext: renderReviewNudge(shipId, input.withNextMessage) };
 }
 
 /**
@@ -508,8 +570,17 @@ export function markableShipId(value: unknown): string | undefined {
  * The advisory text fed back to the model (addressed to the agent, not the
  * user). The lead clause names only the signals that actually fired, so a nudge
  * triggered solely by a decision point does not misreport "edited 0 files".
+ *
+ * `withNextMessage` is for a reminder handed over with the user's next message
+ * ({@link StopHookSessionScan.withNextMessage}). That one names its mark, and
+ * says "before your final reply" and "leave it out of your reply" where the
+ * other says "now" and "just stop": the turn it joins has a request to answer.
  */
-function renderNudge(counts: StopHookCounts, fileCountFromObservation: boolean): string {
+function renderNudge(
+  counts: StopHookCounts,
+  fileCountFromObservation: boolean,
+  withNextMessage: boolean,
+): string {
   const did: string[] = [];
   if (counts.commandCount > 0) {
     did.push(`ran ${counts.commandCount} ${counts.commandCount === 1 ? "command" : "commands"}`);
@@ -533,17 +604,26 @@ function renderNudge(counts: StopHookCounts, fileCountFromObservation: boolean):
         `Since it started, git shows ${files} changed in the workspace's repositories; changes made by others in that time are counted too.`,
       ]
     : [];
+  const once = withNextMessage
+    ? [
+        `This reminder (${CAPTURE_REMINDER_MARK}) is not repeated until the session changes more files or answers another open-ended question.`,
+      ]
+    : [];
+  const when = withNextMessage ? "before your final reply" : "now";
   return [
     lead,
     ...observed,
-    "If meaningful decisions were made (the chosen approach, rejected alternatives, and why) or there is a clear next step, capture them now so the next session can resume correctly:",
+    ...once,
+    `If meaningful decisions were made (the chosen approach, rejected alternatives, and why) or there is a clear next step, capture them ${when} so the next session can resume correctly:`,
     '  - Decisions: run `basou decision capture` and pipe a JSON array (one object per decision; "title" and "kind" required, plus optional rationale/alternatives/rejected_reason/linked_files). "kind" names the vessel: "track" for an unfinished strategic direction that must resurface until closed, "decision" for a settled point-in-time call.',
     "  - Next step: pass what you would do next to `basou note` on stdin through a quoted heredoc, with the text on its own lines:",
     "      basou note <<'EOF'",
     "      <what you would do next>",
     "      EOF",
     "    Quote the delimiter and keep the text off the <<'EOF' line: inside double quotes, in an unquoted heredoc, or on that same line, the shell runs backticks and $(...) in the text as commands. In double quotes or an unquoted heredoc their output is then recorded in place of the text.",
-    "If nothing is worth capturing, just stop — do not invent decisions.",
+    withNextMessage
+      ? "If nothing is worth capturing, record nothing and leave it out of your reply — do not invent decisions."
+      : "If nothing is worth capturing, just stop — do not invent decisions.",
   ].join("\n");
 }
 
@@ -556,8 +636,12 @@ function renderNudge(counts: StopHookCounts, fileCountFromObservation: boolean):
  * The lead line carries the mark naming the ship it covers, which is how a
  * later turn knows this ship was already reminded about. A ship act without an
  * id gets no mark, and so no once-per-ship promise either.
+ *
+ * Handed over with the user's next message, the last line asks for one line in
+ * the reply instead of a review on the spot, and never says "just stop" (see
+ * {@link renderNudge}).
  */
-function renderReviewNudge(shipId: string | undefined): string {
+function renderReviewNudge(shipId: string | undefined, withNextMessage: boolean): string {
   const lead =
     shipId === undefined
       ? [
@@ -571,7 +655,9 @@ function renderReviewNudge(shipId: string | undefined): string {
     ...lead,
     "An adversarial / second-opinion review before shipping is the discipline here. If a review ran, record it now so it lands on the durable trail:",
     '  - run `basou review record` and pipe a JSON object: { "reviewer": "...", "target": "..." }, with optional "verdict" (one of "pass", "needs-attention", "fail"), "findings" (a list of objects: { "title", with optional "severity" of "high" / "medium" / "low", "location", "summary" }) and "blocked" (a list of objects: { "title", "reason" of "spec-deviation" / "design-reversal", with optional "why" }). An explicit "blocked": [] records that you blocked nothing. `basou review record --help` shows the whole shape.',
-    "If no review ran, that is the gap this is meant to catch — review before relying on this. If a review genuinely was not warranted, just stop — do not fabricate a review record.",
+    withNextMessage
+      ? "If no review ran, that is the gap this is meant to catch: say so in one line at the end of your reply. If a review genuinely was not warranted, leave it out of your reply — do not fabricate a review record."
+      : "If no review ran, that is the gap this is meant to catch — review before relying on this. If a review genuinely was not warranted, just stop — do not fabricate a review record.",
   ].join("\n");
 }
 

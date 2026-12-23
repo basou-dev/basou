@@ -59,6 +59,14 @@ const SessionObservationSchema = z.object({
   started_at: z.string().min(1),
   updated_at: z.string().min(1),
   repos: z.array(ObservedRepoSchema).default([]),
+  /**
+   * When each path was first observed changed. A path that leaves `files` (a
+   * branch switched away from) keeps its entry, so work that comes back is not
+   * new. Absent before the first pass over the changes, and in a file an
+   * earlier basou wrote. One that is not of this shape reads as absent: the
+   * files are what an import needs, and do not depend on it.
+   */
+  first_seen: z.record(z.string(), z.string()).optional().catch(undefined),
 });
 
 /** A file this session changed, as observed through git. */
@@ -168,6 +176,22 @@ export function observedFilesOf(observation: SessionObservation): ObservedFile[]
   const files: ObservedFile[] = [];
   for (const repo of observation.repos) files.push(...repo.files);
   return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** A file the session changed, and when an observation first held it. */
+export type FirstSeenFile = { path: string; firstSeenAt: string };
+
+/**
+ * The files of {@link observedFilesOf}, each with the time an observation first
+ * held it: what tells a file changed since some moment from one that was
+ * already changed then. A path with no such time (an earlier basou wrote the
+ * observation) had been seen by the observation's own time.
+ */
+export function firstSeenFilesOf(observation: SessionObservation): FirstSeenFile[] {
+  return observedFilesOf(observation).map(({ path }) => ({
+    path,
+    firstSeenAt: observation.first_seen?.[path] ?? observation.updated_at,
+  }));
 }
 
 /** Convert a git {@link FileChange} into the observation's file shape. */

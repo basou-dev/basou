@@ -7,6 +7,7 @@ import { type BasouPaths, ensureBasouDirectory } from "../storage/basou-dir.js";
 import { createManifest, writeManifest } from "../storage/manifest.js";
 import {
   boardPageStrings,
+  hookNoticeStrings,
   isPositionBoardLine,
   isPositionNearbyLine,
   presetStrings,
@@ -271,6 +272,56 @@ describe("presetStrings", () => {
         expect(line.length).toBeGreaterThan(0);
       }
     }
+  });
+});
+
+describe("hookNoticeStrings", () => {
+  const cases = [
+    { decisions: true, review: false },
+    { decisions: false, review: true },
+    { decisions: true, review: true },
+  ];
+
+  it("names what is missing, and only that, in each language", () => {
+    const words = {
+      en: { decisions: "no decisions or next step", review: "no review of what it shipped" },
+      ja: { decisions: "判断も次の一手も", review: "出荷した変更のレビュー" },
+    };
+    for (const language of ["en", "ja"] as const) {
+      for (const missing of cases) {
+        for (const reminder of ["next_message", "not_running", "given"] as const) {
+          const text = hookNoticeStrings(language).unrecorded(missing, reminder);
+          expect(text.startsWith("basou: ")).toBe(true);
+          expect(text).not.toContain("\n");
+          expect(text.includes(words[language].decisions)).toBe(missing.decisions);
+          expect(text.includes(words[language].review)).toBe(missing.review);
+          // Where Codex does not run the hook, the notice says where to look.
+          expect(text.includes("basou hook status codex")).toBe(reminder === "not_running");
+        }
+      }
+    }
+  });
+
+  it("reads as whole sentences", () => {
+    const both = { decisions: true, review: true };
+    expect(hookNoticeStrings("en").unrecorded(both, "next_message")).toBe(
+      "basou: this session has recorded no decisions or next step, and no review of what it shipped. Codex is reminded with your next message; if you are finishing here, ask it to record that now.",
+    );
+    expect(hookNoticeStrings("ja").unrecorded(both, "next_message")).toBe(
+      "basou: この会話では、判断も次の一手も、出荷した変更のレビューも、まだ記録されていません。次のメッセージを送ると、記録のお願いが Codex に渡ります。ここで終えるなら、今 Codex に記録を頼んでください。",
+    );
+    // Alone, the review is not one thing more that is missing.
+    const review = { decisions: false, review: true };
+    expect(hookNoticeStrings("ja").unrecorded(review, "next_message")).toContain(
+      "この会話では、出荷した変更のレビューが、まだ記録されていません。",
+    );
+    const decisions = { decisions: true, review: false };
+    expect(hookNoticeStrings("en").unrecorded(decisions, "given")).toBe(
+      "basou: this session has recorded no decisions or next step. Codex was reminded once and is not reminded again for the same work; if there is something to keep, ask it to record that.",
+    );
+    expect(hookNoticeStrings("ja").unrecorded(decisions, "given")).toBe(
+      "basou: この会話では、判断も次の一手も、まだ記録されていません。記録のお願いは一度 Codex に渡したので、同じ作業についてはもう渡りません。残したいことがあれば、Codex に記録を頼んでください。",
+    );
   });
 });
 

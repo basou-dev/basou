@@ -603,7 +603,7 @@ describe("basou protocol -- an edit made inside the block", () => {
 
     const listed = await list();
     expect(listed).toContain("Text: differs from what basou last wrote");
-    expect(listed).toContain("the Stop hook hands it to no running session");
+    expect(listed).toContain("so it is handed to no running session");
     expect(listed).toContain("A sync or an unsync would discard it");
     expect(listed).toContain("Sources: a sync would change the block's text");
 
@@ -1026,6 +1026,8 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
   let codexConfigPath: string;
   const stopBlock =
     "node '/abs/basou/packages/cli/dist/index.js' hook stop --block 2>/dev/null || true";
+  const promptCmd =
+    "node '/abs/basou/packages/cli/dist/index.js' hook user-prompt-submit 2>/dev/null || true";
 
   beforeEach(async () => {
     codexDir = join(dir, "codex");
@@ -1064,6 +1066,15 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
     await writeFile(
       hooksPath,
       JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command, timeout: 20 }] }] } }),
+    );
+  }
+
+  async function writePromptHook(command: string): Promise<void> {
+    await writeFile(
+      hooksPath,
+      JSON.stringify({
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command, timeout: 20 }] }] },
+      }),
     );
   }
 
@@ -1160,7 +1171,7 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
       "Stop hook: not registered, so running sessions are never handed an update. Run 'basou hook install' to register it.",
     );
     expect(lines).toContain(
-      "Codex Stop hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.",
+      "Codex UserPromptSubmit hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.",
     );
     expect(lines.indexOf("Block: not installed.")).toBeLessThan(
       lines.indexOf("Codex block: installed in the global Codex AGENTS.md."),
@@ -1186,17 +1197,14 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
     expect(claudeOnly).not.toContain("Codex");
   });
 
-  it("list says what becomes of the Codex Stop hook: its form, and whether Codex trusts it", async () => {
+  it("list says the Stop hook hands the update over where it is in the form that holds the turn", async () => {
+    // As basou 1.8 and 1.9 registered it; without --block it tells the agent nothing.
     await writeStopHook(stopBlock.replace(" --block", ""));
-    expect(await listCodex()).toContain(
-      "Codex Stop hook: registered without --block, so nothing it says reaches a Codex session.",
-    );
-
+    expect(await listCodex()).toContain("Codex UserPromptSubmit hook: not registered,");
     await writeStopHook(stopBlock);
     expect(await listCodex()).toContain(
       "Codex Stop hook: registered, but not yet trusted by Codex (review pending — it is skipped until you trust it); until Codex runs it, running Codex sessions are never handed an update.",
     );
-
     const { codexHookStateKey, commandHandlerFields, computeCodexHookIdentityHash } = await import(
       "../lib/codex-hook-trust.js"
     );
@@ -1209,8 +1217,40 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
     });
     const key = codexHookStateKey(hooksPath, "stop", 0, 0);
     await writeFile(codexConfigPath, `[hooks.state."${key}"]\ntrusted_hash = "${hash}"\n`);
+    const held =
+      "Codex Stop hook: registered and trusted by Codex, so a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text when it changed after the session started.";
+    expect(await listCodex()).toContain(held);
+
+    // Beside a UserPromptSubmit hook Codex does not run, it is still the one that hands it over.
+    const hook = (command: string) => [{ hooks: [{ type: "command", command, timeout: 20 }] }];
+    const both = { Stop: hook(stopBlock), UserPromptSubmit: hook(promptCmd) };
+    await writeFile(hooksPath, JSON.stringify({ hooks: both }));
+    expect(await listCodex()).toContain(held);
+    // Where Codex runs neither, the line is about the one install registers.
+    await writeFile(codexConfigPath, "");
+    expect(await listCodex()).toContain("Codex UserPromptSubmit hook: registered, but not yet");
+  });
+
+  it("list says whether the Codex UserPromptSubmit hook is registered and trusted", async () => {
+    await writePromptHook(promptCmd);
     expect(await listCodex()).toContain(
-      "Codex Stop hook: registered and trusted by Codex, so a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text when it changed after the session started.",
+      "Codex UserPromptSubmit hook: registered, but not yet trusted by Codex (review pending — it is skipped until you trust it); until Codex runs it, running Codex sessions are never handed an update.",
+    );
+
+    const { codexHookStateKey, commandHandlerFields, computeCodexHookIdentityHash } = await import(
+      "../lib/codex-hook-trust.js"
+    );
+    const fields = commandHandlerFields({ type: "command", command: promptCmd, timeout: 20 });
+    if (fields === null) throw new Error("fixture");
+    const hash = computeCodexHookIdentityHash({
+      eventKey: "user_prompt_submit",
+      matcher: undefined,
+      handler: fields,
+    });
+    const key = codexHookStateKey(hooksPath, "user_prompt_submit", 0, 0);
+    await writeFile(codexConfigPath, `[hooks.state."${key}"]\ntrusted_hash = "${hash}"\n`);
+    expect(await listCodex()).toContain(
+      "Codex UserPromptSubmit hook: registered and trusted by Codex, so a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text with your next message when it changed after the session started.",
     );
 
     await writeFile(
@@ -1218,18 +1258,18 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
       `[hooks.state."${key}"]\ntrusted_hash = "${hash}"\nenabled = false\n`,
     );
     expect(await listCodex()).toContain(
-      "Codex Stop hook: registered, but disabled in the Codex config (enabled = false);",
+      "Codex UserPromptSubmit hook: registered, but disabled in the Codex config (enabled = false);",
     );
 
     await rm(codexConfigPath);
     await mkdir(codexConfigPath);
     expect(await listCodex()).toMatch(
-      /Codex Stop hook: registered; trust state unknown \(.*\), so basou cannot tell whether Codex runs it\. While it runs, a running Codex session/,
+      /Codex UserPromptSubmit hook: registered; trust state unknown \(.*\), so basou cannot tell whether Codex runs it\. While it runs, a running Codex session/,
     );
 
     await writeFile(hooksPath, "{ not json");
     expect(await listCodex()).toContain(
-      "Codex Stop hook: could not tell whether it is registered (the Codex hooks.json could not be read).",
+      "Codex hooks: could not tell whether one that hands over an update is registered (the Codex hooks.json could not be read).",
     );
   });
 
@@ -1274,7 +1314,7 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
     const lines = joinCalls(out).split("\n");
     expect(lines).toContain("Block: not installed.");
     expect(lines).toContain("Codex block: the file could not be read.");
-    expect(lines.some((line) => line.startsWith("Codex Stop hook:"))).toBe(true);
+    expect(lines.some((line) => line.startsWith("Codex UserPromptSubmit hook:"))).toBe(true);
     expect(process.exitCode).toBeUndefined();
 
     // The same path does fail when Claude Code's file cannot be read, as it did.
@@ -1429,6 +1469,6 @@ describe("protocol commands against each tool's fixed file (built CLI)", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("Block: installed in the global CLAUDE.md.");
     expect(result.stdout).toContain("Codex block: not installed.");
-    expect(result.stdout).toContain("Codex Stop hook: not registered");
+    expect(result.stdout).toContain("Codex UserPromptSubmit hook: not registered");
   });
 });
