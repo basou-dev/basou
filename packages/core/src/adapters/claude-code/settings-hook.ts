@@ -53,6 +53,8 @@ export type BuildStopHookCommandOptions = {
   cliEntry: string;
   /** Register the blocking (opt-in enforcement) form. */
   block?: boolean;
+  /** Register the form that shows the user a notice (`--notice`, for Codex). Not with `block`. */
+  notice?: boolean;
   /** Enable the opt-in review gate (adds `--require-review`). */
   requireReview?: boolean;
   /** Override the file-edit threshold passed to `hook stop`. */
@@ -79,6 +81,7 @@ function shellQuote(value: string): string {
 export function buildStopHookCommand(options: BuildStopHookCommandOptions): string {
   const flags: string[] = [];
   if (options.block === true) flags.push("--block");
+  if (options.notice === true) flags.push("--notice");
   if (options.requireReview === true) flags.push("--require-review");
   if (options.minEdits !== undefined) flags.push(`--min-edits ${options.minEdits}`);
   const suffix = flags.length > 0 ? ` ${flags.join(" ")}` : "";

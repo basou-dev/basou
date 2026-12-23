@@ -11,12 +11,16 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type SimpleGit, simpleGit } from "simple-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getUntrackedFiles } from "../git/working-tree.js";
 import type { Manifest } from "../schemas/manifest.schema.js";
-import { readSessionObservation, writeSessionObservation } from "./observation.js";
+import {
+  firstSeenFilesOf,
+  readSessionObservation,
+  writeSessionObservation,
+} from "./observation.js";
 import { observedRepoRoots, observeSessionChanges, recordSessionBaseline } from "./observe.js";
 
 // The real implementation, wrapped so a test can make one call fail: no git
@@ -704,6 +708,46 @@ describe("recordSessionBaseline behind a .basou/tmp that is a symlink", () => {
       expect((await readFile(index)).equals(before)).toBe(true);
     },
   );
+});
+
+describe("observeSessionChanges: when a file was first seen changed", () => {
+  const T2 = "2026-09-22T11:00:00.000Z";
+  const T3 = "2026-09-22T11:30:00.000Z";
+  const firstSeen = async (nowIso: string): Promise<Record<string, string>> => {
+    const result = await observeSessionChanges({
+      observationsDir,
+      externalId: EXTERNAL_ID,
+      nowIso,
+    });
+    if (result === null) throw new Error("not observed");
+    return Object.fromEntries(
+      firstSeenFilesOf(result).map((file) => [basename(file.path), file.firstSeenAt]),
+    );
+  };
+
+  it("keeps the time over later passes, and while the file is away", async () => {
+    await baseline();
+    await writeFile(join(repo, "a.txt"), "a\n");
+    expect(await firstSeen(T1)).toEqual({ "a.txt": T1 });
+    await rm(join(repo, "a.txt"));
+    await writeFile(join(repo, "b.txt"), "b\n");
+    expect(await firstSeen(T2)).toEqual({ "b.txt": T2 });
+    await writeFile(join(repo, "a.txt"), "a again\n");
+    expect(await firstSeen(T3)).toEqual({ "a.txt": T1, "b.txt": T2 });
+  });
+
+  it("takes a file an earlier basou observed as seen by that observation's time", async () => {
+    await baseline();
+    await writeFile(join(repo, "a.txt"), "a\n");
+    await firstSeen(T1);
+    const stored = await readSessionObservation(observationsDir, EXTERNAL_ID);
+    if (stored === null) throw new Error("fixture");
+    const { first_seen: _, ...earlier } = stored;
+    expect(firstSeenFilesOf(earlier).map((file) => file.firstSeenAt)).toEqual([T1]);
+    await writeSessionObservation(observationsDir, earlier);
+    await writeFile(join(repo, "b.txt"), "b\n");
+    expect(await firstSeen(T2)).toEqual({ "a.txt": T1, "b.txt": T2 });
+  });
 });
 
 describe("observeSessionChanges and basou's own store", () => {

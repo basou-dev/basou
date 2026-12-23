@@ -52,9 +52,10 @@ import {
   type ProtocolEntry,
 } from "../lib/protocols-config.js";
 import {
-  type CodexStopHookState,
+  type CodexHookState,
   isClaudeStopHookRegistered,
-  readCodexStopHookState,
+  readCodexBlockingStopHookState,
+  readCodexPromptHookState,
 } from "./hook.js";
 
 /** Marker pair that delimits the basou-managed protocol block in the target. */
@@ -97,7 +98,7 @@ export type ProtocolListContext = {
    */
   claudeTargetPath?: string;
   codexTargetPath?: string;
-  /** Override path to the Codex hooks.json the Codex Stop hook is registered in. */
+  /** Override path to the Codex hooks.json the Codex hooks are registered in. */
   codexHooksPath?: string;
   /** Override path to the Codex config.toml that records whether Codex trusts that hook. */
   codexConfigPath?: string;
@@ -626,7 +627,7 @@ function describeInstalledBlock(generated: string, sources: SourcesReading): str
       break;
     case "edited":
       lines.push(
-        "Text: differs from what basou last wrote (it changed after the last sync), so the Stop hook hands it to no running session.",
+        "Text: differs from what basou last wrote (it changed after the last sync), so it is handed to no running session.",
       );
       break;
     case "unknown":
@@ -689,36 +690,46 @@ async function describeStopHook(settingsPath: string | undefined): Promise<strin
   }
 }
 
+/** How far a Codex hook is from being run: trusted, not known, not run, not there. */
+function codexRunRank(state: CodexHookState): number {
+  if (!state.registered) return 0;
+  if (state.trust.status === "trusted") return 3;
+  return state.trust.status === "unknown" ? 2 : 1;
+}
+
 /**
- * The Codex Stop hook line of `protocol list`. Codex takes a Stop hook's
- * message only as a block, and runs a hook only once it is trusted, so the
- * line says whether both hold.
+ * The Codex line of `protocol list`. A Codex session is handed an update with
+ * the user's next message, by the UserPromptSubmit hook, or by the Stop hook
+ * basou 1.8 and 1.9 registered, holding the turn. Codex runs a hook only once
+ * it is trusted, so where both are there the line is about the one it runs, and
+ * says whether it does.
  */
-async function describeCodexStopHook(
+async function describeCodexUpdateHook(
   hooksPath: string | undefined,
   configPath: string | undefined,
 ): Promise<string> {
-  let state: CodexStopHookState;
+  let state: CodexHookState;
+  let held = false;
   try {
-    state = await readCodexStopHookState(hooksPath, configPath);
+    const prompt = await readCodexPromptHookState(hooksPath, configPath);
+    const stop = await readCodexBlockingStopHookState(hooksPath, configPath);
+    held = codexRunRank(stop) > codexRunRank(prompt);
+    state = held ? stop : prompt;
   } catch {
-    return "Codex Stop hook: could not tell whether it is registered (the Codex hooks.json could not be read).";
+    return "Codex hooks: could not tell whether one that hands over an update is registered (the Codex hooks.json could not be read).";
   }
-  const handed =
-    "a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text when it changed after the session started";
+  const name = held ? "Stop hook" : "UserPromptSubmit hook";
+  const handed = `a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text ${held ? "" : "with your next message "}when it changed after the session started`;
   if (!state.registered) {
-    return "Codex Stop hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.";
-  }
-  if (!state.blocking) {
-    return "Codex Stop hook: registered without --block, so nothing it says reaches a Codex session. Run 'basou hook install codex --stop' to register it with --block.";
+    return "Codex UserPromptSubmit hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.";
   }
   switch (state.trust.status) {
     case "trusted":
-      return `Codex Stop hook: registered and trusted by Codex, so ${handed}.`;
+      return `Codex ${name}: registered and trusted by Codex, so ${handed}.`;
     case "unknown":
-      return `Codex Stop hook: registered; ${describeCodexHookTrust(state.trust)}, so basou cannot tell whether Codex runs it. While it runs, ${handed}.`;
+      return `Codex ${name}: registered; ${describeCodexHookTrust(state.trust)}, so basou cannot tell whether Codex runs it. While it runs, ${handed}.`;
     default:
-      return `Codex Stop hook: registered, but ${describeCodexHookTrust(state.trust)}; until Codex runs it, running Codex sessions are never handed an update.`;
+      return `Codex ${name}: registered, but ${describeCodexHookTrust(state.trust)}; until Codex runs it, running Codex sessions are never handed an update.`;
   }
 }
 
@@ -726,8 +737,8 @@ async function describeCodexStopHook(
  * Codex reads AGENTS.override.md instead of AGENTS.md from the same folder
  * when the override has text (an empty or blank one is passed over, and
  * AGENTS.md is read), so while the override has text a Codex session does not
- * read the block in AGENTS.md at its start. The Stop hook still hands a running
- * session the block's text when it changed, since it reads AGENTS.md itself.
+ * read the block in AGENTS.md at its start. A running session is still handed
+ * the block's text when it changed, since basou's hook reads AGENTS.md itself.
  * Measured on Codex 0.169.1. `null` when there is nothing to say.
  */
 async function codexOverrideNote(target: string): Promise<string | null> {
@@ -848,7 +859,7 @@ async function listFace(
   if (face.tool === "codex") {
     const note = await codexOverrideNote(target);
     if (note !== null) console.log(note);
-    console.log(await describeCodexStopHook(ctx.codexHooksPath, ctx.codexConfigPath));
+    console.log(await describeCodexUpdateHook(ctx.codexHooksPath, ctx.codexConfigPath));
   } else {
     console.log(await describeStopHook(ctx.claudeSettingsPath));
   }

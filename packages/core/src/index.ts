@@ -57,22 +57,30 @@ export type {
   CodexRolloutDerivation,
   CodexRolloutRecord,
   CodexRolloutToPayloadOptions,
+  CodexStopHookEvaluation,
   CodexUnreadRecords,
   SessionStartHookLocation,
   SessionStartHookRemoval,
   SessionStartHookUpsert,
 } from "./adapters/codex/index.js";
 export {
+  buildCodexPromptHookCommand,
   buildSessionStartHookCommand,
   CODEX_IMPORT_SOURCE,
+  CODEX_REMINDER_LEAD,
   codexAdapterMetadata,
   codexRolloutToImportDerivation,
   codexRolloutToImportPayload,
   evaluateCodexStopHook,
+  findBasouCodexPromptHook,
   findBasouCodexStopHook,
+  findBasouCodexStopHooks,
   findBasouSessionStartHook,
+  isBasouPromptHookCommand,
   isBasouSessionStartHookCommand,
   isCodexRollout,
+  lastCodexToolActivityAt,
+  removeCodexPromptHook,
   removeCodexStopHook,
   removeSessionStartHook,
   resolveCodexCommand,
@@ -80,6 +88,7 @@ export {
   SESSION_START_HOOK_MATCHER,
   SESSION_START_HOOK_STATUS_MESSAGE,
   SESSION_START_HOOK_TIMEOUT_SECONDS,
+  upsertCodexPromptHook,
   upsertCodexStopHook,
   upsertSessionStartHook,
 } from "./adapters/codex/index.js";
@@ -293,6 +302,7 @@ export {
 export type {
   BoardInitStrings,
   BoardPageStrings,
+  HookNoticeStrings,
   PresetStrings,
   ViewLanguage,
   ViewStrings,
@@ -300,6 +310,7 @@ export type {
 export {
   boardInitStrings,
   boardPageStrings,
+  hookNoticeStrings,
   isPositionBoardLine,
   isPositionNearbyLine,
   presetStrings,
@@ -562,12 +573,14 @@ export {
   ZERO_DURATION_RETIRED_SINCE,
 } from "./schemas/index.js";
 export type {
+  FirstSeenFile,
   ObservedFile,
   ObservedRepo,
   SessionObservation,
 } from "./session/observation.js";
 export {
   assertObservationsDirSafe,
+  firstSeenFilesOf,
   observedFilesOf,
   readSessionObservation,
   SESSION_OBSERVATION_SCHEMA_VERSION,

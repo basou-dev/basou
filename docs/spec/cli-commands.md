@@ -49,11 +49,12 @@ basou decision gaps        # open decisions that no task carries
 # Hooks (handlers an AI tool runs at its own lifecycle points)
 basou hook install [claude|codex]    # register the Claude Code Stop + SessionStart hooks
                                      #   (default) or the Codex SessionStart hook (with
-                                     #   --stop, its Stop hook too), once, in the tool's
-                                     #   user config
+                                     #   --stop, its Stop and UserPromptSubmit hooks
+                                     #   too), once, in the tool's user config
 basou hook status [claude|codex]     # is it registered (codex: and has Codex trusted it yet)
 basou hook uninstall [claude|codex]
-basou hook stop | session-start      # the handlers themselves — the tool invokes them, not you
+basou hook stop | session-start | user-prompt-submit
+                                     # the handlers themselves — the tool invokes them, not you
 
 # Progress board (guaranteed from 1.1.0, see compatibility.md; the shapes it
 #   reads and writes are in board.md)
@@ -135,8 +136,8 @@ every workspace's sessions read them.
   It refuses when `~/.codex` does not exist. Codex reads
   `AGENTS.override.md` from the same folder instead of `AGENTS.md` when the
   override holds text (an empty or blank one is passed over); while it does,
-  a Codex session does not read the block at its start (the Stop hook still
-  hands a running one an update), and `protocol list` says so. No
+  a Codex session does not read the block at its start (a running one is still
+  handed an update), and `protocol list` says so. No
   workspace's position is written here: until 0.39 `basou refresh` and `basou
   run codex` could render the workspace's orientation there (opt-in via the
   now-retired `channels.codex`), which put one workspace's position in every
@@ -158,8 +159,9 @@ not disobedience — the new text simply never arrived. No SessionStart hook can
 close this, because it fires at the one moment the copy is already fresh. The
 Stop hook does: `basou hook stop` hands a running session the protocols when
 they changed after it started. A Codex session is handed what was synced into
-`~/.codex/AGENTS.md`, the file it read at its start, once `basou hook install
-codex --stop` has registered the Codex Stop hook (see below).
+`~/.codex/AGENTS.md`, the file it read at its start, with the user's next
+message, once `basou hook install codex --stop` has registered the Codex
+UserPromptSubmit hook (see below).
 
 It delivers the protocol TEXT, not a pointer to it. basou is a read-only reader
 and cannot observe whether an agent re-read a file, so a "go re-read this"
@@ -187,9 +189,9 @@ stamp (see below). A block written by an older basou carries no stamp, and
 nothing is claimed about it until the next sync.
 Delivery happens once per block STATE, not once per session: the hook finds its
 own earlier delivery in the transcript, where the tool records a hook's output
-(Codex records it in the rollout as a message in the user's place), so a second
-update in one session — usually the correction of the first — still lands, and
-nothing new is written to disk.
+(Codex records it in the rollout as a message), so a second update in one
+session — usually the correction of the first — still lands, and nothing new is
+written to disk.
 
 **An edit made inside the block.** `protocol sync` regenerates everything
 between the markers and `protocol unsync` removes it, so an edit made inside
@@ -246,16 +248,16 @@ that cannot be read is said to be so, and the listing goes on.
 - whether basou's Stop hook is registered in `~/.claude/settings.json`, read as
   `basou hook status` reads it. Without it, running sessions are never handed
   an update;
-- for Codex, whether basou's Stop hook is registered in `~/.codex/hooks.json`
-  in the blocking form (the only one whose message reaches a Codex session),
-  and whether Codex trusts it, read as `basou hook status codex` reads them,
-  and whether `AGENTS.override.md` beside the file holds text, so that Codex
-  reads it instead;
+- for Codex, whether the hook that hands a session an update is registered in
+  `~/.codex/hooks.json` (basou's UserPromptSubmit hook or, where Codex does not
+  run that one, a Stop hook in the `--block` form) and whether Codex trusts it, read
+  as `basou hook status codex` reads them, and whether `AGENTS.override.md`
+  beside the file holds text, so that Codex reads it instead;
 - each kept copy of an edited block, and when it was kept.
 
 What list cannot show is what depends on a session -- when it started, whether
 the file changed after that, and whether that session was already handed this
-text. The Stop hook judges those on each turn.
+text. The hook judges those on each turn.
 
 A block stamped by a basou before this digest rule took the digest of the text
 as written. That is the same digest for rendered text with LF line ends that
@@ -397,48 +399,111 @@ not registered or not trusted. Both `install` and `status` also say when
 `~/.codex/AGENTS.md` still carries an orientation block an earlier basou
 rendered, and name `basou channel clear codex`.
 
-**The Codex Stop hook.** `basou hook install codex --stop` also registers, in
-the same `~/.codex/hooks.json`, a Stop hook that runs `basou hook stop
---block`; `--require-review` and `--min-edits <n>` pass through to it as for
-Claude Code. Without `--stop` the install registers the SessionStart hook
-alone, as before, and leaves a Stop hook already there as it is. `basou hook
-uninstall codex` removes both. The hook is always the blocking form: Codex
-takes a Stop hook's message only as a block, which holds the turn once. Codex
-shows the reason as a message in the user's place, so it opens with a line
-saying that it comes from basou's Stop hook, not from the user, and that the
-turn ends once the agent acts on it or stops.
+**Reminding a Codex session: two hooks, and no held turn.** `basou hook install
+codex --stop` also registers, in the same `~/.codex/hooks.json`:
 
-It applies Claude Code's rules to the Codex rollout. A session that changed at
-least `--min-edits` files (2 by default) or answered a `request_user_input`
-question in words other than its options, and ran no capture command, is
-reminded to record its decisions and next step. With `--require-review`, a
-session that shipped after enough edits and recorded no review is reminded
-once per ship. Protocols synced into `~/.codex/AGENTS.md` after the session
-started are handed to it once. The commands are the `exec_command` calls and
-the commands a scripted call runs, as the import reads them; the edits are the
-files each `completed` `FileChange` record lists (one per `apply_patch` call in
-a rollout that holds no such record); a reminder already given is found by its
-mark in the rollout. Codex alone also counts toward the capture reminder the
-files the git observation recorded as changed since the session started, the
-larger of the two counts, since a session that writes through the shell leaves
-only commands in its rollout. The observation covers the workspace's
-repositories, not the session alone: a file someone else changed in that time
-(the operator, another agent) is counted too, so a session that only read can
-be reminded, and when the observed count is the one used the reminder says
-that git shows the files changed rather than that the session edited them. The
-review reminder counts patched files only, as Claude Code's counts the edit
-tools: an observation has no order, so it cannot say which edits came before a
-ship. The order of the calls inside one script is not known either, so a ship
-a script makes is taken to follow every edit the same script made.
+- a **Stop hook** that runs `basou hook stop --notice`. When a turn ends, it
+  records the session's file changes through git against the baseline the
+  SessionStart hook took, as in Claude Code. When the turn added something
+  (changed a file, had a free-form answer, shipped) and the session has done
+  work that calls for a reminder (below) without recording a decision or next
+  step, or a review, it shows the user one line saying so. It tells the agent
+  nothing;
+- a **UserPromptSubmit hook** that runs `basou hook user-prompt-submit`. When
+  the user sends the next message, it adds what the session owes to the
+  session's context. The text opens with a line saying that it is basou's and
+  not the user's, that the user's message comes first, and that the final reply
+  must hold the whole answer to it.
 
-It speaks only for a workspace registered in `~/.basou/portfolio.yaml`, and
-says nothing elsewhere. It records the
-session's file changes through git against the baseline the SessionStart hook
-took, as in Claude Code. A session the desktop app runs on its own (Codex
-sends it with `transcript_path` null: drafting suggestions for a project,
-predicting the next message) is neither reminded nor observed. `basou hook
-status codex` reports the Stop hook, its mode, and whether Codex has trusted
-it; Codex records that trust apart from the SessionStart hook's.
+A Codex Stop hook can reach the agent only by blocking, which makes it write
+one more message, and the Codex desktop app shows a turn's last message in
+place of the ones before it: the answer the user asked for goes out of sight.
+So the agent hears nothing until the next message. The line the user sees is
+for what that leaves out: a session that gets no next message, and one whose
+agent was reminded and still recorded nothing. The files a turn changed are
+told as below: one that only git shows, seen changed before, brings no line.
+
+`--require-review` and `--min-edits <n>` pass through to both hooks. Without
+`--stop` the install registers the SessionStart hook alone, and leaves either
+of these hooks already there as it is. `basou hook uninstall codex` removes all
+three. Codex records its trust for each hook apart, so both ask to be reviewed;
+`basou hook status codex` reports each one and its trust.
+
+The line says that Codex is reminded with the next message only while a
+reminder is owed and Codex runs the UserPromptSubmit hook: registered in
+`~/.codex/hooks.json`, and trusted and not turned off in
+`~/.codex/config.toml`. Where either file cannot be read, basou takes the hook
+for one Codex runs; and it takes the two hooks to carry the same flags, as
+install registers them. Otherwise the line says that Codex may not be reminded,
+and names `basou hook status codex`. When the capture reminder was already
+given and is not due again, it says that instead. A protocol update is never
+mentioned: it is for the agent.
+
+It is written in the language of the workspace's generated views, the one its
+anchor repository declares ([generated-markdown
+§10.0](generated-markdown.md#100-generated-content-language-the-workspace-speaks-the-anchors-language)):
+Japanese for `ja`, English otherwise. What the agent is handed is in English.
+
+**What is owed.** Claude Code's rules, applied to the Codex rollout. A session
+that made at least `--min-edits` file edits (2 by default) or answered a
+`request_user_input` question in words other than its options, and ran no
+capture command, is reminded to record its decisions and next step. The
+reminder is given once for the work it covers: again only when the session has
+since been asked and answered another such question, or at least `--min-edits`
+files have changed since (one, for `--min-edits 0`). Those files are counted by
+name: the larger of those its patches changed and those git shows. A file a
+patch changed counts even if the reminder covered it before; one only git shows
+counts the first time it is seen changed, so a file written again through the
+shell, or back after a branch was switched, is not new. With
+`--require-review`, a session that shipped after enough edits and recorded no
+review is reminded once per ship. Protocols synced into `~/.codex/AGENTS.md`
+after the session started are handed to it once. A reminder already given is
+found by its mark in the rollout; a rollout is read from its end, up to 8 MiB,
+so a reminder further back than that is not found, and the same work can be
+reminded of once more.
+
+The commands are the `exec_command` calls and the commands a scripted call
+runs, as the import reads them; the edits are the files each `completed`
+`FileChange` record lists (one per `apply_patch` call in a rollout that holds
+no such record). Codex alone also counts toward the capture reminder the files
+the git observation recorded as changed since the session started, the larger
+of the two counts, since a session that writes through the shell leaves only
+commands in its rollout. The observation covers the workspace's repositories,
+not the session alone: a file someone else changed in that time (the operator,
+another agent) is counted too, so a session that only read can be reminded, and
+when the observed count is the one used the reminder says that git shows the
+files changed rather than that the session edited them. After a reminder, such
+a file counts only if it was first seen after the session called a tool again.
+The UserPromptSubmit hook takes the observation itself when a tool was at work
+after the last one: a turn the user cuts off, or writes into, has had no Stop
+hook yet. The review reminder counts patched files only, as Claude Code's
+counts the edit tools: an observation has no order, so it cannot say which
+edits came before a ship. The order of the calls inside one script is not known
+either, so a ship a script makes is taken to follow every edit the same script
+made.
+
+These two hooks speak only for a workspace registered in
+`~/.basou/portfolio.yaml`, and say nothing elsewhere. A session the desktop app
+runs on its own (Codex sends it with `transcript_path` null: drafting
+suggestions for a project, predicting the next message) they neither remind nor
+observe. Codex runs the UserPromptSubmit hook for a message sent as the user's,
+not for one that another thread or agent sends a session: one driven that way
+is reminded when the user next writes to it.
+
+**The forms without `--notice`.** `basou hook stop --block` in a Codex session
+does what it did in 1.8 and 1.9, where `basou hook install codex --stop`
+registered it: when something is owed, it holds the turn once with the reminder
+as its reason, on every turn that still owes a capture. Codex shows the reason
+as a message in the user's place, so it opens with a line saying that it comes
+from basou's Stop hook. A hook registered in this form stays in it until `basou
+hook install codex --stop` is run again, which rewrites it and adds the
+UserPromptSubmit hook; `basou hook status codex` says when it is there. It
+leaves one Stop hook of basou's where there were several, since Codex runs
+every one registered. For target `codex`, `basou hook install` accepts
+`--block`, says on stderr that it has no effect there, and registers the same
+hooks. `basou hook stop` with neither flag writes what it writes for Claude
+Code, which reaches no Codex session. `--notice` and `--block` together are a
+usage error, and in a Claude Code session `--notice` says nothing.
 
 The face paths stay hard-coded: a configurable path would let basou append to
 arbitrary files.
@@ -553,7 +618,7 @@ last one is a hint: its absence does not show who wrote the `.basou/`, and a
 shallow clone can give it wrongly. Not printed: a directory outside git that
 holds the repository may stop resolving to another workspace, and in the
 sessions opened there the hooks begin to observe file changes, and the Codex
-Stop hook to remind.
+hooks to remind.
 
 `remove` takes the entry that is the given path, by its real path, or by the
 path as written when the folder is gone; an empty path, and one that is not

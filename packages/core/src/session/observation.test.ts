@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  firstSeenFilesOf,
   observedFileFrom,
   observedFilesOf,
   readSessionObservation,
@@ -73,6 +74,23 @@ describe("readSessionObservation", () => {
     await writeSessionObservation(dir, written);
     expect(await readSessionObservation(dir, written.external_id)).toEqual(written);
   });
+
+  it.each([null, "x", ["x"], { "/repo/src/a.ts": 1 }])(
+    "reads the files of one whose first_seen is %j, and takes them as seen by its own time",
+    async (broken) => {
+      const written = observation();
+      await writeFile(
+        join(dir, `${written.external_id}.json`),
+        JSON.stringify({ ...written, first_seen: broken }),
+      );
+      const read = await readSessionObservation(dir, written.external_id);
+      if (read === null) throw new Error("not read");
+      expect(observedFilesOf(read)).toEqual(observedFilesOf(written));
+      expect(firstSeenFilesOf(read)).toEqual([
+        { path: "/repo/src/a.ts", firstSeenAt: written.updated_at },
+      ]);
+    },
+  );
 
   it("returns null when nothing was written", async () => {
     expect(await readSessionObservation(dir, "missing-id")).toBeNull();

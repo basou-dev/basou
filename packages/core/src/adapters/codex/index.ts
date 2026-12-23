@@ -17,6 +17,13 @@ export {
   SESSION_START_HOOK_TIMEOUT_SECONDS,
   upsertSessionStartHook,
 } from "./hooks-json.js";
+export {
+  buildCodexPromptHookCommand,
+  findBasouCodexPromptHook,
+  isBasouPromptHookCommand,
+  removeCodexPromptHook,
+  upsertCodexPromptHook,
+} from "./prompt-hooks-json.js";
 export type {
   CodexRolloutDerivation,
   CodexRolloutRecord,
@@ -28,9 +35,16 @@ export {
   codexRolloutToImportDerivation,
   codexRolloutToImportPayload,
 } from "./rollout-importer.js";
-export { evaluateCodexStopHook, isCodexRollout } from "./stop-hook.js";
+export type { CodexStopHookEvaluation } from "./stop-hook.js";
+export {
+  CODEX_REMINDER_LEAD,
+  evaluateCodexStopHook,
+  isCodexRollout,
+  lastCodexToolActivityAt,
+} from "./stop-hook.js";
 export {
   findBasouCodexStopHook,
+  findBasouCodexStopHooks,
   removeCodexStopHook,
   upsertCodexStopHook,
 } from "./stop-hooks-json.js";

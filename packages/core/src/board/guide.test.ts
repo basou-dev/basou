@@ -582,7 +582,7 @@ describe("boardGuide: the gate on readers, the Stop hook and where a measure is 
 
   it("puts its own rule before a Stop hook's ask between measure and record", () => {
     expect(boardGuide(guideInput())).toContain(
-      "- A Stop hook may ask you, as a turn ends, to capture decisions or a note. From the measure of step 2 to the record of step 7, write nothing it asks for: say that the board is between its measure and its record. After step 7, capture what is worth capturing. This rule comes first while a board is being judged.",
+      "- A hook of basou's may ask you, as a turn ends or with the user's next message, to capture decisions or a note. From the measure of step 2 to the record of step 7, write nothing it asks for: say that the board is between its measure and its record. After step 7, capture what is worth capturing. This rule comes first while a board is being judged.",
     );
   });
 

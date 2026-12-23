@@ -190,7 +190,7 @@ session:
   because a session that edits through the shell (a heredoc, a `sed -i`, a
   script) names no path anywhere in its transcript, and would otherwise be
   recorded as having touched nothing. The observation is accumulated by
-  basou's SessionStart / Stop hooks into
+  basou's SessionStart / Stop hooks (and, in Codex, UserPromptSubmit) into
   `.basou/tmp/observations/<external_id>.json` — working state, not a record,
   consumed by the import.
 - The observed half joins `related_files` ONLY; it produces no `file_changed`

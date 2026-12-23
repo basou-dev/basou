@@ -49,22 +49,32 @@ export const SESSION_START_HOOK_CONTEXT_LIMIT = 0;
 export const SESSION_START_HOOK_STATUS_MESSAGE = "basou orient";
 
 /**
- * Recognize basou's own SessionStart hook among arbitrary hooks.json commands,
- * so `hook install codex` is idempotent (it upgrades the existing entry rather
- * than duplicating it) and `hook uninstall codex` removes only what basou owns.
- * Same anchoring rules as the Claude Stop hook: the path arm is pinned on
- * `@basou/cli` / `packages/cli` so a foreign tool whose path merely ends in
- * `cli/dist/index.js` is never mistaken for ours.
+ * Whether a hooks.json command runs `basou hook <handler>`, so that `hook
+ * install codex` rewrites basou's own entry rather than adding a second, and
+ * `hook uninstall codex` removes only what basou owns.
+ *
+ * The path arm is pinned on `@basou/cli` / `packages/cli` so a foreign tool
+ * whose path merely ends in `cli/dist/index.js` is never mistaken for ours. A
+ * bare `basou` counts where a shell would run it: as a word or the end of a
+ * path, or opening what a `-c` runs. In another tool's name (`other-basou`), in
+ * text another command prints, or before a longer handler name it is not ours.
  */
-const BASOU_SESSION_START_HOOK =
-  /(?:\bbasou|(?:@basou|packages)\/cli\/dist\/index\.js['"]?)\s+hook\s+session-start\b/;
+export function isBasouCodexHookCommand(
+  command: string,
+  handler: "session-start" | "stop" | "user-prompt-submit",
+): boolean {
+  return new RegExp(
+    `(?:(?:^|[\\s;&|(/\`]|\\s-\\w*c\\s*['"])basou|(?:@basou|packages)/cli/dist/index\\.js)['"]?\\s+hook\\s+${handler}(?![\\w-])`,
+  ).test(command);
+}
 
+/** Recognize basou's own SessionStart hook (see {@link isBasouCodexHookCommand}). */
 export function isBasouSessionStartHookCommand(command: string): boolean {
-  return BASOU_SESSION_START_HOOK.test(command);
+  return isBasouCodexHookCommand(command, "session-start");
 }
 
 /** Wrap a string in single quotes for POSIX sh, escaping any embedded single quote. */
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
@@ -154,6 +164,8 @@ export type CodexHandlerSpec = {
 
 export type CodexHandlerInstallSpec = CodexHandlerSpec & {
   canonical: Record<string, unknown>;
+  /** Leave one basou handler of the event: remove the ones after the first. */
+  only?: boolean;
   /** The new group's matcher; omitted when the event takes none. */
   matcher?: string;
 };
@@ -163,6 +175,10 @@ export type CodexHandlerInstallSpec = CodexHandlerSpec & {
  * existing basou handler is rewritten to the canonical fields; a foreign
  * handler, another event, or any other key is left untouched. A new install
  * appends its own group so it never widens or narrows someone else's matcher.
+ *
+ * With `only`, basou's other handlers of the event are removed, which counts as
+ * an update: Codex runs every handler registered, so a `--block` Stop hook left
+ * beside the rewritten one would go on holding the turn.
  */
 export function upsertCodexHandler(
   hooksFile: unknown,
@@ -187,12 +203,13 @@ export function upsertCodexHandler(
   for (const group of groups) {
     if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
     for (const entry of group.hooks) {
-      if (!isRecord(entry)) continue;
-      if (typeof entry.command === "string" && spec.isOurs(entry.command)) {
-        const unchanged = Object.keys(spec.canonical).every((k) => entry[k] === spec.canonical[k]);
-        Object.assign(entry, spec.canonical);
-        return { hooksFile: root, action: unchanged ? "unchanged" : "updated" };
-      }
+      if (!isOurHandler(entry, spec)) continue;
+      const unchanged = Object.keys(spec.canonical).every((k) => entry[k] === spec.canonical[k]);
+      Object.assign(entry, spec.canonical);
+      const rest = spec.only === true ? withoutHandlers(groups, spec, entry) : groups;
+      const alone = rest.length === groups.length && rest.every((kept, i) => kept === groups[i]);
+      hooks[spec.event] = rest;
+      return { hooksFile: root, action: unchanged && alone ? "unchanged" : "updated" };
     }
   }
 
@@ -201,6 +218,30 @@ export function upsertCodexHandler(
     hooks: [{ ...spec.canonical }],
   });
   return { hooksFile: root, action: "installed" };
+}
+
+function isOurHandler(
+  entry: unknown,
+  spec: CodexHandlerSpec,
+): entry is Record<string, unknown> & { command: string } {
+  return isRecord(entry) && typeof entry.command === "string" && spec.isOurs(entry.command);
+}
+
+/**
+ * `groups` without basou's handlers, but for `keep`. A group that held nothing
+ * else is dropped; one that held none is returned as it is, the same object.
+ */
+function withoutHandlers(
+  groups: ReadonlyArray<unknown>,
+  spec: CodexHandlerSpec,
+  keep?: Record<string, unknown>,
+): unknown[] {
+  return groups.flatMap((group) => {
+    if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
+    const kept = group.hooks.filter((entry) => entry === keep || !isOurHandler(entry, spec));
+    if (kept.length === group.hooks.length) return [group];
+    return kept.length === 0 ? [] : [{ ...group, hooks: kept }];
+  });
 }
 
 /**
@@ -220,30 +261,10 @@ export function removeCodexHandlers(
   const hooks = root.hooks as Record<string, unknown>;
   const groups = hooks[spec.event] as unknown[];
 
-  let removed = false;
-  const kept: unknown[] = [];
-  for (const group of groups) {
-    if (!isRecord(group) || !Array.isArray(group.hooks)) {
-      kept.push(group);
-      continue;
-    }
-    const keptHandlers = group.hooks.filter((entry) => {
-      if (isRecord(entry) && typeof entry.command === "string" && spec.isOurs(entry.command)) {
-        removed = true;
-        return false;
-      }
-      return true;
-    });
-    if (keptHandlers.length === group.hooks.length) {
-      kept.push(group);
-    } else if (keptHandlers.length > 0) {
-      group.hooks = keptHandlers;
-      kept.push(group);
-    }
-    // else: the group held only basou handlers and is now empty -> drop it
+  const kept = withoutHandlers(groups, spec);
+  if (kept.length === groups.length && kept.every((group, i) => group === groups[i])) {
+    return { hooksFile: root, action: "absent" };
   }
-
-  if (!removed) return { hooksFile: root, action: "absent" };
 
   if (kept.length === 0) {
     delete hooks[spec.event];
@@ -256,36 +277,43 @@ export function removeCodexHandlers(
   return { hooksFile: root, action: "removed" };
 }
 
-/** Locate basou's installed handler for one event, or null if none is registered. */
-export function findCodexHandler(
+/** Locate every basou handler installed for one event, in the order Codex numbers them. */
+export function findCodexHandlers(
   hooksFile: unknown,
   spec: CodexHandlerSpec,
-): SessionStartHookLocation | null {
+): SessionStartHookLocation[] {
   if (
     !isRecord(hooksFile) ||
     !isRecord(hooksFile.hooks) ||
     !Array.isArray(hooksFile.hooks[spec.event])
   ) {
-    return null;
+    return [];
   }
   const groups = hooksFile.hooks[spec.event] as unknown[];
-  for (let g = 0; g < groups.length; g++) {
-    const group = groups[g];
-    if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
-    for (let h = 0; h < group.hooks.length; h++) {
-      const entry = group.hooks[h];
-      if (isRecord(entry) && typeof entry.command === "string" && spec.isOurs(entry.command)) {
-        return {
-          command: entry.command,
-          groupIndex: g,
-          handlerIndex: h,
-          matcher: typeof group.matcher === "string" ? group.matcher : undefined,
-          handler: structuredClone(entry),
-        };
-      }
-    }
-  }
-  return null;
+  return groups.flatMap((group, groupIndex) => {
+    if (!isRecord(group) || !Array.isArray(group.hooks)) return [];
+    return group.hooks.flatMap((entry, handlerIndex) =>
+      isOurHandler(entry, spec)
+        ? [
+            {
+              command: entry.command,
+              groupIndex,
+              handlerIndex,
+              matcher: typeof group.matcher === "string" ? group.matcher : undefined,
+              handler: structuredClone(entry),
+            },
+          ]
+        : [],
+    );
+  });
+}
+
+/** Locate basou's installed handler for one event, or null if none is registered. */
+export function findCodexHandler(
+  hooksFile: unknown,
+  spec: CodexHandlerSpec,
+): SessionStartHookLocation | null {
+  return findCodexHandlers(hooksFile, spec)[0] ?? null;
 }
 
 const SESSION_START_SPEC: CodexHandlerSpec = {

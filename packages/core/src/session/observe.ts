@@ -10,9 +10,11 @@ import {
 import type { Manifest } from "../schemas/manifest.schema.js";
 import {
   assertObservationsDirSafe,
+  firstSeenFilesOf,
   type ObservedFile,
   type ObservedRepo,
   observedFileFrom,
+  observedFilesOf,
   readSessionObservation,
   SESSION_OBSERVATION_SCHEMA_VERSION,
   type SessionObservation,
@@ -159,6 +161,9 @@ async function dirtyPaths(
  * "net change since the session started" for tracked files, committed or not,
  * so there is nothing to merge across turns and no way for the two halves to
  * disagree. A file that was changed and then reverted correctly disappears.
+ * Only the time each path was first seen changed is carried over
+ * (`first_seen`); it says nothing of what the session changed, and no import
+ * reads it.
  *
  * Per repository, a failure keeps that repository's PREVIOUS file list rather
  * than clearing it: the common cause is a base commit that no longer resolves
@@ -189,7 +194,12 @@ export async function observeSessionChanges(
     repos.push({ ...repo, files });
   }
 
+  // What was seen before keeps its time, whether or not it is still in the list.
+  const firstSeen: Record<string, string> = { ...existing.first_seen };
+  for (const file of firstSeenFilesOf(existing)) firstSeen[file.path] ??= file.firstSeenAt;
   const updated: SessionObservation = { ...existing, updated_at: input.nowIso, repos };
+  for (const file of observedFilesOf(updated)) firstSeen[file.path] ??= input.nowIso;
+  updated.first_seen = firstSeen;
   await writeSessionObservation(input.observationsDir, updated);
   return updated;
 }

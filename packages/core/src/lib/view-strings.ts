@@ -1977,3 +1977,68 @@ const BOARD_INIT_JA: BoardInitStrings = {
 export function boardInitStrings(language: ViewLanguage): BoardInitStrings {
   return language === "ja" ? BOARD_INIT_JA : BOARD_INIT_EN;
 }
+
+/**
+ * What a hook shows the PERSON at the tool, in the workspace's view language.
+ * What a hook hands the agent stays in English, like the rest of its prompts.
+ */
+export type HookNoticeStrings = {
+  /**
+   * A Codex turn that added something ended with something not recorded.
+   * `decisions` / `review` say what; at least one is true.
+   */
+  unrecorded: (
+    missing: { decisions: boolean; review: boolean },
+    reminder: HookReminderState,
+  ) => string;
+};
+
+/**
+ * What becomes of the agent's reminder: basou's UserPromptSubmit hook hands it
+ * over with the user's next message; Codex does not run that hook; or it was
+ * handed over already, and is not again for the same work.
+ */
+export type HookReminderState = "next_message" | "not_running" | "given";
+
+const HOOK_NOTICE_EN: HookNoticeStrings = {
+  unrecorded: (missing, reminder) => {
+    const what = [
+      ...(missing.decisions ? ["no decisions or next step"] : []),
+      ...(missing.review ? ["no review of what it shipped"] : []),
+    ].join(", and ");
+    const then: Record<HookReminderState, string> = {
+      next_message:
+        "Codex is reminded with your next message; if you are finishing here, ask it to record that now.",
+      not_running:
+        "basou's UserPromptSubmit hook is not registered, trusted and turned on in Codex, so Codex may not be reminded: ask it to record that now, and see 'basou hook status codex'.",
+      given:
+        "Codex was reminded once and is not reminded again for the same work; if there is something to keep, ask it to record that.",
+    };
+    return `basou: this session has recorded ${what}. ${then[reminder]}`;
+  },
+};
+
+const HOOK_NOTICE_JA: HookNoticeStrings = {
+  unrecorded: (missing, reminder) => {
+    const review = "出荷した変更のレビュー";
+    const what = !missing.review
+      ? "判断も次の一手も"
+      : missing.decisions
+        ? `判断も次の一手も、${review}も`
+        : `${review}が`;
+    const then: Record<HookReminderState, string> = {
+      next_message:
+        "次のメッセージを送ると、記録のお願いが Codex に渡ります。ここで終えるなら、今 Codex に記録を頼んでください。",
+      not_running:
+        "basou の UserPromptSubmit hook が Codex で登録・信頼・オンのどれかになっていないため、次のメッセージを送っても、お願いが渡らないことがあります。今 Codex に記録を頼み、`basou hook status codex` を確かめてください。",
+      given:
+        "記録のお願いは一度 Codex に渡したので、同じ作業についてはもう渡りません。残したいことがあれば、Codex に記録を頼んでください。",
+    };
+    return `basou: この会話では、${what}、まだ記録されていません。${then[reminder]}`;
+  },
+};
+
+/** The notices a hook shows the user, for a resolved view language. */
+export function hookNoticeStrings(language: ViewLanguage): HookNoticeStrings {
+  return language === "ja" ? HOOK_NOTICE_JA : HOOK_NOTICE_EN;
+}

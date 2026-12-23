@@ -20,12 +20,15 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   basouPaths,
+  CODEX_REMINDER_LEAD,
   createManifest,
   ensureBasouDirectory,
+  hookNoticeStrings,
   PROTOCOL_END,
   PROTOCOL_START,
   parseProtocolStamp,
   protocolBlockHash,
+  readManifest,
   readSessionObservation,
   renderProtocolStamp,
   STOP_HOOK_TIMEOUT_SECONDS,
@@ -55,6 +58,7 @@ import {
   doRunHookStatus,
   doRunHookStop,
   doRunHookUninstall,
+  doRunHookUserPromptSubmit,
   type HookInstallContext,
   type HookSessionStartContext,
   type HookStopContext,
@@ -2597,11 +2601,12 @@ describe("the hook handlers exit 0 when their reader is gone (built CLI)", () =>
    * write fails with EPIPE, as when the tool has stopped reading.
    */
   async function runHook(
-    handler: "stop" | "session-start",
+    handler: "stop" | "session-start" | "user-prompt-submit",
     payload: Record<string, unknown>,
     readerGone: boolean,
+    flags: string[] = [],
   ): Promise<{ code: number | null; signal: string | null; stdout: string; stderr: string }> {
-    const child = spawn(process.execPath, [distEntry, "hook", handler], {
+    const child = spawn(process.execPath, [distEntry, "hook", handler, ...flags], {
       env: { ...ENV, HOME: home },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -2643,18 +2648,12 @@ describe("the hook handlers exit 0 when their reader is gone (built CLI)", () =>
     });
   });
 
-  it("hook session-start", async () => {
-    // Before writeHookOutput this exited 1 on Node.js 22, as hook stop did. On
-    // 24 and 25 (measured on macOS) the same unhandled 'error' was thrown, yet
-    // the run still exited 0: where this handler's write runs, the throw did
-    // not end the process. So there this test alone does not pin the listener
-    // for session-start; "hook session-start writes through it when no sink is
-    // injected" does.
+  /** A workspace registered in the fresh HOME's portfolio, and its repository. */
+  async function registeredWorkspace(): Promise<string> {
     const repo = join(home, "ws");
     await execFileAsync("git", ["-c", "init.defaultBranch=main", "init", "-q", repo], { env: ENV });
-    const paths = await ensureBasouDirectory(repo);
     await writeManifest(
-      paths,
+      await ensureBasouDirectory(repo),
       createManifest({
         workspaceName: "ws",
         now: new Date("2026-11-08T03:00:00.000Z"),
@@ -2666,6 +2665,64 @@ describe("the hook handlers exit 0 when their reader is gone (built CLI)", () =>
       join(home, ".basou", "portfolio.yaml"),
       `workspaces:\n  - path: ${JSON.stringify(repo)}\n`,
     );
+    return repo;
+  }
+
+  it("the two hooks of a Codex session, with every flag install passes them", async () => {
+    const repo = await registeredWorkspace();
+    const rolloutPath = join(home, "rollout.jsonl");
+    const lines = [
+      rollout.meta(),
+      rollout.patched("/w/a.ts", "/w/b.ts", "/w/c.ts"),
+      rollout.exec("call_push", "git push"),
+    ];
+    await writeFile(rolloutPath, `${lines.join("\n")}\n`);
+    const payload = { session_id: "s", transcript_path: rolloutPath, cwd: repo };
+    const said = async (
+      handler: "stop" | "user-prompt-submit",
+      ...flags: string[]
+    ): Promise<string> => {
+      const run = await runHook(handler, payload, false, flags);
+      expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+      return run.stdout;
+    };
+    const [plain, few, review, line, both, high] = await Promise.all([
+      said("user-prompt-submit"),
+      said("user-prompt-submit", "--min-edits", "4"),
+      said("user-prompt-submit", "--min-edits", "3", "--require-review"),
+      said("stop", "--notice"),
+      said("stop", "--notice", "--require-review", "--min-edits", "3"),
+      said("stop", "--notice", "--require-review", "--min-edits", "4"),
+    ]);
+    expect(promptContext(plain)).toContain("basou:capture-reminded");
+    expect(plain).not.toContain("basou:review-reminded");
+    expect(few).toBe("");
+    expect(promptContext(review)).toContain("basou:review-reminded:call_push");
+    const { unrecorded } = hookNoticeStrings("en");
+    expect(notice(line)).toBe(unrecorded({ decisions: true, review: false }, "not_running"));
+    expect(notice(both)).toBe(unrecorded({ decisions: true, review: true }, "not_running"));
+    expect(high).toBe("");
+
+    const gone = await runHook("user-prompt-submit", payload, true);
+    expect({ code: gone.code, signal: gone.signal, stderr: gone.stderr }).toEqual({
+      code: 0,
+      signal: null,
+      stderr: "",
+    });
+    // The two forms say opposite things of one turn, so together they are a usage error.
+    const mixed = await runHook("stop", payload, false, ["--notice", "--block"]);
+    expect({ code: mixed.code, stdout: mixed.stdout }).toEqual({ code: 1, stdout: "" });
+    expect(mixed.stderr).toContain("'--notice' cannot be used with option '--block'");
+  });
+
+  it("hook session-start", async () => {
+    // Before writeHookOutput this exited 1 on Node.js 22, as hook stop did. On
+    // 24 and 25 (measured on macOS) the same unhandled 'error' was thrown, yet
+    // the run still exited 0: where this handler's write runs, the throw did
+    // not end the process. So there this test alone does not pin the listener
+    // for session-start; "hook session-start writes through it when no sink is
+    // injected" does.
+    const repo = await registeredWorkspace();
     const payload = { session_id: "s", cwd: repo, source: "startup" };
 
     const read = await runHook("session-start", payload, false);
@@ -2702,6 +2759,13 @@ const rollout = {
         call_id: callId,
       },
     }),
+  /** That an `exec` finished. */
+  output: (callId: string): string =>
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-01T10:00:06.000Z",
+      payload: { type: "function_call_output", call_id: callId, output: "" },
+    }),
   patched: (...paths: string[]): string =>
     JSON.stringify({
       type: "event_msg",
@@ -2717,6 +2781,20 @@ const rollout = {
           ),
         },
       },
+    }),
+  /** Where a turn starts. */
+  turn: (): string =>
+    JSON.stringify({
+      type: "event_msg",
+      timestamp: "2026-12-01T10:00:09.000Z",
+      payload: { type: "task_started" },
+    }),
+  /** What Codex records when a hook adds context: the text, as a developer message. */
+  hookContext: (text: string): string =>
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-01T10:00:09.000Z",
+      payload: { type: "message", role: "developer", content: [{ type: "input_text", text }] },
     }),
   /** What Codex records when a Stop hook blocks: the reason, as a user message. */
   hookPrompt: (reason: string): string =>
@@ -2980,6 +3058,508 @@ describe("doRunHookStop — a Codex session", () => {
   });
 });
 
+/** The notice a Codex turn ends with. Nothing else may be in the output: any other key could hold the turn. */
+function notice(out: string): string {
+  expect(out.length).toBeGreaterThan(0);
+  const parsed = JSON.parse(out) as { systemMessage: string };
+  expect(Object.keys(parsed)).toEqual(["systemMessage"]);
+  return parsed.systemMessage;
+}
+
+/** The context handed over with the user's next message. */
+function promptContext(out: string): string {
+  expect(out.length).toBeGreaterThan(0);
+  const parsed = JSON.parse(out) as {
+    hookSpecificOutput: { hookEventName: string; additionalContext: string };
+  };
+  expect(Object.keys(parsed)).toEqual(["hookSpecificOutput"]);
+  expect(Object.keys(parsed.hookSpecificOutput)).toEqual(["hookEventName", "additionalContext"]);
+  expect(parsed.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
+  return parsed.hookSpecificOutput.additionalContext;
+}
+
+describe("a Codex session: the notice when a turn ends, and the reminder with the next message", () => {
+  type HooksJson = { hooks: Record<string, { hooks: Record<string, unknown>[] }[]> };
+  /** A Codex home where both hooks are registered and Codex trusts the second. */
+  let hooksDir: string;
+  let registeredHooks: string;
+  let codexConfigPath: string;
+
+  beforeEach(async () => {
+    hooksDir = await mkdtemp(join(tmpdir(), "basou-hook-codex-home-"));
+    registeredHooks = join(hooksDir, "hooks.json");
+    codexConfigPath = join(hooksDir, "config.toml");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await doRunCodexHookInstall(
+      { hooks: registeredHooks, codexConfig: codexConfigPath, codexFace: "/absent", stop: true },
+      { resolveCliEntry: () => "/abs/basou/packages/cli/dist/index.js" },
+    );
+    log.mockRestore();
+    const file = JSON.parse(await readFile(registeredHooks, "utf8")) as HooksJson;
+    const fields = commandHandlerFields(file.hooks.UserPromptSubmit?.[0]?.hooks[0] ?? {});
+    if (fields === null) throw new Error("fixture");
+    const eventKey = "user_prompt_submit";
+    const hash = computeCodexHookIdentityHash({ eventKey, matcher: undefined, handler: fields });
+    await writeFile(
+      codexConfigPath,
+      `[hooks.state."${codexHookStateKey(registeredHooks, eventKey, 0, 0)}"]\ntrusted_hash = "${hash}"\n`,
+    );
+  });
+  afterEach(async () => {
+    await rm(hooksDir, { recursive: true, force: true });
+  });
+
+  /** Drive one hook with a Codex rollout; `session` stands in for the workspace check. */
+  async function runCodex(
+    hook: "stop" | "prompt",
+    lines: string[],
+    opts: { block?: boolean; requireReview?: boolean; minEdits?: number } = {},
+    extra: {
+      session?: { observedFileCount: number; language?: "en" | "ja" } | null;
+      codexHooksPath?: string;
+      payload?: Record<string, unknown>;
+      codexProtocolTargetPath?: string;
+      protocolTargetPath?: string;
+      observe?: HookStopContext["observe"];
+      codexSession?: HookStopContext["codexSession"];
+    } = {},
+  ): Promise<string> {
+    let out = "";
+    const ctx: HookStopContext = {
+      readStdin: async () =>
+        JSON.stringify(
+          extra.payload ?? {
+            session_id: "019df266-a7bf-77f3-bee4-4d7d27c9b847",
+            cwd: "/w/proj",
+            transcript_path: join(hookSuiteDir, "absent-rollout.jsonl"),
+            stop_hook_active: false,
+          },
+        ),
+      readTranscript: async () => lines.join("\n"),
+      write: (text) => {
+        out += text;
+      },
+      protocolTargetPath: extra.protocolTargetPath ?? absentProtocolTarget,
+      codexProtocolTargetPath:
+        extra.codexProtocolTargetPath ?? join(hookSuiteDir, "absent-AGENTS.md"),
+      observe: extra.observe ?? (async () => {}),
+      codexSession:
+        extra.codexSession ??
+        (async () => (extra.session === undefined ? { observedFileCount: 0 } : extra.session)),
+      codexHooksPath: extra.codexHooksPath ?? registeredHooks,
+      codexConfigPath,
+    };
+    if (hook === "stop") await doRunHookStop(opts.block ? opts : { ...opts, notice: true }, ctx);
+    else await doRunHookUserPromptSubmit(opts, ctx);
+    return out;
+  }
+
+  const edited = [rollout.meta(), rollout.turn(), rollout.patched("/w/proj/a.ts", "/w/proj/b.ts")];
+  const worked = [...edited, rollout.exec("c1", "ls")];
+  const shipped = [...edited, rollout.exec("call_push", "git push")];
+
+  it("never holds the turn: a review owed and a capture owed give one notice", async () => {
+    expect(notice(await runCodex("stop", shipped, { requireReview: true }))).toBe(
+      "basou: this session has recorded no decisions or next step, and no review of what it shipped. Codex is reminded with your next message; if you are finishing here, ask it to record that now.",
+    );
+    // Without the review gate, the notice does not name the review.
+    expect(notice(await runCodex("stop", shipped))).toBe(
+      "basou: this session has recorded no decisions or next step. Codex is reminded with your next message; if you are finishing here, ask it to record that now.",
+    );
+    const recorded = [...shipped, rollout.exec("c2", "basou note <<'EOF'\nnext\nEOF")];
+    expect(notice(await runCodex("stop", recorded, { requireReview: true }))).toBe(
+      "basou: this session has recorded no review of what it shipped. Codex is reminded with your next message; if you are finishing here, ask it to record that now.",
+    );
+  });
+
+  it("with --block, holds the turn with the text it always had, on every turn that owes it", async () => {
+    const held = async (lines: string[]): Promise<string> =>
+      blockReason(await runCodex("stop", lines, { block: true, requireReview: true }));
+    const reason = await held(shipped);
+    expect(reason.startsWith(CODEX_STOP_LEAD)).toBe(true);
+    expect(reason).toContain("capture them now");
+    expect(reason).toContain("If nothing is worth capturing, just stop");
+    expect(reason).toContain("a review genuinely was not warranted, just stop");
+    expect(reason).not.toContain("basou:capture-reminded");
+
+    // Neither its own reminder nor one handed over with a message ends the capture reminder.
+    const handed = promptContext(await runCodex("prompt", shipped));
+    const later = [...shipped, rollout.hookPrompt(reason), rollout.hookContext(handed)];
+    expect(await held([...later, rollout.turn()])).toContain("recorded no decisions or next step");
+  });
+
+  it("shows the notice in the workspace's language, and hands the agent English", async () => {
+    const session = { observedFileCount: 0, language: "ja" as const };
+    const text = notice(await runCodex("stop", shipped, { requireReview: true }, { session }));
+    expect(text).toBe(
+      hookNoticeStrings("ja").unrecorded({ decisions: true, review: true }, "next_message"),
+    );
+    expect(text).not.toContain("this session has recorded");
+    const handed = promptContext(await runCodex("prompt", shipped, {}, { session }));
+    expect(handed).toBe(promptContext(await runCodex("prompt", shipped)));
+  });
+
+  it("without --notice or --block, answers as basou 1.9 did, which reaches no Codex session", async () => {
+    let out = "";
+    await doRunHookStop(
+      { requireReview: true },
+      {
+        readStdin: async () => JSON.stringify({ transcript_path: "/x/r.jsonl" }),
+        readTranscript: async () => shipped.join("\n"),
+        write: (text) => (out += text),
+        codexProtocolTargetPath: join(hookSuiteDir, "absent-AGENTS.md"),
+        observe: async () => {},
+        codexSession: async () => ({ observedFileCount: 0, language: "ja" }),
+      },
+    );
+    const held = await runCodex("stop", shipped, { block: true, requireReview: true });
+    expect(nudgeContext(out)).toBe(blockReason(held));
+  });
+
+  it("with --notice, says nothing in a Claude Code session, in any case", async () => {
+    let out = "";
+    const now = new Date().toISOString();
+    const observe = vi.fn(async () => {});
+    await doRunHookStop(
+      { notice: true, requireReview: true },
+      {
+        readStdin: async () => JSON.stringify({ transcript_path: "/x/t.jsonl" }),
+        readTranscript: async () => editLine(3),
+        write: (text) => (out += text),
+        protocolTargetPath: absentProtocolTarget,
+        observe,
+        // Nor where git shows files changed, which is asked of Codex sessions only.
+        codexSession: async () => ({
+          observedFileCount: 2,
+          observedFiles: ["/w/a", "/w/b"].map((path) => ({ path, firstSeenAt: now })),
+        }),
+      },
+    );
+    expect(out).toBe("");
+    expect(observe).toHaveBeenCalledTimes(1);
+  });
+
+  it("promises the reminder only while Codex runs the UserPromptSubmit hook", async () => {
+    const promised = "Codex is reminded with your next message";
+    const notPromised =
+      "basou's UserPromptSubmit hook is not registered, trusted and turned on in Codex, so Codex may not be reminded: ask it to record that now, and see 'basou hook status codex'.";
+    const said = async (codexHooksPath?: string): Promise<string> =>
+      notice(await runCodex("stop", worked, {}, codexHooksPath ? { codexHooksPath } : {}));
+    expect(await said()).toContain(promised);
+
+    // The Stop hook alone, as when only one of the two was kept.
+    const alone = join(hooksDir, "alone.json");
+    const { Stop } = (JSON.parse(await readFile(registeredHooks, "utf8")) as HooksJson).hooks;
+    await writeFile(alone, JSON.stringify({ hooks: { Stop } }));
+    expect(await said(alone)).toContain(notPromised);
+
+    const trusted = await readFile(codexConfigPath, "utf8");
+    await writeFile(codexConfigPath, `${trusted}enabled = false\n`);
+    expect(await said()).toContain(notPromised);
+    await writeFile(codexConfigPath, "");
+    expect(await said()).toContain(notPromised);
+
+    // What cannot be read is not reported as missing.
+    await rm(codexConfigPath);
+    await mkdir(codexConfigPath);
+    expect(await said()).toContain(promised);
+    const broken = join(hooksDir, "broken.json");
+    await writeFile(broken, "{ not json");
+    expect(await said(broken)).toContain(promised);
+  });
+
+  it("hands the reminder over with the next message, putting the user's message first", async () => {
+    const text = promptContext(await runCodex("prompt", worked));
+    expect(text.startsWith(CODEX_REMINDER_LEAD)).toBe(true);
+    expect(text).toContain("not by the user");
+    expect(text).toContain("put the complete answer to it in your final reply");
+    expect(text).toContain("edited 2 files but recorded no decisions or next step");
+    expect(text).toContain("capture them before your final reply");
+    // The Stop texts that would end the turn before it answers the user.
+    expect(text).not.toContain("just stop");
+    expect(text).not.toContain("capture them now");
+  });
+
+  it("hands it over once, and keeps telling the user while turns add work and nothing is recorded", async () => {
+    const given = hookNoticeStrings("en").unrecorded({ decisions: true, review: false }, "given");
+    const text = promptContext(await runCodex("prompt", worked));
+    // The agent was reminded and only answered: there is nothing new to say.
+    const told = [...worked, rollout.turn(), rollout.hookContext(text), rollout.exec("c2", "pwd")];
+    expect(await runCodex("stop", told)).toBe("");
+    expect(await runCodex("prompt", told)).toBe("");
+
+    // A turn that adds work the reminder does not come again for.
+    const typo = [...told, rollout.turn(), rollout.patched("/w/proj/a.ts")];
+    expect(notice(await runCodex("stop", typo))).toBe(given);
+    expect(await runCodex("prompt", typo)).toBe("");
+    // It says the same whether or not Codex still runs the hook that reminded.
+    expect(notice(await runCodex("stop", typo, {}, { codexHooksPath: "/absent" }))).toBe(given);
+    const thanks = [...typo, rollout.turn()];
+    expect(await runCodex("stop", thanks)).toBe("");
+
+    // Enough of it, and the agent is reminded again.
+    const more = [...thanks, rollout.patched("/w/proj/c.ts")];
+    expect(notice(await runCodex("stop", more))).toContain("Codex is reminded with your next");
+    expect(promptContext(await runCodex("prompt", more))).toContain("edited 3 files");
+
+    // Once something is recorded, neither says anything.
+    const recorded = [...typo, rollout.exec("c3", "basou note <<'EOF'\nnext\nEOF")];
+    expect(await runCodex("stop", recorded)).toBe("");
+  });
+
+  it("names only what is still owed when the capture reminder was given and a review is owed", async () => {
+    const text = promptContext(await runCodex("prompt", worked));
+    const lines = [...worked, rollout.turn(), rollout.hookContext(text)];
+    lines.push(rollout.exec("call_push", "git push"));
+    expect(notice(await runCodex("stop", lines, { requireReview: true }))).toBe(
+      hookNoticeStrings("en").unrecorded({ decisions: false, review: true }, "next_message"),
+    );
+  });
+
+  it("shows no notice after a turn that added nothing, but still owes the reminder", async () => {
+    for (const quiet of [[], [rollout.exec("c2", "git status")]]) {
+      const lines = [...worked, rollout.turn(), ...quiet];
+      expect(await runCodex("stop", lines)).toBe("");
+      expect(promptContext(await runCodex("prompt", lines))).toContain("edited 2 files");
+    }
+  });
+
+  it("stays silent at both ends when nothing is owed", async () => {
+    const recorded = [...worked, rollout.exec("c2", "basou note <<'EOF'\nnext\nEOF")];
+    for (const lines of [[rollout.meta()], [rollout.meta(), rollout.exec("c1", "ls")], recorded]) {
+      expect(await runCodex("stop", lines)).toBe("");
+      expect(await runCodex("prompt", lines)).toBe("");
+    }
+  });
+
+  it("stays silent for a workspace the operator has not registered", async () => {
+    expect(await runCodex("stop", worked, {}, { session: null })).toBe("");
+    expect(await runCodex("prompt", worked, {}, { session: null })).toBe("");
+  });
+
+  it("passes a desktop app's own session (transcript_path null) without judging or observing it", async () => {
+    const observe = vi.fn(async () => {});
+    const codexSession = vi.fn(async () => ({ observedFileCount: 9 }));
+    const payload = {
+      session_id: "s",
+      cwd: "/w/proj",
+      transcript_path: null,
+      stop_hook_active: false,
+    };
+    for (const hook of ["stop", "prompt"] as const) {
+      expect(await runCodex(hook, worked, {}, { payload, observe, codexSession })).toBe("");
+    }
+    expect(observe).not.toHaveBeenCalled();
+    expect(codexSession).not.toHaveBeenCalled();
+  });
+
+  it("observes at every turn end, the continuation turn included, and on a prompt asks for what the last tool call may have changed", async () => {
+    const observe = vi.fn(async () => {});
+    const payload = {
+      session_id: "s",
+      cwd: "/w/proj",
+      transcript_path: join(hookSuiteDir, "x.jsonl"),
+      stop_hook_active: true,
+    };
+    expect(await runCodex("stop", worked, {}, { payload, observe })).toBe("");
+    expect(observe).toHaveBeenCalledTimes(1);
+    promptContext(await runCodex("prompt", worked, {}, { payload, observe }));
+    expect(observe).toHaveBeenCalledTimes(1);
+
+    const codexSession = vi.fn(async () => ({ observedFileCount: 0 }));
+    const lines = [rollout.meta(), rollout.exec("c9", "make"), rollout.output("c9")];
+    await runCodex("prompt", lines, {}, { codexSession });
+    await runCodex("stop", lines, {}, { codexSession });
+    const finished = (JSON.parse(lines.at(-1) ?? "") as { timestamp: string }).timestamp;
+    expect(codexSession.mock.calls.map((call: unknown[]) => call[2])).toEqual([
+      finished,
+      undefined,
+    ]);
+  });
+
+  it("counts the files observed through git toward the capture reminder, and not toward the review one", async () => {
+    const lines = [
+      rollout.meta(),
+      rollout.exec("c1", "sed -i s/a/b/ x.ts"),
+      rollout.exec("call_push", "git push"),
+    ];
+    const text = promptContext(
+      await runCodex(
+        "prompt",
+        lines,
+        { requireReview: true },
+        { session: { observedFileCount: 3 } },
+      ),
+    );
+    expect(text).toContain("git shows 3 files changed in the workspace's repositories");
+    expect(text).toContain("(basou:capture-reminded)");
+    expect(text).not.toContain("edited");
+    expect(text).not.toContain("basou:review-reminded");
+  });
+
+  it("reminds about a review once per ship, and never tells the agent to stop or to review on the spot", async () => {
+    const first = promptContext(await runCodex("prompt", shipped, { requireReview: true }));
+    expect(first).toContain("basou:review-reminded:call_push");
+    expect(first).toContain("say so in one line at the end of your reply");
+    expect(first).not.toContain("just stop");
+
+    const later = [
+      ...shipped,
+      rollout.turn(),
+      rollout.hookContext(first),
+      rollout.exec("c2", "ls"),
+    ];
+    expect(await runCodex("stop", later, { requireReview: true })).toBe("");
+    expect(await runCodex("prompt", later, { requireReview: true })).toBe("");
+  });
+
+  it("does not repeat a review reminder an older basou gave by blocking", async () => {
+    const old = "recorded no review (basou:review-reminded:call_push).";
+    const lines = [
+      ...shipped,
+      rollout.hookPrompt(old),
+      rollout.exec("c2", "basou note <<'EOF'\nnext\nEOF"),
+    ];
+    expect(await runCodex("prompt", lines, { requireReview: true })).toBe("");
+  });
+
+  it("the UserPromptSubmit hook says nothing to a Claude Code session, whose Stop hook reminds it", async () => {
+    const codexSession = vi.fn(async () => ({ observedFileCount: 9 }));
+    expect(await runCodex("prompt", [editLine(3)], { requireReview: true }, { codexSession })).toBe(
+      "",
+    );
+    expect(codexSession).not.toHaveBeenCalled();
+  });
+
+  it("the UserPromptSubmit hook is silent on a payload or a rollout it cannot read", async () => {
+    for (const raw of ["", "not json", "null", "[]", "{}"]) {
+      let out = "";
+      await doRunHookUserPromptSubmit(
+        {},
+        { readStdin: async () => raw, write: (text) => (out += text) },
+      );
+      expect(out).toBe("");
+    }
+    let out = "";
+    await doRunHookUserPromptSubmit(
+      {},
+      {
+        readStdin: async () =>
+          JSON.stringify({ cwd: "/w", transcript_path: join(hookSuiteDir, "gone.jsonl") }),
+        write: (text) => (out += text),
+      },
+    );
+    expect(out).toBe("");
+  });
+
+  it("does not ask the workspace check about a Claude Code transcript", async () => {
+    const codexSession = vi.fn(async () => null);
+    let out = "";
+    await doRunHookStop(
+      {},
+      {
+        readStdin: async () =>
+          JSON.stringify({ transcript_path: "/x/t.jsonl", stop_hook_active: false }),
+        readTranscript: async () => editLine(3),
+        write: (text) => {
+          out += text;
+        },
+        protocolTargetPath: absentProtocolTarget,
+        observe: async () => {},
+        codexSession,
+      },
+    );
+    expect(nudgeContext(out)).toContain("edited 3 files");
+    expect(codexSession).not.toHaveBeenCalled();
+  });
+
+  describe("the protocol-update gate, from Codex's own file", () => {
+    let pdir: string;
+    let pconfig: string;
+    let psource: string;
+    let codexTarget: string;
+    let claudeTarget: string;
+    let rolloutPath: string;
+
+    async function sync(tool: "claude" | "codex"): Promise<void> {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      await doRunProtocolSync({
+        config: pconfig,
+        tool,
+        target: tool === "codex" ? codexTarget : claudeTarget,
+      });
+      log.mockRestore();
+    }
+
+    async function startedAtCodexSync(): Promise<string> {
+      await sync("codex");
+      const stamp = parseProtocolStamp(await readFile(codexTarget, "utf8"));
+      if (stamp === null) throw new Error("expected the synced block to carry a stamp");
+      return stamp.changedAt;
+    }
+
+    async function gate(lines: string[], hook: "stop" | "prompt" = "prompt"): Promise<string> {
+      await writeFile(rolloutPath, `${lines.join("\n")}\n`);
+      return runCodex(
+        hook,
+        lines,
+        {},
+        {
+          payload: {
+            session_id: "s",
+            cwd: "/w/proj",
+            transcript_path: rolloutPath,
+            stop_hook_active: false,
+          },
+          codexProtocolTargetPath: codexTarget,
+          protocolTargetPath: claudeTarget,
+        },
+      );
+    }
+
+    beforeEach(async () => {
+      pdir = await mkdtemp(join(tmpdir(), "basou-hook-codex-protocol-"));
+      psource = join(pdir, "capture.md");
+      pconfig = join(pdir, "protocols.yaml");
+      codexTarget = join(pdir, "AGENTS.md");
+      claudeTarget = join(pdir, "CLAUDE.md");
+      rolloutPath = join(pdir, "rollout.jsonl");
+      await writeFile(psource, "Capture decisions at the end of a session.\n");
+      await writeFile(
+        pconfig,
+        `protocols:\n  - source: ${psource}\n    title: Session-end capture\n`,
+      );
+    });
+    afterEach(async () => {
+      await rm(pdir, { recursive: true, force: true });
+    });
+
+    it("hands the session the protocols synced into Codex's file after it started, once", async () => {
+      const startedAt = await startedAtCodexSync();
+      await writeFile(psource, "Capture decisions AND the next step.\n");
+      await sync("codex");
+
+      const lines = [rollout.meta(startedAt)];
+      const text = promptContext(await gate(lines));
+      expect(text.startsWith(CODEX_REMINDER_LEAD)).toBe(true);
+      expect(text).toContain("Capture decisions AND the next step.");
+      expect(text).toContain("COMPLETE current set");
+      // The turn's end says nothing about it: it is for the agent, not the user.
+      expect(await gate(lines, "stop")).toBe("");
+
+      // Codex records the added context in the rollout, so it is not handed again.
+      expect(await gate([...lines, rollout.hookContext(text)])).toBe("");
+    });
+
+    it("does not hand a Codex session what was synced into Claude Code's file", async () => {
+      const startedAt = await startedAtCodexSync();
+      await writeFile(psource, "Capture decisions AND the next step.\n");
+      await sync("claude");
+      expect(await gate([rollout.meta(startedAt)])).toBe("");
+    });
+  });
+});
+
 describe("hook install / uninstall / status codex --stop", () => {
   let dir: string;
   let hooksPath: string;
@@ -2989,7 +3569,10 @@ describe("hook install / uninstall / status codex --stop", () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
   const cliEntry = "/abs/basou/packages/cli/dist/index.js";
   const ctx: HookInstallContext = { resolveCliEntry: () => cliEntry };
-  const stopCmd = `node '${cliEntry}' hook stop --block 2>/dev/null || true`;
+  const stopCmd = `node '${cliEntry}' hook stop --notice 2>/dev/null || true`;
+  /** What basou 1.8 and 1.9 registered: the form that holds the turn. */
+  const holdingCmd = `node '${cliEntry}' hook stop --block 2>/dev/null || true`;
+  const promptCmd = `node '${cliEntry}' hook user-prompt-submit 2>/dev/null || true`;
   const startCmd = `node '${cliEntry}' hook session-start 2>/dev/null || true`;
 
   type HooksFile = {
@@ -3018,23 +3601,37 @@ describe("hook install / uninstall / status codex --stop", () => {
     await doRunCodexHookInstall(paths(), ctx);
     const file = await readHooks();
     expect(file.hooks.Stop).toBeUndefined();
+    expect(file.hooks.UserPromptSubmit).toBeUndefined();
     expect(file.hooks.SessionStart?.[0]?.hooks[0]?.command).toBe(startCmd);
     expect(out()).not.toContain("Stop hook");
   });
 
-  it("--stop registers the blocking Stop hook beside SessionStart and reports each one's trust", async () => {
+  it("--stop registers the Stop hook and the UserPromptSubmit hook beside SessionStart and reports each one's trust", async () => {
     await doRunCodexHookInstall({ ...paths(), stop: true }, ctx);
     const file = await readHooks();
     expect(file.hooks.SessionStart?.[0]?.hooks[0]?.command).toBe(startCmd);
     expect(file.hooks.Stop).toEqual([
       { hooks: [{ type: "command", command: stopCmd, timeout: STOP_HOOK_TIMEOUT_SECONDS }] },
     ]);
+    // The cap on the text is lifted: a protocol update cut in the middle is useless.
+    expect(file.hooks.UserPromptSubmit).toEqual([
+      {
+        hooks: [
+          {
+            type: "command",
+            command: promptCmd,
+            timeout: STOP_HOOK_TIMEOUT_SECONDS,
+            additionalContextLimit: 0,
+          },
+        ],
+      },
+    ]);
     expect(out()).toContain("Installed the basou Codex SessionStart hook");
-    expect(out()).toContain(
-      "Installed the basou Codex Stop hook (blocking (opt-in enforcement), capture)",
-    );
+    expect(out()).toContain("Installed the basou Codex Stop hook (capture)");
+    expect(out()).toContain("Installed the basou Codex UserPromptSubmit hook (capture)");
     expect(out()).toContain("Codex trust: not yet trusted");
     expect(out()).toContain("Codex trust (Stop hook): not yet trusted");
+    expect(out()).toContain("Codex trust (UserPromptSubmit hook): not yet trusted");
   });
 
   it("passes --require-review and --min-edits to the Stop hook, and updates it in place", async () => {
@@ -3044,12 +3641,45 @@ describe("hook install / uninstall / status codex --stop", () => {
     const file = await readHooks();
     expect(file.hooks.Stop).toHaveLength(1);
     expect(file.hooks.Stop?.[0]?.hooks[0]?.command).toBe(
-      `node '${cliEntry}' hook stop --block --require-review --min-edits 5 2>/dev/null || true`,
+      `node '${cliEntry}' hook stop --notice --require-review --min-edits 5 2>/dev/null || true`,
+    );
+    expect(file.hooks.UserPromptSubmit).toHaveLength(1);
+    expect(file.hooks.UserPromptSubmit?.[0]?.hooks[0]?.command).toBe(
+      `node '${cliEntry}' hook user-prompt-submit --require-review --min-edits 5 2>/dev/null || true`,
     );
     expect(out()).toContain("The basou Codex SessionStart hook is already registered; no change.");
-    expect(out()).toContain(
-      "Updated the basou Codex Stop hook (blocking (opt-in enforcement), capture + review)",
-    );
+    expect(out()).toContain("Updated the basou Codex Stop hook (capture + review)");
+    expect(out()).toContain("Updated the basou Codex UserPromptSubmit hook (capture + review)");
+  });
+
+  it("over a basou 1.9 registration, rewrites the Stop hook to the form that holds no turn", async () => {
+    const other = { hooks: [{ type: "command", command: "notify-done" }] };
+    const held = { type: "command", command: holdingCmd, timeout: STOP_HOOK_TIMEOUT_SECONDS };
+    await writeFile(hooksPath, JSON.stringify({ hooks: { Stop: [other, { hooks: [held] }] } }));
+    // --block changes nothing here, as in 1.9.0, and basou says so.
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await doRunCodexHookInstall({ ...paths(), stop: true, block: true }, ctx);
+    expect(err.mock.calls).toEqual([
+      [
+        "Note: --block has no effect for codex. What 'basou hook install codex --stop' registers never holds a turn.",
+      ],
+    ]);
+    await doRunCodexHookInstall({ ...paths(), stop: true }, ctx);
+    expect(err).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+    const file = await readHooks();
+    expect(file.hooks.Stop).toEqual([other, { hooks: [{ ...held, command: stopCmd }] }]);
+    expect(file.hooks.UserPromptSubmit?.[0]?.hooks[0]?.command).toBe(promptCmd);
+    expect(out()).toContain("Updated the basou Codex Stop hook (capture)");
+  });
+
+  it("without --stop, leaves a Stop hook in the holding form as it is", async () => {
+    const stop = { hooks: [{ type: "command", command: holdingCmd, timeout: 20 }] };
+    await writeFile(hooksPath, JSON.stringify({ hooks: { Stop: [stop] } }));
+    await doRunCodexHookInstall(paths(), ctx);
+    const file = await readHooks();
+    expect(file.hooks.Stop).toEqual([stop]);
+    expect(file.hooks.UserPromptSubmit).toBeUndefined();
   });
 
   it("is idempotent with --stop, and an install without --stop leaves the Stop hook as it is", async () => {
@@ -3071,7 +3701,7 @@ describe("hook install / uninstall / status codex --stop", () => {
     expect(out()).toContain("[dry-run] Would install the basou Codex Stop hook");
   });
 
-  it("uninstall removes both hooks and leaves a foreign Stop hook", async () => {
+  it("uninstall removes the three hooks and leaves a foreign Stop hook", async () => {
     await writeFile(
       hooksPath,
       `${JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "notify-done" }] }] } })}\n`,
@@ -3084,15 +3714,16 @@ describe("hook install / uninstall / status codex --stop", () => {
     });
     expect(out()).toContain("Removed the basou Codex SessionStart hook from hooks.json.");
     expect(out()).toContain("Removed the basou Codex Stop hook from hooks.json.");
+    expect(out()).toContain("Removed the basou Codex UserPromptSubmit hook from hooks.json.");
 
     logs.length = 0;
     await doRunCodexHookUninstall({ hooks: hooksPath });
     expect(out()).toContain(
-      "No basou Codex SessionStart hook or Stop hook found; nothing removed.",
+      "No basou Codex SessionStart hook, Stop hook or UserPromptSubmit hook found; nothing removed.",
     );
   });
 
-  it("uninstall removes a Stop hook left alone after the SessionStart hook was removed by hand", async () => {
+  it("uninstall removes the --stop hooks left after the SessionStart hook was removed by hand", async () => {
     await doRunCodexHookInstall({ ...paths(), stop: true }, ctx);
     const file = await readHooks();
     delete file.hooks.SessionStart;
@@ -3104,54 +3735,97 @@ describe("hook install / uninstall / status codex --stop", () => {
     expect(out()).not.toContain("SessionStart");
   });
 
-  it("status reports the Stop hook and its trust, keyed by Codex's 'stop' event", async () => {
+  it("status reports both hooks and their trust, keyed by Codex's own event names", async () => {
     await doRunCodexHookStatus(paths());
-    expect(out()).toContain("basou Codex Stop hook: not registered (optional)");
+    expect(out()).toContain(
+      "basou Codex Stop hook and UserPromptSubmit hook: not registered (optional)",
+    );
 
-    await doRunCodexHookInstall({ ...paths(), stop: true }, ctx);
+    await doRunCodexHookInstall({ ...paths(), stop: true, requireReview: true }, ctx);
     logs.length = 0;
     await doRunCodexHookStatus(paths());
     expect(out()).toContain(
-      `basou Codex Stop hook: registered in ${hooksPath}, blocking (opt-in enforcement), capture;`,
+      `basou Codex Stop hook: registered in ${hooksPath}, capture + review; shows you one line when a turn that`,
+    );
+    expect(out()).toContain(
+      `basou Codex UserPromptSubmit hook: registered in ${hooksPath}, capture + review; hands the agent`,
     );
     expect(out()).toContain("Codex trust (Stop hook): not yet trusted");
+    expect(out()).toContain("Codex trust (UserPromptSubmit hook): not yet trusted");
 
-    const handler = (await readHooks()).hooks.Stop?.[0]?.hooks[0];
-    const fields = handler === undefined ? null : commandHandlerFields(handler);
-    if (fields === null) throw new Error("fixture");
-    const hash = computeCodexHookIdentityHash({
-      eventKey: "stop",
-      matcher: undefined,
-      handler: fields,
-    });
-    await writeFile(
-      configPath,
-      `[hooks.state."${codexHookStateKey(hooksPath, "stop", 0, 0)}"]\ntrusted_hash = "${hash}"\n`,
-    );
+    const file = await readHooks();
+    const record = (event: string, eventKey: string): string => {
+      const handler = file.hooks[event]?.[0]?.hooks[0];
+      const fields = handler === undefined ? null : commandHandlerFields(handler);
+      if (fields === null) throw new Error("fixture");
+      const hash = computeCodexHookIdentityHash({ eventKey, matcher: undefined, handler: fields });
+      return `[hooks.state."${codexHookStateKey(hooksPath, eventKey, 0, 0)}"]\ntrusted_hash = "${hash}"\n`;
+    };
+    await writeFile(configPath, record("Stop", "stop"));
     logs.length = 0;
     await doRunCodexHookStatus(paths());
     expect(out()).toContain("Codex trust (Stop hook): trusted by Codex");
+    expect(out()).toContain("Codex trust (UserPromptSubmit hook): not yet trusted");
     // The SessionStart hook's own record is still missing, and said so.
     expect(out()).toContain("Codex trust: not yet trusted");
+
+    await writeFile(configPath, record("UserPromptSubmit", "user_prompt_submit"));
+    logs.length = 0;
+    await doRunCodexHookStatus(paths());
+    expect(out()).toContain("Codex trust (Stop hook): not yet trusted");
+    expect(out()).toContain("Codex trust (UserPromptSubmit hook): trusted by Codex");
   });
 
-  it("status says a Stop hook registered without --block reaches no session", async () => {
+  it("status says what the holding form does to the answer, and how to leave it", async () => {
     await writeFile(
       hooksPath,
-      `${JSON.stringify({
-        hooks: {
-          Stop: [
-            {
-              hooks: [
-                { type: "command", command: `node '${cliEntry}' hook stop 2>/dev/null || true` },
-              ],
-            },
-          ],
-        },
-      })}\n`,
+      JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: holdingCmd }] }] } }),
     );
     await doRunCodexHookStatus(paths());
-    expect(out()).toContain("without --block its reminder never reaches a Codex session");
+    expect(out()).toContain(
+      `basou Codex Stop hook: registered in ${hooksPath}, capture; holds the turn to remind the agent (--block),`,
+    );
+    expect(out()).toContain(
+      "the Codex desktop app shows that message in place of the answer you asked for. 'basou hook install codex --stop' registers the form that does not hold the turn.",
+    );
+    expect(out()).toContain(
+      "basou Codex UserPromptSubmit hook: not registered. 'basou hook install codex --stop' registers it.",
+    );
+
+    logs.length = 0;
+    await doRunCodexHookInstall({ ...paths(), stop: true }, ctx);
+    logs.length = 0;
+    await doRunCodexHookStatus(paths());
+    expect(out()).not.toContain("holds the turn");
+
+    // Registered by hand with neither flag: Codex passes on nothing it says.
+    const bare = `node '${cliEntry}' hook stop 2>/dev/null || true`;
+    await writeFile(
+      hooksPath,
+      JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: bare }] }] } }),
+    );
+    logs.length = 0;
+    await doRunCodexHookStatus(paths());
+    expect(out()).toContain("registered without --notice, so nothing it says reaches a Codex");
+    expect(out()).toContain("'basou hook install codex --stop' registers it with --notice.");
+  });
+
+  it("status finds a holding form behind another Stop hook of basou's, and install leaves neither", async () => {
+    const group = (command: string) => ({ hooks: [{ type: "command", command, timeout: 20 }] });
+    const file = { hooks: { Stop: [group(stopCmd), group(holdingCmd)] } };
+    await writeFile(hooksPath, JSON.stringify(file));
+    await doRunCodexHookStatus(paths());
+    expect(out()).toContain("holds the turn to remind the agent (--block)");
+    expect(out()).toContain(
+      "2 basou Stop hooks are registered there, and Codex runs each. 'basou hook install codex --stop' leaves one.",
+    );
+
+    await doRunCodexHookInstall({ ...paths(), stop: true }, ctx);
+    expect((await readHooks()).hooks.Stop).toEqual([group(stopCmd)]);
+    logs.length = 0;
+    await doRunCodexHookStatus(paths());
+    expect(out()).not.toContain("holds the turn");
+    expect(out()).not.toContain("basou Stop hooks are registered");
   });
 
   it("does not take a protocols block in the face for a leftover orientation block", async () => {
@@ -3235,6 +3909,172 @@ describe("hook stop for a Codex session, against a real workspace", () => {
     );
     return out;
   }
+
+  /** The two hooks that hold no turn, for a session {@link session} has run. */
+  async function nextMessage(
+    sessionId: string,
+    lines: string[] = shellOnlyRollout,
+    hooks: ("stop" | "prompt")[] = ["stop", "prompt"],
+  ): Promise<{ stop: string; prompt: string }> {
+    let out = "";
+    const ctx: HookStopContext = {
+      readStdin: async () =>
+        JSON.stringify({
+          session_id: sessionId,
+          cwd: repo,
+          transcript_path: join(dir, "absent-rollout.jsonl"),
+          stop_hook_active: false,
+        }),
+      readTranscript: async () => lines.join("\n"),
+      write: (text) => {
+        out += text;
+      },
+      codexProtocolTargetPath: join(dir, "absent-AGENTS.md"),
+      portfolioConfigPath: portfolioPath,
+      codexHooksPath: join(dir, "absent-hooks.json"),
+      codexConfigPath: join(dir, "absent-config.toml"),
+    };
+    const said = { stop: "", prompt: "" };
+    for (const hook of hooks) {
+      out = "";
+      if (hook === "stop") await doRunHookStop({ notice: true }, ctx);
+      else await doRunHookUserPromptSubmit({}, ctx);
+      said[hook] = out;
+    }
+    return said;
+  }
+
+  /** A rollout line, made up as in {@link rollout}, at the time it is asked for. */
+  const now = (line: string): string =>
+    JSON.stringify({ ...JSON.parse(line), timestamp: new Date().toISOString() });
+  /** The baseline of a session in the registered workspace, before it does anything. */
+  async function begin(sessionId: string): Promise<void> {
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    await doRunHookSessionStart({
+      readStdin: async () => JSON.stringify({ session_id: sessionId, cwd: repo }),
+      write: () => {},
+      portfolioConfigPath: portfolioPath,
+      render: async () => ({ body: "" }),
+    });
+  }
+  const write = (...names: string[]): Promise<unknown> =>
+    Promise.all(names.map((name) => writeFile(join(repo, name), `${name}\n`)));
+  const git = (...args: string[]): Promise<unknown> =>
+    execFileAsync("git", ["-C", repo, ...args], { env: ENV });
+  /** Let the clock move on, so that what follows is later than what came before. */
+  const tick = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it("gives one reminder for a turn that was cut off or written into, though no Stop hook saw its files", async () => {
+    const id = "sess-codex-5";
+    await begin(id);
+    const lines = [rollout.meta(), now(rollout.turn()), now(rollout.exec("c1", "make"))];
+    await tick();
+    // A message while the command runs: there is nothing to see yet.
+    expect((await nextMessage(id, lines, ["prompt"])).prompt).toBe("");
+    await tick();
+    await write("a.ts", "b.ts");
+    lines.push(now(rollout.output("c1")));
+    await tick();
+
+    // The next one arrives before any Stop hook ran.
+    const first = promptContext((await nextMessage(id, lines, ["prompt"])).prompt);
+    expect(first).toContain("git shows 2 files changed");
+    await tick();
+    lines.push(now(rollout.hookContext(first)), now(rollout.exec("c2", "cat a.ts")));
+    await tick();
+    expect((await nextMessage(id, lines)).prompt).toBe("");
+
+    lines.push(now(rollout.turn()), now(rollout.exec("c3", "cat b.ts")));
+    await tick();
+    expect(await nextMessage(id, lines)).toEqual({ stop: "", prompt: "" });
+  });
+
+  it("reminds of what a command wrote after a message, though it was cut off with no output", async () => {
+    const id = "sess-codex-8";
+    await begin(id);
+    const lines = [rollout.meta(), now(rollout.turn()), now(rollout.exec("c1", "make"))];
+    await tick();
+    expect((await nextMessage(id, lines, ["prompt"])).prompt).toBe("");
+    await tick();
+    await write("a.ts", "b.ts");
+    await tick();
+    lines.push(now(rollout.turn()));
+    const first = promptContext((await nextMessage(id, lines, ["prompt"])).prompt);
+    expect(first).toContain("git shows 2 files changed");
+    // Once observed, what others write while the session waits is not taken for its own.
+    await tick();
+    lines.push(now(rollout.hookContext(first)));
+    expect((await nextMessage(id, lines, ["stop"])).stop).toBe("");
+    await tick();
+    await write("c.ts", "d.ts");
+    expect((await nextMessage(id, lines, ["prompt"])).prompt).toBe("");
+  });
+
+  it("leaves what changed between a turn's end and the next message out of the reminder", async () => {
+    const id = "sess-codex-7";
+    await begin(id);
+    const lines = [rollout.meta(), now(rollout.turn()), now(rollout.exec("c1", "ls"))];
+    lines.push(now(rollout.output("c1")));
+    await tick();
+    expect((await nextMessage(id, lines, ["stop"])).stop).toBe("");
+    // The operator writes these while the session waits.
+    await tick();
+    await write("a.ts", "b.ts");
+    expect((await nextMessage(id, lines, ["prompt"])).prompt).toBe("");
+  });
+
+  it("reminds again for other files, though git shows as many as before, and not for the same ones back", async () => {
+    const id = "sess-codex-6";
+    await begin(id);
+    const commitOn = async (branch: string, ...names: string[]): Promise<void> => {
+      await git("switch", "-q", "main");
+      await git("switch", "-qc", branch);
+      await write(...names);
+      await git("add", ...names);
+      await git("commit", "-qm", branch);
+    };
+    const lines = [rollout.meta(), now(rollout.turn()), now(rollout.exec("c1", "work"))];
+    await tick();
+    await commitOn("task-a", "a1.ts", "a2.ts", "a3.ts");
+    const first = promptContext((await nextMessage(id, lines)).prompt);
+    expect(first).toContain("git shows 3 files changed");
+
+    await tick();
+    lines.push(now(rollout.turn()), now(rollout.hookContext(first)));
+    lines.push(now(rollout.exec("c2", "work")));
+    await tick();
+    await commitOn("task-b", "b1.ts", "b2.ts", "b3.ts");
+    const second = await nextMessage(id, lines);
+    expect(notice(second.stop)).toContain("no decisions or next step");
+    expect(promptContext(second.prompt)).toContain("git shows 3 files changed");
+
+    await tick();
+    lines.push(now(rollout.turn()), now(rollout.hookContext(promptContext(second.prompt))));
+    lines.push(now(rollout.exec("c3", "git switch task-a")));
+    await tick();
+    await git("switch", "-q", "task-a");
+    expect(await nextMessage(id, lines)).toEqual({ stop: "", prompt: "" });
+  });
+
+  it("gives the notice in the language the anchor repo declares, and the reminder with the next message", async () => {
+    await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
+    await session("sess-codex-4");
+    const missing = { decisions: true, review: false };
+    const english = await nextMessage("sess-codex-4");
+    expect(notice(english.stop)).toBe(hookNoticeStrings("en").unrecorded(missing, "not_running"));
+    expect(promptContext(english.prompt)).toContain("git shows 2 files changed");
+
+    const paths = basouPaths(repo);
+    const manifest = await readManifest(paths);
+    await writeManifest(
+      paths,
+      { ...manifest, repos: [{ path: ".", language: "ja" }] },
+      { force: true },
+    );
+    const japanese = await nextMessage("sess-codex-4");
+    expect(notice(japanese.stop)).toBe(hookNoticeStrings("ja").unrecorded(missing, "not_running"));
+    expect(japanese.prompt).toBe(english.prompt);
+  });
 
   it("reminds a registered workspace's session that wrote files only through the shell", async () => {
     await writeFile(portfolioPath, `workspaces:\n  - path: ${JSON.stringify(repo)}\n`);
