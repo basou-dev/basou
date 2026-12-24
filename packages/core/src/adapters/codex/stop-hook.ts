@@ -1,13 +1,14 @@
 import type { FirstSeenFile } from "../../session/observation.js";
 import {
-  CAPTURE_REMINDER_MARK,
   collectReviewReminderMarks,
   DEFAULT_STOP_HOOK_MIN_EDITS,
   decideStopHook,
+  holdsCaptureReminder,
   isCaptureCommand,
   isReviewRecordCommand,
   isShipAct,
   markableShipId,
+  REMINDER_TAG,
   type StopHookAct,
   type StopHookEvaluation,
 } from "../claude-code/stop-hook.js";
@@ -26,14 +27,6 @@ import {
   SCRIPT_TOOL_NAME,
   scanScript,
 } from "./rollout-importer.js";
-
-/**
- * How every reminder handed over with the user's next message begins. With
- * {@link CAPTURE_REMINDER_MARK} after it, it tells a reminder given from other
- * developer text that quotes the mark, such as the position a session starts
- * with. Only these two are looked for: the words around them can change.
- */
-const REMINDER_TAG = "[basou:reminder]";
 
 /**
  * What a Codex session's reminder opens with. It reaches the agent with the
@@ -312,7 +305,8 @@ export function evaluateCodexStopHook(input: {
       remindedShipIds: () => collectReviewReminderMarks(input.records),
       ...(forNextMessage
         ? {
-            withNextMessage: {
+            handover: {
+              beside: "next_message" as const,
               files: Math.max(patched, observedFiles),
               ...(reminder !== undefined
                 ? {
@@ -399,11 +393,9 @@ export function lastCodexToolActivityAt(
 /** Whether `payload` is the message Codex records basou's capture reminder as. */
 function isCaptureReminder(payload: Record<string, unknown>): boolean {
   if (readString(payload.role) !== "developer" || !Array.isArray(payload.content)) return false;
-  return payload.content.some((item) => {
-    const text = (isObject(item) ? readString(item.text) : undefined) ?? "";
-    const tag = text.indexOf(REMINDER_TAG);
-    return tag >= 0 && text.includes(CAPTURE_REMINDER_MARK, tag);
-  });
+  return payload.content.some((item) =>
+    holdsCaptureReminder((isObject(item) ? readString(item.text) : undefined) ?? ""),
+  );
 }
 
 /**

@@ -3,6 +3,76 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Added
+
+- **`basou hook post-tool-use`, a Claude Code PostToolUse hook.** While the
+  agent is still working, it adds the reminder to record decisions and the next
+  step beside the result of a tool it called, and with `--require-review` the
+  review reminder. It looks at file edits, answers to `AskUserQuestion` and
+  `Bash` commands that push, merge or open a pull request. It asks for a record
+  once in a turn, and in a later turn only after as much again was done, and for
+  a review once per ship. Inside a subagent it says nothing. `basou hook install`
+  registers it.
+- **`basou hook user-prompt-submit` works in a Claude Code session too.** When
+  the session recorded nothing, it asks once more with the next message, and it
+  hands over protocols that changed after the session started. It said nothing
+  there before.
+- **`basou hook stop --notice` shows the user of a Claude Code session one
+  line** when a turn that edited a file, had a free-form answer or shipped ends
+  with something owed and not recorded, and tells the agent nothing. It said
+  nothing there before.
+
+### Changed
+
+- **`basou hook install` no longer registers a Stop hook that speaks to the
+  agent.** `basou hook stop` with neither flag, which it registered, makes Claude
+  Code have the agent write one more message after its answer, and the desktop
+  app folds the answer away above that one. basou called that form
+  "non-blocking", which was not so. Install now registers the three hooks above
+  (the Stop hook with `--notice`) and the SessionStart hook, and rewrites a hook
+  an earlier basou registered. **Run it again with the same flags after
+  upgrading**; until then the hook already registered goes on as before. `basou
+  hook stop` with `--block`, or with neither flag, does what it did.
+  `docs/spec/compatibility.md` bounds the change ("Reminders that hold no turn:
+  when one is given may improve").
+- **`basou hook install --block` takes the other two reminder hooks out**, since
+  the Stop hook that holds the turn asks for everything itself.
+- **`basou hook install` leaves one Stop hook of basou's where there were
+  several**, as it does for Codex, and it and `basou hook uninstall` leave a hook
+  whose command only holds basou's words, such as `other-basou hook stop`.
+- **For the new hooks a push, or a pull request opened or merged, is work to
+  record by itself.** A push that only deletes a branch or only takes tags along
+  is not. `basou hook stop` with `--block`, or with neither flag, still asks for
+  `--min-edits` edits or a free-form answer.
+- **The new hooks remind only where basou can record**: in a workspace, or in a
+  directory that leads to one. The Stop hook registered before spoke in every
+  directory, where the commands it asked for failed. A protocol update still
+  goes to every session.
+- **`basou hook status` reports the PostToolUse and UserPromptSubmit hooks**, and
+  says when the registered Stop hook is the form that has the agent write one
+  more message. `basou protocol list` names the hook that hands a Claude Code
+  session an update. Where several Stop hooks of basou's are registered, both go
+  by the one that reaches the agent, and status says how many there are.
+- **An install that drops `--require-review` or `--min-edits` says so**, for
+  Claude Code and for Codex, and the install command that `basou hook status` and
+  `basou protocol list` name keeps the flags of the hooks registered.
+
+### Fixed
+
+- **Three more ways to run a record are counted**: `node
+  "/path/to/cli/dist/index.js" note` with the path quoted, `command basou note`,
+  and `/path/to/basou note` with the path not quoted. They record as `basou note`
+  does, but the hooks did not count them, and went on reminding a session that
+  had recorded. This holds for decisions and reviews too, and in Codex sessions.
+- **In a Claude Code session, a call that failed counts for nothing.** An edit
+  that was refused, a push that was rejected and a call the user denied counted
+  as work done, and a `basou note` that failed silenced the reminder for good.
+  This holds for every form of `basou hook stop`. A command line that recorded
+  and then failed at something else still counts as a record when its output says
+  that it recorded.
+
 ## 1.10.0 — 2026-12-23
 
 ### Added

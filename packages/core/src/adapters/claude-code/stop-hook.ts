@@ -1,4 +1,4 @@
-import { countUncapturedDecisionPoints } from "./ask-user-question.js";
+import { uncapturedDecisionPointIndexes } from "./ask-user-question.js";
 import type { ClaudeTranscriptRecord } from "./transcript-importer.js";
 
 /**
@@ -25,7 +25,10 @@ export const DEFAULT_STOP_HOOK_MIN_EDITS = 2;
  * its intent). The node arm is anchored to `cli/dist/index.js` — the tail shared
  * by both the source build (`packages/cli/dist/index.js`) and the npm install
  * (`@basou/cli/dist/index.js`) — so an unrelated `node scripts/index.js note` in
- * some other project does NOT masquerade as a Basou capture.
+ * some other project does NOT masquerade as a Basou capture. The entry may be
+ * quoted (`node "$HOME/.../cli/dist/index.js" note`), the binary may be named by
+ * its path, and either may follow `command`, which is how a shell where `basou`
+ * is an alias runs the installed one.
  *
  * Either invocation must START a command segment — at the beginning of the line
  * or after a `;` / `&` / `|` / `(` / newline separator (so `cd x && basou note`
@@ -39,7 +42,11 @@ export const DEFAULT_STOP_HOOK_MIN_EDITS = 2;
  * not recognized. Both were already true of the `basou`-only predicate; the
  * cost of a miss is one redundant nudge, never a blocked turn.
  */
-const CAPTURE_INVOCATION = /(?:basou|(?:\S*\/)?node\s+\S*cli\/dist\/index\.js)/;
+const CLI_ENTRY =
+  /(?:"[^"\n]*cli\/dist\/index\.js"|'[^'\n]*cli\/dist\/index\.js'|\S*cli\/dist\/index\.js)/;
+const CAPTURE_INVOCATION = new RegExp(
+  `(?:command\\s+)?(?:(?:[^\\s;&|()'"]*\\/)?basou|(?:\\S*\\/)?node\\s+${CLI_ENTRY.source})`,
+);
 const CAPTURE_VERB = /(?:decision\s+(?:capture|record)|note)\b/;
 const CAPTURE_COMMAND_PATTERN = new RegExp(
   `(?:^|[\\n;&|(])\\s*${CAPTURE_INVOCATION.source}\\s+${CAPTURE_VERB.source}`,
@@ -97,6 +104,171 @@ export function isShipAct(command: string): boolean {
 }
 
 /**
+ * Whether a ship act ({@link isShipAct}) sent new work out: a push that takes a
+ * branch along, a pull request opened, a pull request merged. Narrower than the
+ * review gate's rule, because where this is asked the command alone is taken for
+ * work worth a record ({@link StopHookSessionScan.handover}), with no edit
+ * beside it: a local `git merge`, a push that only deletes or only takes tags
+ * along, and a `--help` or a dry run say nothing about work done here.
+ *
+ * Unlike {@link SHIP_ACT_PATTERN}, it reads the line as the shell does
+ * ({@link shellCommandsOf}), so what a quoted title says is no option and what a
+ * heredoc holds is no command. A name that reads as a version (`v1.2.3`) is
+ * taken for a tag.
+ */
+export function publishesWork(command: string): boolean {
+  if (!isShipAct(command)) return false;
+  return shellCommandsOf(command).some(([program, verb, ...rest]) => {
+    if (program === "git" && verb === "push") return pushesBranch(rest);
+    if (program !== "gh" || verb !== "pr") return false;
+    const [action, ...options] = rest;
+    if (action !== "create" && action !== "merge") return false;
+    return !options.some((option) => /^(?:--help|-h|--dry-run)$/.test(option));
+  });
+}
+
+/** The `git push` options that take the word after them for their value. */
+const PUSH_OPTIONS_WITH_VALUE = new Set([
+  "-o",
+  "--push-option",
+  "--receive-pack",
+  "--exec",
+  "--repo",
+]);
+
+/** Whether `git push` with these words takes a branch along. */
+function pushesBranch(words: ReadonlyArray<string>): boolean {
+  const redirect = words.findIndex((word) => /^\d*[<>]/.test(word));
+  const own = (redirect < 0 ? words : words.slice(0, redirect)).filter(
+    (_, at, all) => !PUSH_OPTIONS_WITH_VALUE.has(all[at - 1] ?? ""),
+  );
+  if (own.some((word) => /^(?:--help|-h|--dry-run|-n|--delete|-d)$/.test(word))) return false;
+  const [, ...refs] = own.filter((word) => !word.startsWith("-"));
+  if (refs.length === 0) return !own.includes("--tags");
+  return refs.some((ref, at) => {
+    if (ref === "tag" || refs[at - 1] === "tag") return false;
+    // `<from>:<to>`; nothing before the colon deletes what is after it.
+    const [from, to = from] = ref.replace(/^\+/, "").split(":");
+    return from !== "" && !/^(?:refs\/tags\/|v?\d+\.\d+(?:[-+.][\w.+-]*)?$)/.test(to ?? "");
+  });
+}
+
+/** What stands for the output of a `$( )`: something, though not known what. */
+const SUBSTITUTED = "$()";
+
+/**
+ * The commands of a shell line, each as its words with the quotes and the escapes
+ * taken off. It reads as much of the shell as an agent's command lines use:
+ * quotes, a backslash (a line it continues included), comments, heredocs, whose
+ * text belongs to no command, and `$( )`, whose commands stand beside the others
+ * and which leaves {@link SUBSTITUTED} where it was. Nothing is expanded, and a
+ * redirect stays among the words.
+ */
+function shellCommandsOf(line: string): string[][] {
+  const commands: string[][] = [];
+
+  /** Read from `at` to the `)` that ends a `$( )`, or to the end; gives where it stopped. */
+  const read = (from: number, nested: boolean): number => {
+    let words: string[] = [];
+    let word: string | undefined;
+    let depth = 0;
+    const heredocs: string[] = [];
+    const endWord = (): void => {
+      if (word !== undefined) words.push(word);
+      word = undefined;
+    };
+    const endCommand = (): void => {
+      endWord();
+      if (words.length > 0) commands.push(words);
+      words = [];
+    };
+
+    let at = from;
+    while (at < line.length) {
+      const char = line[at] as string;
+      if (char === "\\") {
+        const escaped = line[at + 1] ?? "";
+        if (escaped !== "\n") word = (word ?? "") + escaped;
+        at += 2;
+      } else if (char === "'") {
+        const end = line.indexOf("'", at + 1);
+        const stop = end < 0 ? line.length : end;
+        word = (word ?? "") + line.slice(at + 1, stop);
+        at = stop + 1;
+      } else if (char === '"') {
+        word ??= "";
+        at += 1;
+        while (at < line.length && line[at] !== '"') {
+          if (line[at] === "\\") {
+            word += line[at + 1] ?? "";
+            at += 2;
+          } else if (line.startsWith("$(", at)) {
+            word += SUBSTITUTED;
+            at = read(at + 2, true);
+          } else {
+            word += line[at];
+            at += 1;
+          }
+        }
+        at += 1;
+      } else if (line.startsWith("$(", at)) {
+        word = (word ?? "") + SUBSTITUTED;
+        at = read(at + 2, true);
+      } else if (char === "#" && word === undefined) {
+        const end = line.indexOf("\n", at);
+        at = end < 0 ? line.length : end;
+      } else if (line.startsWith("<<", at)) {
+        // `<<<` opens none: what follows it is no delimiter.
+        const opener = /^<<-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|()<>'"]+))/.exec(
+          line.slice(at, at + 200),
+        );
+        endWord();
+        words.push("<<");
+        if (opener !== null) heredocs.push(opener[1] ?? opener[2] ?? opener[3] ?? "");
+        at += opener?.[0].length ?? 2;
+      } else if (char === "\n") {
+        endCommand();
+        at += 1;
+        for (const delimiter of heredocs.splice(0)) at = afterHeredoc(line, at, delimiter);
+      } else if (char === ")" && nested && depth === 0) {
+        endCommand();
+        return at + 1;
+      } else if (/[;&|()]/.test(char)) {
+        if (char === "(") depth += 1;
+        if (char === ")") depth -= 1;
+        endCommand();
+        at += 1;
+      } else if (/\s/.test(char)) {
+        endWord();
+        at += 1;
+      } else {
+        word = (word ?? "") + char;
+        at += 1;
+      }
+    }
+    endCommand();
+    return at;
+  };
+
+  read(0, false);
+  return commands;
+}
+
+/** Where the line after a heredoc's delimiter starts, given where its text does. */
+function afterHeredoc(line: string, from: number, delimiter: string): number {
+  let at = from;
+  while (at < line.length) {
+    const newline = line.indexOf("\n", at);
+    const end = newline < 0 ? line.length : newline;
+    const text = line.slice(at, end);
+    at = end + 1;
+    // `<<-` takes leading tabs off; elsewhere a tab before it is text, but rare.
+    if (text.replace(/^\t+/, "") === delimiter) break;
+  }
+  return Math.min(at, line.length);
+}
+
+/**
  * Whether a shell command string runs one of basou's capture verbs
  * ({@link CAPTURE_COMMAND_PATTERN}). Shared with the Codex reading, which
  * applies the same rule to the commands a rollout records.
@@ -124,7 +296,12 @@ const REVIEW_RECORD_PATTERN = new RegExp(
 );
 
 /** Tool-use names that mutate a file; each counts as one substantive edit. */
-const FILE_EDIT_TOOLS = new Set(["Edit", "Write", "NotebookEdit"]);
+export const FILE_EDIT_TOOLS = ["Edit", "Write", "NotebookEdit"] as const;
+
+/** Whether a tool of this name mutates a file (see {@link FILE_EDIT_TOOLS}). */
+export function isFileEditTool(name: string): boolean {
+  return (FILE_EDIT_TOOLS as ReadonlyArray<string>).includes(name);
+}
 
 /**
  * The mark a review reminder carries: this prefix, a colon, and the tool_use id
@@ -184,9 +361,9 @@ export type StopHookEvaluationInput = {
 /**
  * Why the hook stayed silent (useful for tests and `--json` introspection).
  * `already_reminded`: a capture reminder was given, and what the session did
- * since is not enough for another. Only a reading that hands its reminders over with
- * the user's next message finds earlier ones
- * ({@link StopHookSessionScan.withNextMessage}).
+ * since is not enough for another. Only a reading that hands its reminders over
+ * without holding the turn finds earlier ones
+ * ({@link StopHookSessionScan.handover}).
  */
 export type StopHookSilentReason =
   | "stop_hook_active"
@@ -286,47 +463,126 @@ export function evaluateStopHook(input: StopHookEvaluationInput): StopHookEvalua
     };
   }
 
-  let commandCount = 0;
-  let fileCount = 0;
-  let captured = false;
-  let reviewed = false;
-  // Ship acts and file edits in transcript order: the review gate counts the
-  // edits that fall between two ship acts, so it needs where each one sits.
-  const acts: StopHookAct[] = [];
-
-  for (const record of input.records) {
-    if (readString(record.type) !== "assistant") continue;
-    for (const tool of toolUsesOf(record)) {
-      const name = readString(tool.name);
-      if (name === undefined) continue;
-      if (name === "Bash") {
-        commandCount += 1;
-        const toolInput = isObject(tool.input) ? tool.input : undefined;
-        const command = toolInput !== undefined ? readString(toolInput.command) : undefined;
-        if (command !== undefined) {
-          if (CAPTURE_COMMAND_PATTERN.test(command)) captured = true;
-          if (isShipAct(command)) acts.push({ kind: "ship", id: markableShipId(tool.id) });
-          if (REVIEW_RECORD_PATTERN.test(command)) reviewed = true;
-        }
-      } else if (FILE_EDIT_TOOLS.has(name)) {
-        fileCount += 1;
-        acts.push({ kind: "edit" });
-      }
-    }
-  }
-
+  const scan = scanTranscript(input.records);
   return decideStopHook(
     {
-      commandCount,
-      fileCount,
-      decisionPointCount: countUncapturedDecisionPoints(input.records),
-      captured,
-      reviewed,
-      acts,
+      commandCount: scan.commandCount,
+      fileCount: scan.edits.length,
+      decisionPointCount: scan.decisionPoints.length,
+      captured: scan.captured,
+      reviewed: scan.reviewed,
+      acts: scan.acts,
       remindedShipIds: () => collectReviewReminderMarks(input.records, isToolBookkeeping),
     },
     minEdits,
   );
+}
+
+/** What a Claude Code transcript says a session did; every `at` is a record's index. */
+export type TranscriptScan = {
+  commandCount: number;
+  captured: boolean;
+  reviewed: boolean;
+  /** File edits; `path` is absent when the call does not name one. */
+  edits: Array<{ at: number; path: string | undefined }>;
+  /** The records that asked each uncaptured decision point. */
+  decisionPoints: number[];
+  /** Ship acts and file edits, in the order the session made them. */
+  acts: Array<StopHookAct & { at: number }>;
+  /** The ship acts that sent new work out ({@link publishesWork}). */
+  published: number[];
+};
+
+/**
+ * What the commands print that recorded something, by what they recorded. One
+ * command line can hold several of them, and one that recorded says nothing of
+ * another that failed, nor does an id some other command printed. The last arm
+ * of each is what they print with `--json`; the one with an event id alone, what
+ * they print when the record was made and closing its session failed.
+ */
+const RECORDED_ID = "[0-9A-HJKMNP-TV-Z]{26}";
+const CAPTURE_OUTPUT = new RegExp(
+  [
+    `\\bRecorded (?:note evt|(?:track )?decision|evt)_${RECORDED_ID} in `,
+    "\\bCaptured \\d+ decisions? in ",
+    `\\{"event_id":"evt_${RECORDED_ID}",(?:"[a-z_]+":"[^"]*",)*"body":`,
+    `\\{"decision_id":"decision_${RECORDED_ID}","event_id":`,
+  ].join("|"),
+);
+const REVIEW_OUTPUT = new RegExp(
+  [
+    "\\bRecorded review by ",
+    `\\bRecorded evt_${RECORDED_ID} in `,
+    `"event_id":"evt_${RECORDED_ID}","review":`,
+  ].join("|"),
+);
+
+/**
+ * The calls that ended in an error, by tool_use id, each with the text its
+ * result holds: a tool that refused, a command that exited non-zero, a call the
+ * user denied.
+ */
+export function failedCalls(
+  records: ReadonlyArray<ClaudeTranscriptRecord>,
+): ReadonlyMap<string, string> {
+  const failed = new Map<string, string>();
+  for (const record of records) {
+    if (readString(record.type) !== "user" || !isObject(record.message)) continue;
+    const { content } = record.message;
+    if (!Array.isArray(content)) continue;
+    for (const item of content) {
+      if (!isObject(item) || item.type !== "tool_result" || item.is_error !== true) continue;
+      const id = readString(item.tool_use_id);
+      const parts = Array.isArray(item.content) ? item.content : [item.content];
+      const texts = parts.map((part) => (isObject(part) ? part.text : part));
+      if (id !== undefined) failed.set(id, texts.join("\n"));
+    }
+  }
+  return failed;
+}
+
+/**
+ * Read a transcript once, for every rule that asks what the session did. A call
+ * that failed did nothing: no edit was made, nothing was shipped, nothing was
+ * recorded. One command line can record and then fail at something else, so a
+ * record counts all the same when the output says that basou made one of its kind.
+ */
+export function scanTranscript(records: ReadonlyArray<ClaudeTranscriptRecord>): TranscriptScan {
+  const scan: TranscriptScan = {
+    commandCount: 0,
+    captured: false,
+    reviewed: false,
+    edits: [],
+    decisionPoints: uncapturedDecisionPointIndexes(records),
+    acts: [],
+    published: [],
+  };
+  const failed = failedCalls(records);
+  for (const [at, record] of records.entries()) {
+    if (readString(record.type) !== "assistant") continue;
+    for (const tool of toolUsesOf(record)) {
+      const name = readString(tool.name);
+      if (name === undefined) continue;
+      const toolInput = isObject(tool.input) ? tool.input : undefined;
+      const error = failed.get(readString(tool.id) ?? "");
+      if (name === "Bash") {
+        scan.commandCount += 1;
+        const command = readString(toolInput?.command);
+        if (command === undefined) continue;
+        const did = (output: RegExp) => error === undefined || output.test(error);
+        if (isCaptureCommand(command) && did(CAPTURE_OUTPUT)) scan.captured = true;
+        if (isReviewRecordCommand(command) && did(REVIEW_OUTPUT)) scan.reviewed = true;
+        if (error !== undefined) continue;
+        if (isShipAct(command)) scan.acts.push({ kind: "ship", id: markableShipId(tool.id), at });
+        if (publishesWork(command)) scan.published.push(at);
+      } else if (isFileEditTool(name) && error === undefined) {
+        const path = readString(toolInput?.file_path) ?? readString(toolInput?.notebook_path);
+        scan.edits.push({ at, path });
+        scan.acts.push({ kind: "edit", at });
+      }
+    }
+  }
+  return scan;
 }
 
 /**
@@ -355,18 +611,27 @@ export type StopHookSessionScan = StopHookCounts & {
    */
   remindedShipIds: () => ReadonlySet<string>;
   /**
-   * Set for a reminder handed over with the user's next message (Codex) instead
-   * of at the end of a turn. Such a reminder shares the turn with a request, so
-   * its text never tells the agent to stop, and it is given once for the work it
-   * covers. Absent, the text is the one a Stop hook gives, on every turn that
-   * still owes it.
+   * Set for a reminder handed over without holding the turn, beside something
+   * the agent reads anyway: the user's next message, or the result of a tool it
+   * called. Such a reminder shares the turn with a request, so its text never
+   * tells the agent to stop, and it is given once for the work it covers.
+   * Absent, the text is the one a Stop hook gives, on every turn that still owes
+   * it.
    */
-  withNextMessage?: {
+  handover?: {
+    beside: "next_message" | "tool_result";
     /**
      * How many files the reminder says the session changed. `fileCount` counts
      * edits, so one file edited three times is 3 there and 1 here.
      */
     files: number;
+    /**
+     * How often the session sent new work out ({@link publishesWork}), where that
+     * by itself is work to record. A Claude Code reading sets it: it does not see
+     * files written through the shell, so for work done that way the push is the
+     * only sign. A Codex reading counts those files and leaves this out.
+     */
+    ships?: number;
     /**
      * What the session did after its newest capture reminder; absent when the
      * part of the session read holds none.
@@ -381,15 +646,31 @@ export type WorkSinceCaptureReminder = {
   files: number;
   /** Free-form answers. */
   decisionPoints: number;
+  /** Ships, where {@link StopHookSessionScan.handover} counts them. */
+  ships?: number;
 };
 
 /**
- * The mark a capture reminder handed over with the user's next message carries.
+ * How every reminder handed over without holding the turn begins. With
+ * {@link CAPTURE_REMINDER_MARK} after it, it tells a reminder given from other
+ * text that quotes the mark, such as the position a session starts with. Only
+ * these two are looked for: the words around them can change.
+ */
+export const REMINDER_TAG = "[basou:reminder]";
+
+/**
+ * The mark a capture reminder handed over without holding the turn carries.
  * The reading that looks for an earlier reminder goes by it, not by the words
  * around it, so those can change without a session being reminded twice across
  * an upgrade.
  */
 export const CAPTURE_REMINDER_MARK = "basou:capture-reminded";
+
+/** Whether `text`, something a hook handed over, holds a capture reminder. */
+export function holdsCaptureReminder(text: string): boolean {
+  const tag = text.indexOf(REMINDER_TAG);
+  return tag >= 0 && text.includes(CAPTURE_REMINDER_MARK, tag);
+}
 
 /**
  * Apply the Stop hook's rules to a scanned session: the capture verdict and,
@@ -400,7 +681,7 @@ export function decideStopHook(
   scan: StopHookSessionScan,
   minEdits: number = DEFAULT_STOP_HOOK_MIN_EDITS,
 ): StopHookEvaluation {
-  const { commandCount, fileCount, decisionPointCount } = scan;
+  const { commandCount, fileCount, decisionPointCount, handover } = scan;
   const counts: StopHookCounts = { commandCount, fileCount, decisionPointCount };
   // The review gate is independent of the capture outcome, so compute it once
   // and attach it to every post-scan return (e.g. a session can be
@@ -410,7 +691,7 @@ export function decideStopHook(
     reviewed: scan.reviewed,
     reminded: scan.acts.some((act) => act.kind === "ship") ? scan.remindedShipIds() : new Set(),
     minEdits,
-    withNextMessage: scan.withNextMessage !== undefined,
+    handedOver: handover !== undefined,
   });
 
   if (scan.captured) {
@@ -422,26 +703,29 @@ export function decideStopHook(
   // be able to resume from.
   // A reminder handed over with the next message also comes before the first
   // turn, where a `minEdits` of 0 would find work in a session that did none.
-  const enough = scan.withNextMessage !== undefined ? Math.max(1, minEdits) : minEdits;
-  const substantive = fileCount >= enough || decisionPointCount > 0;
+  const enough = handover !== undefined ? Math.max(1, minEdits) : minEdits;
+  const substantive = fileCount >= enough || decisionPointCount > 0 || (handover?.ships ?? 0) > 0;
   if (!substantive) {
     return { kind: "silent", reason: "not_substantive", review, ...counts };
   }
   // The same bar again, over what was done since the last reminder: a turn that
   // added nothing to what it covered is not reminded again.
-  const since = scan.withNextMessage?.sinceLastReminder;
-  if (since !== undefined && since.files < enough && since.decisionPoints === 0) {
+  const since = handover?.sinceLastReminder;
+  if (
+    since !== undefined &&
+    since.files < enough &&
+    since.decisionPoints === 0 &&
+    (since.ships ?? 0) === 0
+  ) {
     return { kind: "silent", reason: "already_reminded", review, ...counts };
   }
 
   return {
     kind: "nudge",
     additionalContext: renderNudge(
-      scan.withNextMessage === undefined
-        ? counts
-        : { ...counts, fileCount: scan.withNextMessage.files },
+      handover === undefined ? counts : { ...counts, fileCount: handover.files },
       scan.fileCountFromObservation === true,
-      scan.withNextMessage !== undefined,
+      handover,
     ),
     review,
     ...counts,
@@ -484,7 +768,7 @@ function evaluateReviewGate(input: {
   reviewed: boolean;
   reminded: ReadonlySet<string>;
   minEdits: number;
-  withNextMessage: boolean;
+  handedOver: boolean;
 }): ReviewGateResult {
   let newestShip = -1;
   let newestRemindedShip = -1;
@@ -505,7 +789,7 @@ function evaluateReviewGate(input: {
 
   const newest = input.acts[newestShip];
   const shipId = newest?.kind === "ship" ? newest.id : undefined;
-  return { fires: true, additionalContext: renderReviewNudge(shipId, input.withNextMessage) };
+  return { fires: true, additionalContext: renderReviewNudge(shipId, input.handedOver) };
 }
 
 /**
@@ -550,7 +834,7 @@ export function collectReviewReminderMarks(
  * agent was shown: a `system` record, or a `hook_success` attachment (the raw
  * output of a hook, kept beside what the agent is given).
  */
-function isToolBookkeeping(record: ClaudeTranscriptRecord): boolean {
+export function isToolBookkeeping(record: ClaudeTranscriptRecord): boolean {
   const type = readString(record.type);
   if (type === "system") return true;
   if (type !== "attachment" || !isObject(record.attachment)) return false;
@@ -571,15 +855,15 @@ export function markableShipId(value: unknown): string | undefined {
  * user). The lead clause names only the signals that actually fired, so a nudge
  * triggered solely by a decision point does not misreport "edited 0 files".
  *
- * `withNextMessage` is for a reminder handed over with the user's next message
- * ({@link StopHookSessionScan.withNextMessage}). That one names its mark, and
- * says "before your final reply" and "leave it out of your reply" where the
- * other says "now" and "just stop": the turn it joins has a request to answer.
+ * `handover` is for a reminder handed over without holding the turn
+ * ({@link StopHookSessionScan.handover}). That one names its mark, and says
+ * "before your final reply" and "leave it out of your reply" where the other
+ * says "now" and "just stop": the turn it joins has a request to answer.
  */
 function renderNudge(
   counts: StopHookCounts,
   fileCountFromObservation: boolean,
-  withNextMessage: boolean,
+  handover: StopHookSessionScan["handover"],
 ): string {
   const did: string[] = [];
   if (counts.commandCount > 0) {
@@ -591,6 +875,7 @@ function renderNudge(
     const n = counts.decisionPointCount;
     did.push(`answered ${n} open-ended ${n === 1 ? "question" : "questions"}`);
   }
+  if ((handover?.ships ?? 0) > 0) did.push("shipped work (a push / PR / merge)");
   // A count git observed is not this session's own claim: it is what changed
   // in the repositories while the session ran, whoever changed it.
   const lead =
@@ -604,12 +889,8 @@ function renderNudge(
         `Since it started, git shows ${files} changed in the workspace's repositories; changes made by others in that time are counted too.`,
       ]
     : [];
-  const once = withNextMessage
-    ? [
-        `This reminder (${CAPTURE_REMINDER_MARK}) is not repeated until the session changes more files or answers another open-ended question.`,
-      ]
-    : [];
-  const when = withNextMessage ? "before your final reply" : "now";
+  const once = handover === undefined ? [] : [renderOnce(handover)];
+  const when = handover !== undefined ? "before your final reply" : "now";
   return [
     lead,
     ...observed,
@@ -621,10 +902,19 @@ function renderNudge(
     "      <what you would do next>",
     "      EOF",
     "    Quote the delimiter and keep the text off the <<'EOF' line: inside double quotes, in an unquoted heredoc, or on that same line, the shell runs backticks and $(...) in the text as commands. In double quotes or an unquoted heredoc their output is then recorded in place of the text.",
-    withNextMessage
+    handover !== undefined
       ? "If nothing is worth capturing, record nothing and leave it out of your reply — do not invent decisions."
       : "If nothing is worth capturing, just stop — do not invent decisions.",
   ].join("\n");
+}
+
+/** How often the reminder comes, in the line that carries its mark. */
+function renderOnce(handover: NonNullable<StopHookSessionScan["handover"]>): string {
+  const reminder = `This reminder (${CAPTURE_REMINDER_MARK})`;
+  if (handover.beside === "tool_result") return `${reminder} is given once in a turn.`;
+  return handover.ships === undefined
+    ? `${reminder} is not repeated until the session changes more files or answers another open-ended question.`
+    : `${reminder} is not repeated until the session changes more files, answers another open-ended question or ships again.`;
 }
 
 /**
@@ -637,11 +927,11 @@ function renderNudge(
  * later turn knows this ship was already reminded about. A ship act without an
  * id gets no mark, and so no once-per-ship promise either.
  *
- * Handed over with the user's next message, the last line asks for one line in
- * the reply instead of a review on the spot, and never says "just stop" (see
+ * Handed over without holding the turn, the last line asks for one line in the
+ * reply instead of a review on the spot, and never says "just stop" (see
  * {@link renderNudge}).
  */
-function renderReviewNudge(shipId: string | undefined, withNextMessage: boolean): string {
+function renderReviewNudge(shipId: string | undefined, handedOver: boolean): string {
   const lead =
     shipId === undefined
       ? [
@@ -655,7 +945,7 @@ function renderReviewNudge(shipId: string | undefined, withNextMessage: boolean)
     ...lead,
     "An adversarial / second-opinion review before shipping is the discipline here. If a review ran, record it now so it lands on the durable trail:",
     '  - run `basou review record` and pipe a JSON object: { "reviewer": "...", "target": "..." }, with optional "verdict" (one of "pass", "needs-attention", "fail"), "findings" (a list of objects: { "title", with optional "severity" of "high" / "medium" / "low", "location", "summary" }) and "blocked" (a list of objects: { "title", "reason" of "spec-deviation" / "design-reversal", with optional "why" }). An explicit "blocked": [] records that you blocked nothing. `basou review record --help` shows the whole shape.',
-    withNextMessage
+    handedOver
       ? "If no review ran, that is the gap this is meant to catch: say so in one line at the end of your reply. If a review genuinely was not warranted, leave it out of your reply — do not fabricate a review record."
       : "If no review ran, that is the gap this is meant to catch — review before relying on this. If a review genuinely was not warranted, just stop — do not fabricate a review record.",
   ].join("\n");

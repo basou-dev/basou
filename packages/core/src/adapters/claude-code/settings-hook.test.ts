@@ -7,6 +7,7 @@ import {
 import {
   buildStopHookCommand,
   findBasouStopHookCommand,
+  findBasouStopHookCommands,
   findClaudeSessionStartHooks,
   findUnrecognizedSessionStart,
   isBasouOrientSessionStartCommand,
@@ -91,6 +92,19 @@ describe("isBasouStopHookCommand", () => {
     expect(isBasouStopHookCommand("node /x/their-cli/dist/index.js hook stop --block")).toBe(false);
   });
 
+  it("does NOT claim another tool whose name ends in basou, or text that names the command", () => {
+    for (const command of [
+      "other-basou hook stop",
+      "/usr/local/bin/other-basou hook stop",
+      "printf 'basou hook stop'",
+      "basou hook stop-all",
+    ]) {
+      expect(isBasouStopHookCommand(command), command).toBe(false);
+    }
+    expect(isBasouStopHookCommand("/usr/local/bin/basou hook stop --block")).toBe(true);
+    expect(isBasouStopHookCommand("sh -c 'basou hook stop'")).toBe(true);
+  });
+
   it("does not match a foreign tool's hook stop, the installer wrapper, or basou's other commands", () => {
     expect(isBasouStopHookCommand("node /other/scripts/index.js hook stop")).toBe(false);
     expect(isBasouStopHookCommand("node /x/node_modules/basou/bin.mjs hook stop")).toBe(false);
@@ -157,6 +171,33 @@ describe("upsertStopHook", () => {
     const entry = (settings as { hooks: { Stop: Array<{ hooks: Array<{ timeout: number }> }> } })
       .hooks.Stop[0]?.hooks[0];
     expect(entry?.timeout).toBe(STOP_HOOK_TIMEOUT_SECONDS);
+  });
+
+  it("leaves one of several basou Stop hooks, and every foreign one", () => {
+    const command = buildStopHookCommand({ cliEntry: ENTRY, notice: true });
+    const foreign = { type: "command", command: "other-basou hook stop" };
+    const ours = { type: "command", command, timeout: STOP_HOOK_TIMEOUT_SECONDS };
+    const held = { type: "command", command: "basou hook stop --block" };
+    const { settings, action } = upsertStopHook(
+      {
+        hooks: {
+          Stop: [
+            { hooks: [foreign, ours] },
+            { matcher: "x", note: 1, hooks: [held, foreign] },
+            { hooks: [held] },
+          ],
+        },
+      },
+      command,
+    );
+    expect(action).toBe("updated");
+    // The rest of a group the foreign hook is in stays: it says when that hook runs.
+    expect(settings).toEqual({
+      hooks: {
+        Stop: [{ hooks: [foreign, ours] }, { matcher: "x", note: 1, hooks: [foreign] }],
+      },
+    });
+    expect(upsertStopHook(settings, command)).toEqual({ settings, action: "unchanged" });
   });
 
   it("reports unchanged when the canonical entry already exists", () => {
@@ -248,6 +289,25 @@ describe("findBasouStopHookCommand", () => {
     expect(findBasouStopHookCommand({})).toBeNull();
     expect(findBasouStopHookCommand(null)).toBeNull();
     expect(findBasouStopHookCommand({ hooks: { Stop: "x" } })).toBeNull();
+  });
+
+  it("returns the first of several, and findBasouStopHookCommands every one", () => {
+    const [notice, block] = ["basou hook stop --notice", "basou hook stop --block"];
+    const settings = {
+      hooks: {
+        Stop: [
+          { hooks: [{ command: "lint" }, { command: notice }] },
+          3,
+          { hooks: "x" },
+          { hooks: [null, { command: block }, { command: 3 }] },
+        ],
+      },
+    };
+    expect(findBasouStopHookCommand(settings)).toBe(notice);
+    expect(findBasouStopHookCommands(settings)).toEqual([notice, block]);
+    for (const none of [null, {}, { hooks: [] }, { hooks: { Stop: "x" } }]) {
+      expect(findBasouStopHookCommands(none)).toEqual([]);
+    }
   });
 });
 

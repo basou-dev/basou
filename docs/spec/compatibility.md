@@ -131,8 +131,8 @@ the request to stop, and exit `0` on them. The `1` is not promised: a caller
 that tests for exactly `1` may see another non-zero value within `1.x`.
 
 **The hook handlers exit `0` once their command line parses.** `basou hook
-stop`, `basou hook session-start` and `basou hook user-prompt-submit` are run by
-an agent's hook runner, and a
+stop`, `basou hook session-start`, `basou hook user-prompt-submit` and `basou
+hook post-tool-use` are run by an agent's hook runner, and a
 hook that fails must not stop the agent, so once their arguments parse they
 exit `0` whatever the payload, the transcript or the workspace, including when
 they fail. Their outcome is not reported by their exit code. A command line
@@ -492,11 +492,13 @@ A consumer that needs a frozen shape should read the store through
 
 ### The Stop hook's review reminder: the flag is guaranteed, when it is given may improve
 
-`basou hook stop --require-review`, the form `basou hook install
---require-review` registers, adds a reminder to what the Stop hook tells the
-agent at the end of a turn: that the session shipped code without recording a
-review. Deciding that a session owes one is an ongoing judgement, as what reads
-as a gap is to an [advisory
+`basou hook stop --require-review` adds a reminder to what the Stop hook tells
+the agent at the end of a turn: that the session shipped code without recording
+a review. `basou hook install --require-review` registered that form until
+`1.11.0`; from then on it passes the flag to the hooks of the [next
+section](#reminders-that-hold-no-turn-when-one-is-given-may-improve), or to this
+one with `--block`. Deciding that a session owes one is an ongoing judgement, as
+what reads as a gap is to an [advisory
 surfacer](#advisory-surfacers-the-command-is-guaranteed-the-payload-evolves) —
 which commands count as shipping work, which file edits count toward the
 threshold `--min-edits` sets, which part of the session is read, whether a ship
@@ -527,26 +529,32 @@ where today's rule does not, or stop giving it where today's rule does.
    guaranteed](#what-is-not-guaranteed); this section is about whether it is
    given.
 
-### Reminders to a Codex session: no turn is held, when one is given may improve
+<a id="reminders-to-a-codex-session-no-turn-is-held-when-one-is-given-may-improve"></a>
 
-From `1.10.0`, `basou hook stop --notice` shows the user of a Codex session one
-line when a turn ends with something not recorded, and `basou hook
-user-prompt-submit` hands the agent the reminder with the user's next message.
-Which work owes a reminder, what counts as new work since the last one, which
-turns show the line, and which part of the session is read are the same kind of
-judgement as the [review
+### Reminders that hold no turn: when one is given may improve
+
+From `1.10.0` in a Codex session, and from `1.11.0` in a Claude Code session,
+`basou hook stop --notice` shows the user one line when a turn ends with
+something not recorded, and `basou hook user-prompt-submit` hands the agent the
+reminder with the next message. From `1.11.0`, `basou hook post-tool-use` hands
+a Claude Code session the reminder beside a tool's result, while the agent is
+still working. Which work owes a reminder, in which directories, what counts as
+new work since the last one, which turns show the line, and which part of the
+session is read are the same kind of judgement as the [review
 reminder](#the-stop-hooks-review-reminder-the-flag-is-guaranteed-when-it-is-given-may-improve)'s,
 and **may change within a `1.x` line** in either direction. For the review
-reminder that `--require-review` adds to either command, the section above
-holds, but for how it is given. What bounds this one:
+reminder that `--require-review` adds to any of them, the section above holds,
+except its item 3: that one is about the Stop hook that speaks to the agent, and
+item 1 here takes its place. What bounds these:
 
-1. **Neither holds the agent or the user.** `basou hook stop --notice` never
-   holds a turn and tells the agent nothing. `basou hook user-prompt-submit`
-   only adds context to the message: it never blocks or alters it.
-2. **`basou hook stop` without `--notice` keeps its meaning.** In a Codex session
-   `basou hook stop --block` holds the turn with the reminder, as it has since
-   `1.8.0`. In a Claude Code session `--notice` says nothing so far; a later
-   minor may have it show the user a line there too, within item 1.
+1. **None holds the agent or the user.** `basou hook stop --notice` never
+   holds a turn and tells the agent nothing. `basou hook user-prompt-submit` and
+   `basou hook post-tool-use` only add context: neither blocks or alters the
+   message, the tool call or its result.
+2. **`basou hook stop` without `--notice` keeps its meaning.** `basou hook stop
+   --block` holds the turn with the reminder, and with neither flag the hook
+   hands a Claude Code session the same text as advice, after which Claude Code
+   has the agent write one more message.
 3. **What `basou hook install codex --stop` registers never holds a turn, from
    `1.10.0` on.** `1.8.0` and `1.9.0` documented and registered the form that
    does. `1.10.0` replaced it, once, because a held turn put the answer the user
@@ -555,7 +563,21 @@ holds, but for how it is given. What bounds this one:
    `codex` stays accepted, exits 0 and changes nothing that is registered. A hook
    already registered is not rewritten until install is run again, which leaves
    one Stop hook of basou's.
-4. **The changelog lists each change** to when a reminder or the line is given,
+4. **What `basou hook install` registers for Claude Code never has the agent go
+   on after a turn has ended, from `1.11.0` on, unless it is given `--block`.**
+   Until then it registered `basou hook stop` with neither flag, after which
+   Claude Code has the agent write one more message. `1.11.0` changed what the
+   command registers, once: the desktop app leaves a turn's last message in
+   view, so the answer the user had asked for was folded away above one about
+   recording. The command, its flags and its exit codes are what they were.
+   Which hooks it registers, and which sessions they remind, may change at a
+   later minor within this item and item 1. A hook already registered is not
+   rewritten until install is run again.
+5. **What install writes into a settings file is for basou to read.** A flag it
+   passes there that the command's `--help` does not list (`--ship-by`) is not
+   part of the guaranteed CLI surface, and what it does may change at a minor. A
+   `1.x` release goes on accepting it, so that a hook already registered runs.
+6. **The changelog lists each change** to when a reminder or the line is given,
    and to what install registers.
 
 ### Observed files: six properties are guaranteed, the attribution may improve

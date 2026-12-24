@@ -53,7 +53,7 @@ import {
 } from "../lib/protocols-config.js";
 import {
   type CodexHookState,
-  isClaudeStopHookRegistered,
+  readClaudeUpdateHook,
   readCodexBlockingStopHookState,
   readCodexPromptHookState,
 } from "./hook.js";
@@ -90,7 +90,7 @@ export type ProtocolSyncContext = {
 
 /** Injection seam for `protocol list` (tests only; the command passes nothing). */
 export type ProtocolListContext = {
-  /** Override path to the Claude settings file the Stop hook is registered in. */
+  /** Override path to the Claude settings file basou's hooks are registered in. */
   claudeSettingsPath?: string;
   /**
    * Override the file a list reads for each tool when no `--target` is given
@@ -123,7 +123,7 @@ type ProtocolFace = {
   label: string;
   /** The file's bare name, for the refusal to remove a malformed block. */
   fileLabel: string;
-  /** What `protocol list` puts before "block:" and "Stop hook:" for this tool. */
+  /** What `protocol list` puts before "block:" for this tool. */
   listPrefix: string;
 };
 
@@ -308,7 +308,7 @@ function buildSections(sources: { entry: ProtocolEntry; content: string }[]): st
  * sync stamp, then the rendered protocol text.
  *
  * The stamp records when that text last changed. A session reads this block at
- * start; a Stop hook later compares the stamp against when the session started
+ * start; a hook later compares the stamp against when the session started
  * to tell whether the protocols moved underneath it (see `protocol-stamp` in
  * core). A carried-forward timestamp means a sync that changes nothing renders
  * the same bytes, so the channel still reports "unchanged".
@@ -679,15 +679,20 @@ function describeInstalledBlock(generated: string, sources: SourcesReading): str
   return lines;
 }
 
-/** The Stop hook line of `protocol list`: whether running sessions can be handed anything. */
-async function describeStopHook(settingsPath: string | undefined): Promise<string> {
+/** The Claude Code line of `protocol list`: whether running sessions can be handed anything. */
+async function describeClaudeUpdateHook(settingsPath: string | undefined): Promise<string> {
+  let read: Awaited<ReturnType<typeof readClaudeUpdateHook>>;
   try {
-    return (await isClaudeStopHookRegistered(settingsPath))
-      ? "Stop hook: registered, so a running session is handed the block's text when it changed after the session started."
-      : "Stop hook: not registered, so running sessions are never handed an update. Run 'basou hook install' to register it.";
+    read = await readClaudeUpdateHook(settingsPath);
   } catch {
-    return "Stop hook: could not tell whether it is registered (the Claude settings.json could not be read).";
+    return "Claude Code hooks: could not tell whether one that hands over an update is registered (the Claude settings.json could not be read).";
   }
+  const { hook, install } = read;
+  if (hook === null) {
+    return `UserPromptSubmit hook: not registered, so running sessions are never handed an update. Run '${install}' to register it.`;
+  }
+  const when = hook === "UserPromptSubmit" ? "with your next message " : "";
+  return `${hook} hook: registered, so a running session is handed the block's text ${when}when it changed after the session started.`;
 }
 
 /** How far a Codex hook is from being run: trusted, not known, not run, not there. */
@@ -721,7 +726,7 @@ async function describeCodexUpdateHook(
   const name = held ? "Stop hook" : "UserPromptSubmit hook";
   const handed = `a running Codex session in a workspace registered in ~/.basou/portfolio.yaml is handed the block's text ${held ? "" : "with your next message "}when it changed after the session started`;
   if (!state.registered) {
-    return "Codex UserPromptSubmit hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.";
+    return `Codex UserPromptSubmit hook: not registered, so running Codex sessions are never handed an update. Run '${state.install}' to register it.`;
   }
   switch (state.trust.status) {
     case "trusted":
@@ -861,7 +866,7 @@ async function listFace(
     if (note !== null) console.log(note);
     console.log(await describeCodexUpdateHook(ctx.codexHooksPath, ctx.codexConfigPath));
   } else {
-    console.log(await describeStopHook(ctx.claudeSettingsPath));
+    console.log(await describeClaudeUpdateHook(ctx.claudeSettingsPath));
   }
 
   const copies = await findEditedCopies(target);

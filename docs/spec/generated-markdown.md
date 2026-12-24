@@ -33,8 +33,9 @@ verdict prose — is localized per workspace, resolved from the manifest roster:
 - When no roster, no anchor entry, or no `language` is declared — or the
   manifest is missing or unreadable — the fallback is **English**, silently:
   rendering never fails or warns over language resolution.
-- The line `basou hook stop --notice` shows the user of a Codex session follows
-  the same rule.
+- The line `basou hook stop --notice` shows the user follows the same rule, in a
+  workspace registered in `~/.basou/portfolio.yaml`; in a Claude Code session
+  anywhere else it is in English.
 
 Only the tool-generated strings are localized. User data — decision titles,
 notes, session labels, file paths — is never translated, whatever language it

@@ -47,13 +47,14 @@ basou review-gaps          # units of work committed with no bound cross-model r
 basou decision gaps        # open decisions that no task carries
 
 # Hooks (handlers an AI tool runs at its own lifecycle points)
-basou hook install [claude|codex]    # register the Claude Code Stop + SessionStart hooks
+basou hook install [claude|codex]    # register the Claude Code PostToolUse,
+                                     #   UserPromptSubmit, Stop and SessionStart hooks
                                      #   (default) or the Codex SessionStart hook (with
                                      #   --stop, its Stop and UserPromptSubmit hooks
                                      #   too), once, in the tool's user config
 basou hook status [claude|codex]     # is it registered (codex: and has Codex trusted it yet)
 basou hook uninstall [claude|codex]
-basou hook stop | session-start | user-prompt-submit
+basou hook stop | session-start | user-prompt-submit | post-tool-use
                                      # the handlers themselves — the tool invokes them, not you
 
 # Progress board (guaranteed from 1.1.0, see compatibility.md; the shapes it
@@ -157,11 +158,13 @@ SESSION START, so a protocol updated while a session runs never reaches that
 session: the agent goes on following the text it read at the start, which is
 not disobedience — the new text simply never arrived. No SessionStart hook can
 close this, because it fires at the one moment the copy is already fresh. The
-Stop hook does: `basou hook stop` hands a running session the protocols when
-they changed after it started. A Codex session is handed what was synced into
-`~/.codex/AGENTS.md`, the file it read at its start, with the user's next
-message, once `basou hook install codex --stop` has registered the Codex
-UserPromptSubmit hook (see below).
+UserPromptSubmit hook does: `basou hook user-prompt-submit`, which `basou hook
+install` registers, hands a running session, with the next message, the
+protocols when they changed after it started. A Stop hook in a form that speaks
+to the agent (`basou hook stop` without `--notice`) does too, when the turn
+ends. A Codex session is handed what was synced into `~/.codex/AGENTS.md`, the
+file it read at its start, once `basou hook install codex --stop` has registered
+the Codex UserPromptSubmit hook (see below).
 
 It delivers the protocol TEXT, not a pointer to it. basou is a read-only reader
 and cannot observe whether an agent re-read a file, so a "go re-read this"
@@ -245,9 +248,10 @@ that cannot be read is said to be so, and the listing goes on.
   change it, and until then that change reaches no session. A source that does
   not exist, cannot be read, or holds a marker line is reported as not
   compared;
-- whether basou's Stop hook is registered in `~/.claude/settings.json`, read as
-  `basou hook status` reads it. Without it, running sessions are never handed
-  an update;
+- which hook hands a running session an update: basou's UserPromptSubmit hook in
+  `~/.claude/settings.json`, or a Stop hook in a form that speaks to the agent,
+  read as `basou hook status` reads them. Without either, running sessions are
+  never handed one;
 - for Codex, whether the hook that hands a session an update is registered in
   `~/.codex/hooks.json` (basou's UserPromptSubmit hook or, where Codex does not
   run that one, a Stop hook in the `--block` form) and whether Codex trusts it, read
@@ -319,7 +323,7 @@ read, in a directory basou does not reach. Its silence does not mean that nothin
 where it cannot tell which workspace a repository belongs to (a member two
 registered workspaces declare, a view linking two), in a worktree without a
 `.basou/`, in a registered repository whose `.basou/` is gone, and when a
-position cannot be rendered or filtered. The Stop hook gives none of these
+position cannot be rendered or filtered. The other hooks give none of these
 notices.
 
 Lines of the position that **name another registered workspace** — a recorded
@@ -349,13 +353,13 @@ that print records as they are stored (`basou task list`, `basou task show`,
 **The same hook in Claude Code.** Claude Code's SessionStart hook sends the same
 kind of payload (a JSON object with `cwd`) and adds stdout to context the same
 way, so `basou hook install` (target `claude`) registers `basou hook
-session-start` in `~/.claude/settings.json` beside the Stop hook, with the same
+session-start` in `~/.claude/settings.json` beside its other hooks, with the same
 matcher and timeout as the Codex registration. In Claude Code the hook does one
 more thing: it records where each repository the workspace declares stood when
 the session started, which is the base the Stop hook measures the session's
 file changes against. Without it a session that edits through the shell is
-recorded as having changed no files. `--no-session-start` registers the Stop
-hook alone and leaves any SessionStart hook as it is.
+recorded as having changed no files. `--no-session-start` registers the other
+hooks alone and leaves any SessionStart hook as it is.
 
 Before `basou hook install` could register it, this reference told Claude Code
 users to add a SessionStart hook running `basou orient` by hand. Install
@@ -398,6 +402,76 @@ is reported as unknown. `basou run codex` says before launch when the hook is
 not registered or not trusted. Both `install` and `status` also say when
 `~/.codex/AGENTS.md` still carries an orientation block an earlier basou
 rendered, and name `basou channel clear codex`.
+
+**Reminding a Claude Code session: three hooks, and no message after the
+answer.** `basou hook install` registers, in `~/.claude/settings.json`:
+
+- a **PostToolUse hook** that runs `basou hook post-tool-use`. After a file edit
+  (`Edit`, `Write`, `NotebookEdit`), an answer to `AskUserQuestion`, or a `Bash`
+  command that runs `git` or `gh`, it looks at what the session has done. When a
+  reminder is owed (below), it adds one beside the tool's result, asking the
+  agent to record before its final reply and to put the whole answer in that
+  reply. It asks for a record once in a turn, at the first call after which one
+  is owed, also when a message makes several calls at once or one command runs
+  both programs. The review reminder comes apart from it, once per ship, so a
+  turn can bring both. Inside a subagent the hook says nothing;
+- a **UserPromptSubmit hook** that runs `basou hook user-prompt-submit`. When
+  nothing was recorded, it asks once more with the next message, whether or not
+  the agent was reminded while it worked. The text opens with a line saying that
+  it is basou's and not the user's, that the new message comes first, and that
+  the final reply must hold the whole answer to it. It also hands over the
+  protocols that changed after the session started. Claude Code passes on
+  10,000 characters from a hook: when the parts together are longer, the
+  protocols go first, and what does not fit waits for the message after. Claude
+  Code runs this hook for messages that are not the user's too, such as a
+  scheduled one;
+- a **Stop hook** that runs `basou hook stop --notice`. When a turn that edited a
+  file, had a free-form answer or shipped ends, and something is owed and not
+  recorded, it shows the user one line saying so, and whether the agent is
+  reminded with the next message or was already. A turn that only ran `git
+  merge` brings the line for a review alone. It tells the agent nothing. It also
+  records the session's file changes through git.
+
+A Stop hook that speaks to the agent makes it write one more message after its
+answer, and the desktop app folds away what came before a turn's last message:
+the answer the user asked for. Reminding the agent while it works leaves the
+answer last.
+
+**What is owed, in Claude Code.** A session is reminded to record its decisions
+and next step when it ran no capture command and did one of these:
+
+- made at least `--min-edits` file edits (2 by default);
+- got an answer to an `AskUserQuestion` that is not exactly one of the options
+  offered: the user's own words, or several options picked together;
+- sent new work out: `git push`, `gh pr create` or `gh pr merge`. That is enough
+  by itself because a file written through the shell is not seen. A `git merge`
+  alone, a push that only deletes a branch or only takes tags along, a dry run
+  and `--help` do not count here.
+
+After a reminder, the next one needs as much again: that many files edited
+since, each counted once (one, for `--min-edits 0`), another such answer, or
+another push or pull request. With `--require-review`, a session that shipped
+after enough edits and recorded no review is reminded once per ship; there a
+`git merge` counts as well. A call that failed, or that the user denied, counts
+for nothing: no edit, no ship, no record.
+
+A reminder already given is found in the session's transcript, which is read
+from its end, up to 8 MiB, so the same work can be reminded of once more in a
+longer one.
+
+Claude Code runs these hooks in every directory. The reminder and the line come
+only where `basou note` would record: in a workspace, or in a directory that
+leads to one. A protocol update goes to every session.
+
+`--require-review` and `--min-edits <n>` pass through to all three. An install
+run without them drops them, and says so; the command `basou hook status` tells
+you to run keeps the ones registered. `--block`
+registers `basou hook stop --block` in their place, which holds the turn until
+the agent has written one more message, and takes the other two out. A hook an
+earlier basou registered (`basou hook stop` with neither flag, or `--block`)
+stays in its form until `basou hook install` is run again; `basou hook status`
+says when the first is there. Install leaves one Stop hook of basou's where
+there were several, and none of another tool's hooks is touched.
 
 **Reminding a Codex session: two hooks, and no held turn.** `basou hook install
 codex --stop` also registers, in the same `~/.codex/hooks.json`:
@@ -444,23 +518,24 @@ anchor repository declares ([generated-markdown
 §10.0](generated-markdown.md#100-generated-content-language-the-workspace-speaks-the-anchors-language)):
 Japanese for `ja`, English otherwise. What the agent is handed is in English.
 
-**What is owed.** Claude Code's rules, applied to the Codex rollout. A session
-that made at least `--min-edits` file edits (2 by default) or answered a
-`request_user_input` question in words other than its options, and ran no
-capture command, is reminded to record its decisions and next step. The
-reminder is given once for the work it covers: again only when the session has
-since been asked and answered another such question, or at least `--min-edits`
-files have changed since (one, for `--min-edits 0`). Those files are counted by
-name: the larger of those its patches changed and those git shows. A file a
-patch changed counts even if the reminder covered it before; one only git shows
-counts the first time it is seen changed, so a file written again through the
-shell, or back after a branch was switched, is not new. With
-`--require-review`, a session that shipped after enough edits and recorded no
-review is reminded once per ship. Protocols synced into `~/.codex/AGENTS.md`
-after the session started are handed to it once. A reminder already given is
-found by its mark in the rollout; a rollout is read from its end, up to 8 MiB,
-so a reminder further back than that is not found, and the same work can be
-reminded of once more.
+**What is owed.** Claude Code's rules, applied to the Codex rollout, but for
+two: a push or a pull request is not enough by itself, and a command that failed
+counts as one that did not. A session that made at least `--min-edits` file
+edits (2 by default) or answered a `request_user_input` question in words other
+than its options, and ran no capture command, is reminded to record its
+decisions and next step. The reminder is given once for the work it covers:
+again only when the session has since been asked and answered another such
+question, or at least `--min-edits` files have changed since (one, for
+`--min-edits 0`). Those files are counted by name: the larger of those its
+patches changed and those git shows. A file a patch changed counts even if the
+reminder covered it before; one only git shows counts the first time it is seen
+changed, so a file written again through the shell, or back after a branch was
+switched, is not new. With `--require-review`, a session that shipped after
+enough edits and recorded no review is reminded once per ship. Protocols synced
+into `~/.codex/AGENTS.md` after the session started are handed to it once. A
+reminder already given is found by its mark in the rollout; a rollout is read
+from its end, up to 8 MiB, so a reminder further back than that is not found,
+and the same work can be reminded of once more.
 
 The commands are the `exec_command` calls and the commands a scripted call
 runs, as the import reads them; the edits are the files each `completed`
@@ -503,7 +578,8 @@ every one registered. For target `codex`, `basou hook install` accepts
 `--block`, says on stderr that it has no effect there, and registers the same
 hooks. `basou hook stop` with neither flag writes what it writes for Claude
 Code, which reaches no Codex session. `--notice` and `--block` together are a
-usage error, and in a Claude Code session `--notice` says nothing.
+usage error. `basou hook post-tool-use` is for Claude Code only, and says
+nothing beside a Codex rollout.
 
 The face paths stay hard-coded: a configurable path would let basou append to
 arbitrary files.
