@@ -4,6 +4,24 @@ export {
   resolveClaudeCodeCommand,
   summarizeAdapterOutput,
 } from "./claude-code-adapter.js";
+export type { ClaudeReminderEvaluation, ClaudeToolCall } from "./reminder.js";
+export {
+  CLAUDE_MESSAGE_REMINDER_LEAD,
+  CLAUDE_TOOL_REMINDER_LEAD,
+  evaluateClaudeReminder,
+  isReminderToolCall,
+  shipProgramOf,
+} from "./reminder.js";
+export type {
+  ClaudeReminderHooksRemoval,
+  ClaudeReminderHooksUpsert,
+  ReminderHookOptions,
+} from "./reminder-hooks.js";
+export {
+  findClaudeReminderHooks,
+  removeClaudeReminderHooks,
+  upsertClaudeReminderHooks,
+} from "./reminder-hooks.js";
 export type {
   BuildStopHookCommandOptions,
   ClaudeSessionStartHookKind,
@@ -18,6 +36,7 @@ export type {
 export {
   buildStopHookCommand,
   findBasouStopHookCommand,
+  findBasouStopHookCommands,
   findClaudeSessionStartHooks,
   findUnrecognizedSessionStart,
   isBasouOrientSessionStartCommand,

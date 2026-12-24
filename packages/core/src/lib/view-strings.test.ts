@@ -323,6 +323,32 @@ describe("hookNoticeStrings", () => {
       "basou: この会話では、判断も次の一手も、まだ記録されていません。記録のお願いは一度 Codex に渡したので、同じ作業についてはもう渡りません。残したいことがあれば、Codex に記録を頼んでください。",
     );
   });
+
+  it("names the agent whose turn it was", () => {
+    const missing = { decisions: true, review: false };
+    // Claude may have been reminded in its turn and with a message.
+    const texts = {
+      en: {
+        next_message:
+          "basou: this session has recorded no decisions or next step. Claude is reminded with your next message; if you are finishing here, ask it to record that now.",
+        given:
+          "basou: this session has recorded no decisions or next step. Claude was reminded already and is not reminded again for the same work; if there is something to keep, ask it to record that.",
+      },
+      ja: {
+        next_message:
+          "basou: この会話では、判断も次の一手も、まだ記録されていません。次のメッセージを送ると、記録のお願いが Claude に渡ります。ここで終えるなら、今 Claude に記録を頼んでください。",
+        given:
+          "basou: この会話では、判断も次の一手も、まだ記録されていません。記録のお願いはもう Claude に渡したので、同じ作業についてはもう渡りません。残したいことがあれば、Claude に記録を頼んでください。",
+      },
+    };
+    for (const language of ["en", "ja"] as const) {
+      const { unrecorded } = hookNoticeStrings(language);
+      for (const reminder of ["next_message", "given"] as const) {
+        expect(unrecorded(missing, reminder, "Claude")).toBe(texts[language][reminder]);
+        expect(unrecorded(missing, reminder, "Codex")).toBe(unrecorded(missing, reminder));
+      }
+    }
+  });
 });
 
 describe("isPositionNearbyLine", () => {

@@ -19,7 +19,7 @@ import { STOP_HOOK_TIMEOUT_SECONDS } from "../claude-code/settings-hook.js";
 import {
   type CodexHandlerSpec,
   findCodexHandlers,
-  isBasouCodexHookCommand,
+  isBasouHookCommand,
   removeCodexHandlers,
   type SessionStartHookLocation,
   type SessionStartHookRemoval,
@@ -29,7 +29,7 @@ import {
 
 const STOP_SPEC: CodexHandlerSpec = {
   event: "Stop",
-  isOurs: (command) => isBasouCodexHookCommand(command, "stop"),
+  isOurs: (command) => isBasouHookCommand(command, "stop"),
 };
 
 /**

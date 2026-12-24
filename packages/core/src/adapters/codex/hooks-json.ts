@@ -49,9 +49,10 @@ export const SESSION_START_HOOK_CONTEXT_LIMIT = 0;
 export const SESSION_START_HOOK_STATUS_MESSAGE = "basou orient";
 
 /**
- * Whether a hooks.json command runs `basou hook <handler>`, so that `hook
- * install codex` rewrites basou's own entry rather than adding a second, and
- * `hook uninstall codex` removes only what basou owns.
+ * Whether a registered hook command runs `basou hook <handler>`, so that `hook
+ * install` rewrites basou's own entry rather than adding a second, and `hook
+ * uninstall` removes only what basou owns. Codex's hooks.json and Claude Code's
+ * settings.json are read by the same rule.
  *
  * The path arm is pinned on `@basou/cli` / `packages/cli` so a foreign tool
  * whose path merely ends in `cli/dist/index.js` is never mistaken for ours. A
@@ -59,18 +60,18 @@ export const SESSION_START_HOOK_STATUS_MESSAGE = "basou orient";
  * path, or opening what a `-c` runs. In another tool's name (`other-basou`), in
  * text another command prints, or before a longer handler name it is not ours.
  */
-export function isBasouCodexHookCommand(
+export function isBasouHookCommand(
   command: string,
-  handler: "session-start" | "stop" | "user-prompt-submit",
+  handler: "session-start" | "stop" | "user-prompt-submit" | "post-tool-use",
 ): boolean {
   return new RegExp(
     `(?:(?:^|[\\s;&|(/\`]|\\s-\\w*c\\s*['"])basou|(?:@basou|packages)/cli/dist/index\\.js)['"]?\\s+hook\\s+${handler}(?![\\w-])`,
   ).test(command);
 }
 
-/** Recognize basou's own SessionStart hook (see {@link isBasouCodexHookCommand}). */
+/** Recognize basou's own SessionStart hook (see {@link isBasouHookCommand}). */
 export function isBasouSessionStartHookCommand(command: string): boolean {
-  return isBasouCodexHookCommand(command, "session-start");
+  return isBasouHookCommand(command, "session-start");
 }
 
 /** Wrap a string in single quotes for POSIX sh, escaping any embedded single quote. */

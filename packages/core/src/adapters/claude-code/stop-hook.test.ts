@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { parseReviewRecordInput } from "../../review/review-record.js";
-import { DEFAULT_STOP_HOOK_MIN_EDITS, evaluateStopHook, transcriptStartedAt } from "./stop-hook.js";
+import {
+  DEFAULT_STOP_HOOK_MIN_EDITS,
+  evaluateStopHook,
+  isShipAct,
+  publishesWork,
+  transcriptStartedAt,
+} from "./stop-hook.js";
 import type { ClaudeTranscriptRecord } from "./transcript-importer.js";
 
 /** Build an assistant record carrying the given tool_use items. */
@@ -203,6 +209,41 @@ describe("evaluateStopHook (content-aware trigger)", () => {
       expect(result.kind, command).toBe("silent");
       if (result.kind !== "silent") throw new Error("expected silent");
       expect(result.reason).toBe("already_captured");
+    }
+  });
+
+  it("counts a capture run by a quoted entry, by the binary's path, or through `command`", () => {
+    for (const command of [
+      'node "/x/cli/dist/index.js" note',
+      "node '/x y/packages/cli/dist/index.js' decision record",
+      'node "$HOME/w/packages/cli/dist/index.js" decision capture < d.json',
+      'cd /w && /usr/bin/node "/x/@basou/cli/dist/index.js" note',
+      "command basou note <<'EOF'\nnext\nEOF",
+      "cd /w; command basou decision capture",
+      "/opt/homebrew/bin/basou note",
+      "command /opt/homebrew/bin/basou note",
+    ]) {
+      const result = evaluateStopHook({
+        records: [edits(2), bash(command)],
+        stopHookActive: false,
+      });
+      expect(result.kind === "silent" && result.reason, command).toBe("already_captured");
+    }
+    for (const command of [
+      "echo 'node \"/x/cli/dist/index.js\" note'",
+      'node "/x/other/dist/index.js" note',
+      'node "/x/cli/dist/index.js" orient',
+      "command -v basou note",
+      "command basou orient",
+      "notbasou note",
+      "/x/notbasou note",
+      "basou-dev note",
+    ]) {
+      const result = evaluateStopHook({
+        records: [edits(2), bash(command)],
+        stopHookActive: false,
+      });
+      expect(result.kind, command).toBe("nudge");
     }
   });
 
@@ -829,6 +870,216 @@ describe("evaluateStopHook (review gate, once per ship)", () => {
     };
     walk([]);
     expect(checked).toBe(3 + 9 + 27 + 81 + 243 + 729 + 2187);
+  });
+});
+
+describe("evaluateStopHook (a call that failed)", () => {
+  const made = (id: string, name: string, input: Record<string, unknown>, error?: string) => [
+    assistant([{ name, id, input }]),
+    {
+      type: "user",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: id,
+            ...(error !== undefined ? { is_error: true, content: error } : { content: "ok" }),
+          },
+        ],
+      },
+    },
+  ];
+  const verdict = (...records: ClaudeTranscriptRecord[][]) =>
+    evaluateStopHook({ records: records.flat(), stopHookActive: false });
+  const editA = made("e1", "Edit", { file_path: "/x/a.ts" });
+  const editB = made("e2", "Edit", { file_path: "/x/b.ts" });
+  const push = (error?: string) => made("s1", "Bash", { command: "git push" }, error);
+  const recorded = (command: string, error?: string) => made("c1", "Bash", { command }, error);
+  const silent = (result: ReturnType<typeof verdict>) =>
+    result.kind === "silent" ? result.reason : "nudge";
+
+  it("edits nothing", () => {
+    const refused = made("e2", "Edit", { file_path: "/x/b.ts" }, "String to replace not found");
+    expect(verdict(editA, refused).fileCount).toBe(1);
+    expect(silent(verdict(editA, refused))).toBe("not_substantive");
+    expect(silent(verdict(editA, editB))).toBe("nudge");
+  });
+
+  it("ships nothing", () => {
+    expect(verdict(editA, editB, push("Exit code 1\n! [rejected]")).review).toEqual({
+      fires: false,
+      reason: "no_ship_act",
+    });
+    expect(verdict(editA, editB, push()).review.fires).toBe(true);
+  });
+
+  it("records nothing, unless basou says it did", () => {
+    const refused = "Exit code 1\nNot a git repository.";
+    expect(silent(verdict(editA, editB, recorded("basou note x", refused)))).toBe("nudge");
+    expect(silent(verdict(editA, editB, recorded("basou note x")))).toBe("already_captured");
+    // The command line recorded first, and failed at something after that.
+    const [evt, decision] = [
+      "evt_01MAJYTG5QTRMG9BH833S2J6A5",
+      "decision_01MAGTECK8GK339NQ3T5H2HT2R",
+    ];
+    const line = (said: string) =>
+      silent(verdict(editA, editB, recorded("basou note x && false", `Exit code 1\n${said}`)));
+    for (const said of [
+      `Recorded note ${evt} in ad-hoc session 01MAJY`,
+      `Recorded ${decision} in session 01MAJY (running)`,
+      `Recorded track ${decision} in ad-hoc session 01MAJY`,
+      `Captured 1 decision in ad-hoc session 01MAJY:\n- ${decision}: A title`,
+      `Captured 2 decisions in ad-hoc session 01MAJY:\n- ${decision}: A title`,
+      `{"event_id":"${evt}","session_id":"s","session_mode":"ad-hoc","body":"next"}`,
+      `{"decision_id":"${decision}","event_id":"${evt}","title":"x"}`,
+      // The record was made, and closing its session was what failed.
+      `Failed to finalize ad-hoc session\nRecorded ${evt} in session 01MAJY; do not rerun`,
+    ]) {
+      expect(line(said), said).toBe("already_captured");
+    }
+    // An id that another command on the line printed is no record made.
+    for (const said of [
+      `Voided ${decision} in ad-hoc session 01MAGT\n"kind" is required. Nothing was written.`,
+      `{"event_id":"${evt}","session_id":"s","decision_id":"${decision}","mode":"ad-hoc"}`,
+      `- ${decision}: A title`,
+      "Recorded review by a of b in ad-hoc session 01MAJY.",
+      "Would capture 1 decision (dry run; nothing written):",
+    ]) {
+      expect(line(said), said).toBe("nudge");
+    }
+    const reviewed = (error?: string) =>
+      verdict(editA, editB, push(), recorded("basou review record < r.json", error)).review.fires;
+    expect(reviewed()).toBe(false);
+    expect(reviewed("Exit code 1\nReview input must be a JSON object")).toBe(true);
+    const review = "Recorded review by a of b in ad-hoc session 01MAJY.";
+    expect(reviewed(`Exit code 1\n${review}`)).toBe(false);
+    expect(reviewed(`Exit code 1\n{"event_id":"${evt}","review":{}}`)).toBe(false);
+    expect(reviewed(`Exit code 1\nRecorded ${evt} in session 01MAJY; do not rerun`)).toBe(false);
+    expect(reviewed(`Exit code 1\nRecorded note ${evt} in ad-hoc session 01MAJY`)).toBe(true);
+    expect(reviewed(`Exit code 1\n{"event_id":"${evt}","body":"next"}`)).toBe(true);
+    // A result's text also comes in parts.
+    const inParts = [
+      assistant([{ name: "Bash", id: "c1", input: { command: "basou review record < r.json" } }]),
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "c1",
+              is_error: true,
+              content: [{ type: "text", text: review }],
+            },
+          ],
+        },
+      },
+    ];
+    expect(verdict(editA, editB, push(), inParts).review.fires).toBe(false);
+  });
+});
+
+describe("publishesWork", () => {
+  it("is a push that takes a branch along, or a pull request opened or merged", () => {
+    for (const command of [
+      "git push",
+      "git push origin",
+      "git push -u origin topic",
+      "git push --force-with-lease origin +topic:main",
+      "git push origin HEAD:refs/heads/topic 2>&1 | tail -3",
+      "git push > out.log 2>&1",
+      "git push --follow-tags",
+      "git push --tags origin main",
+      "git push origin v1.2.3 main",
+      "git push origin tag v1.2.3 main",
+      "git push origin 1.x",
+      "git push origin 'topic'",
+      "cd /w && git push",
+      "git push --delete origin old; git push",
+      "git push origin +topic",
+      "git push origin v1.2.3:refs/heads/topic",
+      "git push -o ci.skip",
+      "git push origin topic --push-option ci.skip",
+      "git push \\\n  origin topic",
+      'git commit -m "it\'s (done); really" && git push',
+      "git push # don't wait",
+      "(cd /w && git push)",
+      'out="$(git push 2>&1)"; echo "$out"',
+      'echo "$(( (1 + 2) * 3 ))"; git push',
+      "cat <<'EOF' > notes\nit's\nEOF\ngit push",
+      "cat <<-EOF\n\ttext\n\tEOF\ngit push",
+      'jq . <<< "$x"\ngit push',
+      'out="$( (cd /w); git push )"',
+      'git push -u origin "$(git branch --show-current)"',
+      "git push origin $(git branch --show-current)",
+      'gh pr create --title "the \\" --dry-run \\" flag"',
+      "gh pr create --fill",
+      'gh pr create --title "add --help" --body x',
+      "gh pr create --title 'Document --help (cli)' --fill",
+      'gh pr create --title "feat: add --dry-run; docs" --body x',
+      'gh pr create --title x --body "Adds --dry-run to import\n\nCloses #3"',
+      "gh pr create --title x --body \"$(cat <<'EOF'\nSays \"no --dry-run\n--dry-run (it's off)\nEOF\n)\"",
+      "gh pr merge 3 --squash",
+    ]) {
+      expect(publishesWork(command), command).toBe(true);
+    }
+  });
+
+  it("is no other ship act, nor anything that is none", () => {
+    for (const command of [
+      "git merge topic",
+      "git merge --abort",
+      "git push --delete origin old",
+      "git push -d origin old",
+      "git push origin :old",
+      "git push --tags",
+      "git push origin --tags 2>&1",
+      "git push origin v1.2.3",
+      'git push origin "v1.2.3-rc.1"',
+      "git push origin refs/tags/x",
+      "git push origin tag x",
+      "git push origin +:old",
+      'git push origin ":$(git branch --show-current)"',
+      "git push origin HEAD:refs/tags/v1.2.3",
+      "git push origin v1.2.3:v1.2.3",
+      "git push -o ci.skip origin --tags",
+      "git push origin --tags --push-option ci.skip",
+      "git push origin 1.2.3",
+      "git push \\\n  origin --tags",
+      "git push origin --tags # don't push topic",
+      "git push origin fix#12 --delete",
+      // Not a ship act for the review gate, so not one here.
+      '"git" push',
+      "git push origin \\\n  --delete old",
+      "gh pr create --title 'feat(core): x' --body y --dry-run",
+      "gh pr create \\\n  --title x \\\n  --dry-run",
+      'gh pr create --body "$(cat notes.md)" --dry-run',
+      "git push --help",
+      "git push -h",
+      "git push -n",
+      "gh pr create --help",
+      "gh pr create --dry-run",
+      "gh pr merge -h",
+      // No part of the line does it, whatever another part of it names.
+      "gh issue create; gh pr create --help",
+      "gh pr view 3; gh pr create --help",
+    ]) {
+      expect(publishesWork(command), command).toBe(false);
+    }
+    // The review gate reads these as ships, and only their text names one.
+    for (const command of [
+      "cat > docs/release.md <<'EOF'\ngit push origin main\nEOF",
+      "cat <<EOF\ngit push",
+      "cat <<E\nEND\ngit push\nE",
+      'git commit -m "wip; git push later"',
+      "git commit -m 'a\ngit push'",
+    ]) {
+      expect(isShipAct(command), command).toBe(true);
+      expect(publishesWork(command), command).toBe(false);
+    }
+    for (const command of ["git status", "gh pr view 3", 'echo "git push"', "git pushd"]) {
+      expect(isShipAct(command), command).toBe(false);
+      expect(publishesWork(command), command).toBe(false);
+    }
   });
 });
 

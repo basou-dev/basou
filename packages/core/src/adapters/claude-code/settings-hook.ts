@@ -7,7 +7,8 @@
  * settings.json holds many unrelated keys (permissions, model, other hooks);
  * these functions clone the input and touch ONLY the `hooks.Stop` and
  * `hooks.SessionStart` entries that basou owns, preserving everything else
- * byte-for-byte through the round-trip.
+ * byte-for-byte through the round-trip. The two hooks that hand the agent its
+ * reminders are in `reminder-hooks.ts`.
  *
  * The SessionStart command, matcher and timeout are the Codex twin's
  * (`../codex/hooks-json.ts`): both tools run the same `basou hook session-start`
@@ -17,6 +18,7 @@
  */
 
 import {
+  isBasouHookCommand,
   SESSION_START_HOOK_MATCHER,
   SESSION_START_HOOK_TIMEOUT_SECONDS,
 } from "../codex/hooks-json.js";
@@ -27,25 +29,12 @@ export const STOP_HOOK_TIMEOUT_SECONDS = 20;
 /**
  * Recognize basou's own Stop hook among arbitrary settings.json hook commands,
  * so `hook install` is idempotent (it upgrades the existing entry rather than
- * duplicating it) and `hook uninstall` removes only what basou owns. Matches:
- *   - the npm node path `@basou/cli/dist/index.js hook stop`,
- *   - the source/dogfood node path `…/packages/cli/dist/index.js hook stop`,
- *   - the bare `basou hook stop` alias,
- * regardless of trailing flags or the `2>/dev/null || true` wrapper, and with
- * the registered path optionally shell-quoted (the `['"]?` after `index.js`).
- *
- * The path arm is anchored on `@basou/cli` / `packages/cli` (NOT a bare
- * `cli/dist/index.js`) so a FOREIGN tool whose path merely ends in
- * `cli/dist/index.js` — e.g. `/x/some-cli/dist/index.js hook stop` — is not
- * mistaken for ours and silently rewritten or, worse, deleted by uninstall.
- * A different monorepo whose own `packages/cli` also ships a `hook stop` verb
- * is the only residual collision, and is acceptably unlikely.
+ * duplicating it) and `hook uninstall` removes only what basou owns: the node
+ * path of an npm install or a source build, or the bare `basou`, with whatever
+ * flags follow (see {@link isBasouHookCommand}).
  */
-const BASOU_STOP_HOOK =
-  /(?:\bbasou|(?:@basou|packages)\/cli\/dist\/index\.js['"]?)\s+hook\s+stop\b/;
-
 export function isBasouStopHookCommand(command: string): boolean {
-  return BASOU_STOP_HOOK.test(command);
+  return isBasouHookCommand(command, "stop");
 }
 
 export type BuildStopHookCommandOptions = {
@@ -53,7 +42,7 @@ export type BuildStopHookCommandOptions = {
   cliEntry: string;
   /** Register the blocking (opt-in enforcement) form. */
   block?: boolean;
-  /** Register the form that shows the user a notice (`--notice`, for Codex). Not with `block`. */
+  /** Register the form that shows the user a notice (`--notice`). Not with `block`. */
   notice?: boolean;
   /** Enable the opt-in review gate (adds `--require-review`). */
   requireReview?: boolean;
@@ -110,7 +99,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * fresh object; a non-object (corrupt settings.json) throws rather than being
  * silently replaced — the caller surfaces it and the user fixes the file.
  */
-function cloneSettings(settings: unknown): ClaudeSettings {
+export function cloneSettings(settings: unknown): ClaudeSettings {
   if (settings === undefined || settings === null) return {};
   if (!isRecord(settings)) {
     throw new Error("Claude settings is not a JSON object.");
@@ -121,7 +110,10 @@ function cloneSettings(settings: unknown): ClaudeSettings {
 /**
  * Register (or upgrade in place) basou's Stop hook. Idempotent: an existing
  * basou Stop hook is rewritten to the canonical command + timeout; a foreign
- * Stop hook or any other settings key is left untouched.
+ * Stop hook or any other settings key is left untouched. basou's Stop hooks
+ * after the first are removed, which counts as an update: Claude Code runs
+ * every one registered, so a `--block` hook left beside the rewritten one would
+ * go on holding the turn.
  */
 export function upsertStopHook(settings: unknown, command: string): StopHookUpsert {
   const root = cloneSettings(settings);
@@ -140,21 +132,35 @@ export function upsertStopHook(settings: unknown, command: string): StopHookUpse
   }
   const stop = hooks.Stop as unknown[];
 
-  for (const group of stop) {
-    if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
-    for (const entry of group.hooks) {
-      if (!isRecord(entry)) continue;
-      if (typeof entry.command === "string" && isBasouStopHookCommand(entry.command)) {
-        const unchanged =
-          entry.type === "command" &&
-          entry.command === command &&
-          entry.timeout === STOP_HOOK_TIMEOUT_SECONDS;
-        entry.type = "command";
-        entry.command = command;
-        entry.timeout = STOP_HOOK_TIMEOUT_SECONDS;
-        return { settings: root, action: unchanged ? "unchanged" : "updated" };
+  let kept: Record<string, unknown> | undefined;
+  let changed = false;
+  const groups = stop.flatMap((group) => {
+    if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
+    const entries = group.hooks.filter((entry) => {
+      if (!isRecord(entry) || typeof entry.command !== "string") return true;
+      if (!isBasouStopHookCommand(entry.command)) return true;
+      if (kept === undefined) {
+        kept = entry;
+        return true;
       }
+      changed = true;
+      return false;
+    });
+    if (entries.length === group.hooks.length) return [group];
+    return entries.length === 0 ? [] : [{ ...group, hooks: entries }];
+  });
+  if (kept !== undefined) {
+    const canonical = { type: "command", command, timeout: STOP_HOOK_TIMEOUT_SECONDS };
+    if (
+      kept.type !== canonical.type ||
+      kept.command !== canonical.command ||
+      kept.timeout !== canonical.timeout
+    ) {
+      changed = true;
     }
+    Object.assign(kept, canonical);
+    hooks.Stop = groups;
+    return { settings: root, action: changed ? "updated" : "unchanged" };
   }
 
   stop.push({ hooks: [{ type: "command", command, timeout: STOP_HOOK_TIMEOUT_SECONDS }] });
@@ -218,22 +224,28 @@ export function removeStopHook(settings: unknown): StopHookRemoval {
 
 /** Return the installed basou Stop hook command, or null if none is registered. */
 export function findBasouStopHookCommand(settings: unknown): string | null {
+  return findBasouStopHookCommands(settings)[0] ?? null;
+}
+
+/**
+ * Every basou Stop hook command registered, in file order. An install leaves
+ * one, but Claude Code runs each one a settings file edited by hand holds.
+ */
+export function findBasouStopHookCommands(settings: unknown): string[] {
   if (!isRecord(settings) || !isRecord(settings.hooks) || !Array.isArray(settings.hooks.Stop)) {
-    return null;
+    return [];
   }
-  for (const group of settings.hooks.Stop) {
-    if (!isRecord(group) || !Array.isArray(group.hooks)) continue;
-    for (const entry of group.hooks) {
-      if (
-        isRecord(entry) &&
-        typeof entry.command === "string" &&
-        isBasouStopHookCommand(entry.command)
-      ) {
-        return entry.command;
-      }
-    }
-  }
-  return null;
+  return settings.hooks.Stop.flatMap((group) =>
+    isRecord(group) && Array.isArray(group.hooks)
+      ? group.hooks.flatMap((entry) =>
+          isRecord(entry) &&
+          typeof entry.command === "string" &&
+          isBasouStopHookCommand(entry.command)
+            ? [entry.command]
+            : [],
+        )
+      : [],
+  );
 }
 
 // --- SessionStart --------------------------------------------------------

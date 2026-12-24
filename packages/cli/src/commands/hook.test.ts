@@ -20,9 +20,13 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   basouPaths,
+  CLAUDE_MESSAGE_REMINDER_LEAD,
+  CLAUDE_TOOL_REMINDER_LEAD,
   CODEX_REMINDER_LEAD,
   createManifest,
   ensureBasouDirectory,
+  evaluateStopHook,
+  FailedToFinalizeError,
   hookNoticeStrings,
   PROTOCOL_END,
   PROTOCOL_START,
@@ -43,35 +47,44 @@ import {
   commandHandlerFields,
   computeCodexHookIdentityHash,
 } from "../lib/codex-hook-trust.js";
+import { failedToFinalizeClassifier } from "../lib/error-render.js";
 import {
   findForeignWorkspaceNames,
   preparePositionHandover,
 } from "../lib/foreign-workspace-warn.js";
 import { SESSION_START_NOTICES } from "../lib/session-start-notice.js";
+import { doRunDecisionCapture, doRunDecisionRecord, doRunDecisionVoid } from "./decision.js";
 import {
   CODEX_STOP_LEAD,
   doRunCodexHookInstall,
   doRunCodexHookStatus,
   doRunCodexHookUninstall,
   doRunHookInstall,
+  doRunHookPostToolUse,
   doRunHookSessionStart,
   doRunHookStatus,
   doRunHookStop,
   doRunHookUninstall,
   doRunHookUserPromptSubmit,
   type HookInstallContext,
+  type HookInstallOptions,
+  type HookPostToolUseOptions,
   type HookSessionStartContext,
   type HookStopContext,
   parseMinEdits,
+  readClaudeUpdateHook,
   readTranscriptBounded,
   registerHookCommand,
   renderRegisteredWorkspacePosition,
   runHookInstall,
+  runHookPostToolUse,
   runHookSessionStart,
   writeHookOutput,
 } from "./hook.js";
+import { doRunNote } from "./note.js";
 import { renderOrientationForRoot } from "./orient.js";
 import { doRunProtocolSync, MANAGED_NOTE } from "./protocol.js";
+import { doRunReviewRecord } from "./review.js";
 
 /** A transcript line for one assistant message carrying N read-only Bash commands. */
 function bashLine(n: number): string {
@@ -508,9 +521,9 @@ describe("hook install / uninstall / status", () => {
   let logSpy: ReturnType<typeof vi.spyOn>;
   const cliEntry = "/abs/basou/packages/cli/dist/index.js";
   const ctx: HookInstallContext = { resolveCliEntry: () => cliEntry };
-  const advisoryCmd = `node '${cliEntry}' hook stop 2>/dev/null || true`;
+  const noticeCmd = `node '${cliEntry}' hook stop --notice 2>/dev/null || true`;
   const blockingCmd = `node '${cliEntry}' hook stop --block 2>/dev/null || true`;
-  const reviewCmd = `node '${cliEntry}' hook stop --require-review 2>/dev/null || true`;
+  const reviewCmd = `node '${cliEntry}' hook stop --notice --require-review 2>/dev/null || true`;
   const blockingReviewCmd = `node '${cliEntry}' hook stop --block --require-review 2>/dev/null || true`;
 
   beforeEach(async () => {
@@ -530,12 +543,12 @@ describe("hook install / uninstall / status", () => {
     return JSON.parse(await readFile(settingsPath, "utf8"));
   }
 
-  it("installs the advisory hook into a non-existent settings.json", async () => {
+  it("installs the notice form into a non-existent settings.json", async () => {
     await doRunHookInstall({ settings: settingsPath }, ctx);
     const settings = (await readSettings()) as {
       hooks: { Stop: Array<{ hooks: Array<{ command: string; timeout: number }> }> };
     };
-    expect(settings.hooks.Stop[0]?.hooks[0]?.command).toBe(advisoryCmd);
+    expect(settings.hooks.Stop[0]?.hooks[0]?.command).toBe(noticeCmd);
     expect(settings.hooks.Stop[0]?.hooks[0]?.timeout).toBe(20);
     expect(logs.join("\n")).toContain("Installed");
   });
@@ -636,7 +649,7 @@ describe("hook install / uninstall / status", () => {
       expect(logs.join("\n")).toContain("inside a longer command");
     });
 
-    it("writes nothing, and takes no backup, when both hooks are right but the file is formatted differently", async () => {
+    it("writes nothing, and takes no backup, when every hook is right but the file is formatted differently", async () => {
       await doRunHookInstall({ settings: settingsPath }, ctx);
       const settings = await readSettings();
       await writeFile(settingsPath, JSON.stringify(settings, null, 4)); // 4 spaces, no newline
@@ -649,7 +662,8 @@ describe("hook install / uninstall / status", () => {
       expect(await readFile(settingsPath, "utf8")).toBe(before);
       await expect(access(backupPath())).rejects.toThrow();
       expect(logs).toEqual([
-        "The basou Stop hook is already registered (advisory (non-blocking), capture); no change.",
+        "The basou Stop hook is already registered (shows you one line and holds no turn, capture); no change.",
+        "The basou PostToolUse and UserPromptSubmit hooks are already registered; no change.",
         "The basou SessionStart hook is already registered; no change.",
       ]);
     });
@@ -704,13 +718,14 @@ describe("hook install / uninstall / status", () => {
 
     it("still installs the Stop hook when SessionStart is not a list, and says why it skipped it", async () => {
       await writeSettingsJson({ hooks: { SessionStart: { oops: true } } });
-      await doRunHookInstall({ settings: settingsPath }, ctx);
+      await doRunHookInstall({ settings: settingsPath, block: true, minEdits: 3 }, ctx);
       const settings = (await readSettings()) as {
         hooks: { Stop: unknown[]; SessionStart: unknown };
       };
       expect(settings.hooks.Stop).toHaveLength(1);
       expect(settings.hooks.SessionStart).toEqual({ oops: true });
       expect(logs.join("\n")).toContain("SessionStart hook was NOT installed");
+      expect(logs.join("\n")).toContain("re-run 'basou hook install --block --min-edits 3'.");
       expect(process.exitCode ?? 0).toBe(0);
     });
 
@@ -736,7 +751,7 @@ describe("hook install / uninstall / status", () => {
       await writeSettingsJson({
         model: "opus",
         ...withSessionStart([{ hooks: [{ type: "command", command: handOrient }] }], {
-          Stop: [{ hooks: [{ type: "command", command: advisoryCmd }] }],
+          Stop: [{ hooks: [{ type: "command", command: noticeCmd }] }],
         }),
       });
       await doRunHookUninstall({ settings: settingsPath });
@@ -817,6 +832,15 @@ describe("hook install / uninstall / status", () => {
         await program.parseAsync(["node", "basou", "hook", ...args], { from: "node" });
       }
 
+      it("--ship-by is taken, and left out of the help: only install writes it", async () => {
+        const program = new Command().exitOverride();
+        registerHookCommand(program);
+        const handler = program.commands[0]?.commands.find((c) => c.name() === "post-tool-use");
+        expect(handler?.options.map((option) => option.long)).toContain("--ship-by");
+        expect(handler?.helpInformation()).toContain("--require-review");
+        expect(handler?.helpInformation()).not.toContain("--ship-by");
+      });
+
       it("--no-session-start reaches install", async () => {
         await cli("install", "--settings", settingsPath, "--no-session-start");
         expect(await sessionStartGroups()).toEqual([]);
@@ -845,7 +869,267 @@ describe("hook install / uninstall / status", () => {
     expect(logs.join("\n")).toContain("already registered");
   });
 
-  it("upgrades advisory -> blocking in place and writes a one-time backup", async () => {
+  describe("the two hooks that remind the agent", () => {
+    type Registered = Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    /** Every command registered for an event, in order. */
+    async function commands(event: string): Promise<string[]> {
+      const { hooks } = (await readSettings()) as { hooks?: Registered };
+      return (hooks?.[event] ?? []).flatMap((group) => group.hooks.map((hook) => hook.command));
+    }
+    const hook = (rest: string): string => `node '${cliEntry}' hook ${rest} 2>/dev/null || true`;
+
+    it("are installed with the notice, with the same gates, and reported", async () => {
+      await doRunHookInstall({ settings: settingsPath, requireReview: true, minEdits: 4 }, ctx);
+      const gates = "--require-review --min-edits 4";
+      expect(await commands("PostToolUse")).toEqual([
+        hook(`post-tool-use ${gates}`),
+        hook(`post-tool-use --ship-by git ${gates}`),
+        hook(`post-tool-use --ship-by gh ${gates}`),
+      ]);
+      expect(await commands("UserPromptSubmit")).toEqual([hook(`user-prompt-submit ${gates}`)]);
+      expect(await commands("Stop")).toEqual([hook(`stop --notice ${gates}`)]);
+      expect(logs).toContain(
+        "Installed the basou PostToolUse and UserPromptSubmit hooks: the agent is reminded while it works, and with your next message when it recorded nothing.",
+      );
+      logs.length = 0;
+      await doRunHookInstall({ settings: settingsPath }, ctx);
+      expect(logs).toContain("Updated the basou PostToolUse and UserPromptSubmit hooks.");
+      expect(logs).toContain(
+        "note: the hooks registered before had --require-review and --min-edits 4, which this install was not given. Run 'basou hook install --require-review --min-edits 4' to have that too.",
+      );
+      logs.length = 0;
+      await doRunHookStatus({ settings: settingsPath });
+      expect(logs).toContain(
+        "basou PostToolUse hook: registered, reminds the agent while it works (capture).",
+      );
+      expect(logs).toContain(
+        "basou UserPromptSubmit hook: registered, reminds the agent with your next message when it recorded nothing (capture).",
+      );
+    });
+
+    it("keep their gates through what status and install say to run", async () => {
+      const registered = (...stops: string[]): string =>
+        JSON.stringify({
+          hooks: { Stop: stops.map((command) => ({ hooks: [{ type: "command", command }] })) },
+        });
+      const status = async (settings: string): Promise<string> => {
+        await writeFile(settingsPath, settings);
+        logs.length = 0;
+        await doRunHookStatus({ settings: settingsPath });
+        return logs.join("\n");
+      };
+      const dryRun = async (options: HookInstallOptions): Promise<string[]> => {
+        logs.length = 0;
+        await doRunHookInstall({ settings: settingsPath, dryRun: true, ...options }, ctx);
+        return logs.filter((line) => line.startsWith("note:"));
+      };
+
+      // The form goes with them: this one holds the turn because it was asked to.
+      const held = await status(registered("basou hook stop --block --require-review"));
+      expect(held).toContain("Run 'basou hook install --block --require-review' to register it.");
+      expect(held).not.toContain("'basou hook install'");
+      expect(await dryRun({ block: true })).toEqual([
+        "note: the hooks registered before had --require-review, which this install was not given. Run 'basou hook install --block --require-review' to have that too.",
+      ]);
+      expect(await dryRun({ requireReview: true })).toEqual([]);
+
+      const notice = await status(registered("basou hook stop --notice --min-edits 5"));
+      for (const name of ["PostToolUse", "UserPromptSubmit"]) {
+        expect(notice).toContain(
+          `basou ${name} hook: not registered. Run 'basou hook install --min-edits 5' to register it`,
+        );
+      }
+      expect(await dryRun({ requireReview: true })).toEqual([
+        "note: the hooks registered before had --min-edits 5, which this install was not given. Run 'basou hook install --require-review --min-edits 5' to have that too.",
+      ]);
+      // Another threshold is a choice made, not one lost, and is kept beside one that is.
+      expect(await dryRun({ minEdits: 3 })).toEqual([]);
+      await status(registered("basou hook stop --notice --require-review --min-edits 5"));
+      expect(await dryRun({ minEdits: 3 })).toEqual([
+        "note: the hooks registered before had --require-review, which this install was not given. Run 'basou hook install --require-review --min-edits 3' to have that too.",
+      ]);
+      // So is a SessionStart hook left out.
+      expect(await dryRun({ minEdits: 3, noSessionStart: true })).toEqual([
+        "note: the hooks registered before had --require-review, which this install was not given. Run 'basou hook install --require-review --min-edits 3 --no-session-start' to have that too.",
+      ]);
+
+      // Known from the two that remind when no Stop hook is there.
+      const prompt = "basou hook user-prompt-submit --require-review";
+      const only = { hooks: { UserPromptSubmit: [{ hooks: [{ command: prompt }] }] } };
+      expect(await status(JSON.stringify(only))).toContain(
+        "basou Stop hook: not registered. Run 'basou hook install --require-review' to register it.",
+      );
+      // A gate one of them has is there, whichever of them has it.
+      const uneven = ["basou hook stop --notice", "basou hook stop --notice --require-review"];
+      expect(await status(registered(...uneven))).toContain(
+        "'basou hook install --require-review' leaves one.",
+      );
+      // Of two thresholds it is the one of the hook that status reports, which
+      // reaches the agent: under the other, that hook would act at another time.
+      const first = "basou hook stop --notice --min-edits 9";
+      for (const [stop, kept] of [
+        ["basou hook stop --block --min-edits 3", "--block --min-edits 3"],
+        ["basou hook stop --block", "--block"],
+        ["basou hook stop --min-edits 3", "--min-edits 3"],
+        ["basou hook stop --notice --min-edits 3", "--min-edits 9"],
+      ]) {
+        expect(await status(registered(first, stop as string)), stop).toContain(
+          `'basou hook install ${kept}' leaves one.`,
+        );
+      }
+      // One that tells only the user has no say over those that remind the agent.
+      const split = {
+        hooks: {
+          Stop: [{ hooks: [{ command: "basou hook stop --notice" }] }],
+          UserPromptSubmit: [
+            { hooks: [{ command: "basou hook user-prompt-submit --min-edits 4" }] },
+          ],
+        },
+      };
+      expect(await status(JSON.stringify(split))).toContain(
+        "basou PostToolUse hook: not registered. Run 'basou hook install --min-edits 4' to register it",
+      );
+      // With nothing registered there is nothing to keep.
+      expect(await status("{}")).toContain("Run 'basou hook install' to register it.");
+      expect(await dryRun({})).toEqual([]);
+    });
+
+    it("are read past the first of several Stop hooks, since Claude Code runs each", async () => {
+      const stops = ["--notice", "", "--block"].map((form) => `basou hook stop ${form}`.trim());
+      const status = async (...commands: string[]): Promise<string[]> => {
+        const hooks = commands.map((command) => ({ type: "command", command }));
+        await writeFile(settingsPath, JSON.stringify({ hooks: { Stop: [{ hooks }] } }));
+        logs.length = 0;
+        await doRunHookStatus({ settings: settingsPath });
+        return logs;
+      };
+      const all = await status(...stops);
+      expect(all[0]).toBe("basou Stop hook: registered, blocking (opt-in enforcement), capture.");
+      expect(all).toContain(
+        "3 basou Stop hooks are registered there, and Claude Code runs each. 'basou hook install --block' leaves one.",
+      );
+      expect(await readClaudeUpdateHook(settingsPath)).toEqual({
+        hook: "Stop",
+        install: "basou hook install --block",
+      });
+      const two = await status(...stops.slice(0, 2));
+      expect(two[0]).toContain("advisory (hands the agent a message when its turn ends)");
+      const one = await status(...stops.slice(0, 1));
+      expect(one[0]).toContain("shows you one line and holds no turn");
+      expect(one.join("\n")).not.toContain("Stop hooks are registered");
+      expect((await readClaudeUpdateHook(settingsPath)).hook).toBeNull();
+    });
+
+    it("are taken out by --block, and come back without it", async () => {
+      const foreign = { hooks: [{ type: "command", command: "lint" }] };
+      await writeFile(settingsPath, JSON.stringify({ hooks: { UserPromptSubmit: [foreign] } }));
+      await doRunHookInstall({ settings: settingsPath }, ctx);
+      logs.length = 0;
+      await doRunHookInstall({ settings: settingsPath, block: true }, ctx);
+      expect(await commands("PostToolUse")).toEqual([]);
+      expect(await commands("UserPromptSubmit")).toEqual(["lint"]);
+      expect(await commands("Stop")).toEqual([blockingCmd]);
+      expect(logs).toContain(
+        "Removed the basou PostToolUse and UserPromptSubmit hooks: a Stop hook that holds the turn reminds the agent by itself.",
+      );
+      // Again, there is nothing to take out and nothing to say of them.
+      logs.length = 0;
+      await doRunHookInstall({ settings: settingsPath, block: true }, ctx);
+      expect(logs).toEqual([
+        "The basou Stop hook is already registered (blocking (opt-in enforcement), capture); no change.",
+        "The basou SessionStart hook is already registered; no change.",
+      ]);
+      logs.length = 0;
+      await doRunHookStatus({ settings: settingsPath });
+      for (const name of ["PostToolUse", "UserPromptSubmit"]) {
+        expect(logs).toContain(
+          `basou ${name} hook: not registered; the Stop hook reminds the agent instead.`,
+        );
+      }
+      await doRunHookInstall({ settings: settingsPath }, ctx);
+      expect(await commands("UserPromptSubmit")).toEqual(["lint", hook("user-prompt-submit")]);
+      expect(await commands("Stop")).toEqual([noticeCmd]);
+    });
+
+    it("replace the form an earlier basou registered, which status says to do", async () => {
+      const old = `node '${cliEntry}' hook stop --require-review 2>/dev/null || true`;
+      await writeFile(
+        settingsPath,
+        JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: old }] }] } }),
+      );
+      await doRunHookStatus({ settings: settingsPath });
+      expect(logs[0]).toBe(
+        "basou Stop hook: registered, advisory (hands the agent a message when its turn ends), capture + review.",
+      );
+      expect(logs[1]).toBe(
+        "In this form the agent writes one more message after its answer. Run 'basou hook install --require-review' to be reminded without that.",
+      );
+      for (const name of ["PostToolUse", "UserPromptSubmit"]) {
+        expect(logs).toContain(
+          `basou ${name} hook: not registered; the Stop hook reminds the agent instead.`,
+        );
+      }
+      await doRunHookInstall({ settings: settingsPath, requireReview: true }, ctx);
+      expect(await commands("Stop")).toEqual([reviewCmd]);
+      expect(await commands("PostToolUse")).toHaveLength(3);
+      // Written also when one of these two is all that is missing.
+      const { UserPromptSubmit: _, ...rest } = (
+        (await readSettings()) as { hooks: Record<string, unknown> }
+      ).hooks;
+      await writeFile(settingsPath, JSON.stringify({ hooks: rest }));
+      await doRunHookInstall({ settings: settingsPath, requireReview: true }, ctx);
+      expect(await commands("UserPromptSubmit")).toHaveLength(1);
+    });
+
+    it("are said to be missing where nothing else reminds the agent", async () => {
+      const missing = [
+        "basou PostToolUse hook: not registered. Run 'basou hook install' to register it: it reminds the agent while it works.",
+        "basou UserPromptSubmit hook: not registered. Run 'basou hook install' to register it: it reminds the agent with your next message when it recorded nothing.",
+      ];
+      await doRunHookStatus({ settings: settingsPath });
+      expect(logs).toEqual(expect.arrayContaining(missing));
+      const alone = { hooks: { Stop: [{ hooks: [{ type: "command", command: noticeCmd }] }] } };
+      await writeFile(settingsPath, JSON.stringify(alone));
+      logs.length = 0;
+      await doRunHookStatus({ settings: settingsPath });
+      expect(logs).toEqual(expect.arrayContaining(missing));
+    });
+
+    it("are named by a dry run and by uninstall, which writes only without one", async () => {
+      await doRunHookInstall({ settings: settingsPath, dryRun: true }, ctx);
+      expect(logs.join("\n")).toContain(
+        "[dry-run] Would install the basou PostToolUse and UserPromptSubmit hooks",
+      );
+      await expect(access(settingsPath)).rejects.toThrow();
+      await doRunHookInstall({ settings: settingsPath }, ctx);
+      logs.length = 0;
+      await doRunHookInstall({ settings: settingsPath, block: true, dryRun: true }, ctx);
+      expect(logs.join("\n")).toContain(
+        "[dry-run] Would remove the basou PostToolUse and UserPromptSubmit hooks",
+      );
+      expect(await commands("PostToolUse")).toHaveLength(3);
+
+      logs.length = 0;
+      await doRunHookUninstall({ settings: settingsPath });
+      expect(await readSettings()).toEqual({});
+      expect(logs).toEqual(
+        ["Stop", "PostToolUse", "UserPromptSubmit", "SessionStart"].map(
+          (name) => `Removed the basou ${name} hook from settings.json.`,
+        ),
+      );
+    });
+
+    it("leave the file alone when an event is not a list", async () => {
+      const body = JSON.stringify({ hooks: { PostToolUse: "x" } });
+      await writeFile(settingsPath, body);
+      await expect(doRunHookInstall({ settings: settingsPath }, ctx)).rejects.toThrow(
+        "'hooks.PostToolUse' key in Claude settings is not an array",
+      );
+      expect(await readFile(settingsPath, "utf8")).toBe(body);
+    });
+  });
+
+  it("goes from the notice to blocking in place and writes a one-time backup", async () => {
     await doRunHookInstall({ settings: settingsPath }, ctx);
     await doRunHookInstall({ settings: settingsPath, block: true }, ctx);
     const settings = (await readSettings()) as {
@@ -853,9 +1137,9 @@ describe("hook install / uninstall / status", () => {
     };
     expect(settings.hooks.Stop).toHaveLength(1);
     expect(settings.hooks.Stop[0]?.hooks[0]?.command).toBe(blockingCmd);
-    // The backup preserves the pre-blocking (advisory) file.
+    // The backup preserves the pre-blocking file.
     const backup = await readFile(`${settingsPath}.basou-bak`, "utf8");
-    expect(backup).toContain(advisoryCmd);
+    expect(backup).toContain(noticeCmd);
   });
 
   it("status names the entry it runs, and asks that entry what build it is", async () => {
@@ -994,7 +1278,7 @@ describe("hook install / uninstall / status", () => {
     expect(out).toContain("silently doing nothing");
   });
 
-  it("status reports advisory, then blocking, then not-registered", async () => {
+  it("status reports not registered, then the notice, then blocking", async () => {
     await doRunHookStatus({ settings: settingsPath });
     expect(logs.join("\n")).toContain("not registered");
 
@@ -1002,7 +1286,7 @@ describe("hook install / uninstall / status", () => {
     await doRunHookInstall({ settings: settingsPath }, ctx);
     logs.length = 0;
     await doRunHookStatus({ settings: settingsPath });
-    expect(logs.join("\n")).toMatch(/registered.*advisory/);
+    expect(logs.join("\n")).toMatch(/Stop hook: registered, shows you one line and holds no turn/);
 
     logs.length = 0;
     await doRunHookInstall({ settings: settingsPath, block: true }, ctx);
@@ -1020,7 +1304,7 @@ describe("hook install / uninstall / status", () => {
     logs.length = 0;
     await doRunHookStatus({ settings: settingsPath });
     // Capture-always-on; review added => "capture + review".
-    expect(logs.join("\n")).toMatch(/registered.*advisory.*capture \+ review/);
+    expect(logs.join("\n")).toMatch(/registered, shows you one line.*capture \+ review/);
   });
 
   it("registers blocking + review together with --block --require-review", async () => {
@@ -1052,7 +1336,7 @@ describe("hook install / uninstall / status", () => {
       hooks: { Stop: Array<{ hooks: Array<{ command: string }> }> };
     };
     expect(settings.hooks.Stop).toHaveLength(1);
-    expect(settings.hooks.Stop[0]?.hooks[0]?.command).toBe(advisoryCmd);
+    expect(settings.hooks.Stop[0]?.hooks[0]?.command).toBe(noticeCmd);
     logs.length = 0;
     await doRunHookStatus({ settings: settingsPath });
     expect(logs.join("\n")).not.toContain("review");
@@ -1171,7 +1455,7 @@ describe("hook install/uninstall edge cases", () => {
       hooks: { Stop: Array<{ hooks: Array<{ command: string }> }> };
     };
     expect(settings.hooks.Stop[0]?.hooks[0]?.command).toBe(
-      `node '${cliEntry}' hook stop --min-edits 5 2>/dev/null || true`,
+      `node '${cliEntry}' hook stop --notice --min-edits 5 2>/dev/null || true`,
     );
   });
 
@@ -2601,7 +2885,7 @@ describe("the hook handlers exit 0 when their reader is gone (built CLI)", () =>
    * write fails with EPIPE, as when the tool has stopped reading.
    */
   async function runHook(
-    handler: "stop" | "session-start" | "user-prompt-submit",
+    handler: "stop" | "session-start" | "user-prompt-submit" | "post-tool-use",
     payload: Record<string, unknown>,
     readerGone: boolean,
     flags: string[] = [],
@@ -2715,6 +2999,62 @@ describe("the hook handlers exit 0 when their reader is gone (built CLI)", () =>
     expect(mixed.stderr).toContain("'--notice' cannot be used with option '--block'");
   });
 
+  it("the three hooks of a Claude Code session, with every flag install passes them", async () => {
+    const repo = await registeredWorkspace();
+    const transcriptPath = join(home, "transcript.jsonl");
+    const lines = [
+      claude.prompt("p1"),
+      edited("e1", "/w/a"),
+      edited("e2", "/w/b"),
+      edited("e3", "/w/c"),
+      claude.call("s1", "Bash", { command: "git push" }),
+    ];
+    await writeFile(transcriptPath, `${lines.join("\n")}\n`);
+    const payload = {
+      session_id: "s",
+      transcript_path: transcriptPath,
+      cwd: repo,
+      tool_name: "Bash",
+      tool_use_id: "s1",
+      tool_input: { command: "git push" },
+    };
+    const said = async (
+      handler: "stop" | "user-prompt-submit" | "post-tool-use",
+      ...flags: string[]
+    ): Promise<string> => {
+      const run = await runHook(handler, payload, false, flags);
+      expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+      return run.stdout;
+    };
+    const every = ["--require-review", "--min-edits", "3"];
+    const [byGit, byGh, message, line] = await Promise.all([
+      said("post-tool-use", "--ship-by", "git", ...every),
+      said("post-tool-use", "--ship-by", "gh", ...every),
+      said("user-prompt-submit", ...every),
+      said("stop", "--notice", ...every),
+    ]);
+    const beside = addedContext(byGit, "PostToolUse");
+    expect(beside).toContain("basou:review-reminded:s1");
+    expect(byGh).toBe("");
+    const next = addedContext(message, "UserPromptSubmit");
+    expect(next).toContain("basou:capture-reminded");
+    expect(next).toContain("basou:review-reminded:s1");
+    expect(notice(line)).toBe(
+      hookNoticeStrings("en").unrecorded(
+        { decisions: true, review: true },
+        "next_message",
+        "Claude",
+      ),
+    );
+
+    const gone = await runHook("post-tool-use", payload, true);
+    expect({ code: gone.code, signal: gone.signal, stderr: gone.stderr }).toEqual({
+      code: 0,
+      signal: null,
+      stderr: "",
+    });
+  });
+
   it("hook session-start", async () => {
     // Before writeHookOutput this exited 1 on Node.js 22, as hook stop did. On
     // 24 and 25 (measured on macOS) the same unhandled 'error' was thrown, yet
@@ -2734,6 +3074,596 @@ describe("the hook handlers exit 0 when their reader is gone (built CLI)", () =>
       code: 0,
       signal: null,
       stderr: "",
+    });
+  });
+});
+
+// --- Claude Code: the hooks that hold no turn --------------------------------
+
+/** Records of a Claude Code transcript, in the shapes it writes (content made up). */
+const claude = {
+  prompt: (promptId: string, timestamp?: string): string =>
+    JSON.stringify({ type: "user", promptId, message: { content: "do it" }, timestamp }),
+  /** One tool call, as one assistant record. */
+  call: (id: string, name: string, input: Record<string, unknown>, message = `msg_${id}`): string =>
+    JSON.stringify({
+      type: "assistant",
+      message: { id: message, content: [{ type: "tool_use", id, name, input }] },
+    }),
+  /** What Claude Code records when a hook adds context. */
+  hookContext: (hookEvent: string, text: string): string =>
+    JSON.stringify({
+      type: "attachment",
+      attachment: { type: "hook_additional_context", hookEvent, content: [text] },
+    }),
+};
+const edited = (id: string, path: string): string => claude.call(id, "Edit", { file_path: path });
+
+/** The text a hook of `event` adds to the agent's context. */
+function addedContext(out: string, event: "PostToolUse" | "UserPromptSubmit"): string {
+  expect(out.length).toBeGreaterThan(0);
+  const parsed = JSON.parse(out) as Record<string, { hookEventName: string }>;
+  expect(Object.keys(parsed)).toEqual(["hookSpecificOutput"]);
+  expect(parsed.hookSpecificOutput?.hookEventName).toBe(event);
+  return (parsed.hookSpecificOutput as unknown as { additionalContext: string }).additionalContext;
+}
+
+describe("a record made on a command line that then failed", () => {
+  /** What the hooks take a failed line for that ran `command` and printed `printed`. */
+  function taken(command: string, printed: string): { captured: boolean; reviewed: boolean } {
+    const lines = [
+      claude.prompt("p1"),
+      edited("e1", "/w/a"),
+      edited("e2", "/w/b"),
+      claude.call("s1", "Bash", { command: "git push" }),
+      claude.call("r1", "Bash", { command }),
+    ];
+    const failed = { type: "tool_result", tool_use_id: "r1", is_error: true, content: printed };
+    const records = [
+      ...lines.map((line) => JSON.parse(line)),
+      { type: "user", message: { content: [failed] } },
+    ];
+    const verdict = evaluateStopHook({ records, stopHookActive: false });
+    return { captured: verdict.kind === "silent", reviewed: !verdict.review.fires };
+  }
+
+  it("is read from what the commands print", async () => {
+    const root = join(hookSuiteDir, "ws");
+    await promisify(execFile)("git", ["init", "-q", root], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull },
+    });
+    await writeManifest(
+      await ensureBasouDirectory(root),
+      createManifest({ workspaceName: "ws", now: new Date("2026-11-08T03:00:00.000Z") }),
+    );
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const said = async (run: Promise<unknown>): Promise<string> => {
+      await run;
+      return log.mock.calls.splice(0).flat().join("\n");
+    };
+    const input = (value: unknown) => ({ cwd: root, readInput: async () => JSON.stringify(value) });
+    const at = { cwd: root };
+    const review = { target: "t", reviewer: "r", verdict: "pass" };
+    const every =
+      "basou note x; basou decision capture; basou decision record; basou review record; false";
+    const captured = { captured: true, reviewed: false };
+    const none = { captured: false, reviewed: false };
+    try {
+      for (const json of [false, true]) {
+        const decisions = [{ title: 'It is "so"', kind: "decision" }];
+        const record = await said(doRunDecisionRecord({ title: "one", json }, at));
+        const outputs = [
+          await said(doRunNote("next: x", { json }, at)),
+          record,
+          await said(doRunDecisionRecord({ title: "two", track: true, json }, at)),
+          await said(doRunDecisionCapture({ json }, input(decisions))),
+        ];
+        for (const output of outputs) expect(taken(every, output), output).toEqual(captured);
+        const reviewed = await said(doRunReviewRecord({ json }, input(review)));
+        expect(taken(every, reviewed), reviewed).toEqual({ captured: false, reviewed: true });
+        // Neither a preview nor another command that names a decision recorded one.
+        const id = /decision_[0-9A-Z]{26}/.exec(record)?.[0] ?? "";
+        const others = [
+          await said(doRunDecisionVoid(id, { reason: "old", json }, at)),
+          await said(doRunDecisionCapture({ dryRun: true, json }, input(decisions))),
+          await said(doRunReviewRecord({ dryRun: true, json }, input(review))),
+        ];
+        for (const output of others) {
+          expect(output).not.toBe("");
+          expect(taken(every, output), output).toEqual(none);
+        }
+      }
+    } finally {
+      log.mockRestore();
+    }
+    const unfinished = new FailedToFinalizeError(
+      "ses_01HXABCDEF1234567890ABCDEF",
+      ["evt_01HXABCDEF1234567890ABCDEF"],
+      undefined,
+    );
+    const lines = failedToFinalizeClassifier.additionalLines(unfinished).join("\n");
+    expect(taken(every, lines)).toEqual({ captured: true, reviewed: true });
+  });
+});
+
+describe("a Claude Code session: reminded while it works, and with the next message", () => {
+  type Hook = "tool" | "prompt" | "stop";
+
+  /** Drive one hook with a transcript; `payload` adds to what Claude Code sends. */
+  async function runClaude(
+    hook: Hook,
+    lines: string[],
+    options: HookPostToolUseOptions = {},
+    extra: {
+      payload?: Record<string, unknown>;
+      /** Look for the workspace as the hook does; otherwise there is one, in English. */
+      lookForWorkspace?: boolean;
+    } & Partial<HookStopContext> = {},
+  ): Promise<string> {
+    let out = "";
+    const { payload, lookForWorkspace, ...overrides } = extra;
+    const ctx: HookStopContext = {
+      readStdin: async () =>
+        JSON.stringify({
+          session_id: "s",
+          cwd: hookSuiteDir,
+          transcript_path: join(hookSuiteDir, "absent.jsonl"),
+          ...payload,
+        }),
+      readTranscript: async () => lines.join("\n"),
+      write: (text) => {
+        out += text;
+      },
+      protocolTargetPath: absentProtocolTarget,
+      portfolioConfigPath: join(hookSuiteDir, "absent-portfolio.yaml"),
+      observe: async () => {},
+      ...(lookForWorkspace === true
+        ? {}
+        : { claudeWorkspace: async () => ({ language: "en" as const }) }),
+      ...overrides,
+    };
+    if (hook === "tool") await doRunHookPostToolUse(options, ctx);
+    else if (hook === "prompt") await doRunHookUserPromptSubmit(options, ctx);
+    else await doRunHookStop({ ...options, notice: true }, ctx);
+    return out;
+  }
+
+  const editPayload = (id: string, path: string) => ({
+    payload: {
+      tool_name: "Edit",
+      tool_use_id: id,
+      tool_input: { file_path: path },
+      tool_response: { filePath: path },
+    },
+  });
+  const bashPayload = (id: string, command: string) => ({
+    payload: {
+      tool_name: "Bash",
+      tool_use_id: id,
+      tool_input: { command },
+      tool_response: { stdout: "", stderr: "" },
+    },
+  });
+  const worked = [claude.prompt("p1"), edited("e1", "/w/a"), edited("e2", "/w/b")];
+  const shipped = [...worked, claude.call("s1", "Bash", { command: "git push" })];
+
+  it("a whole session: once beside a tool's result, once with the next message, then not again", async () => {
+    // The first edit is not enough; the second is.
+    expect(await runClaude("tool", worked.slice(0, 2), {}, editPayload("e1", "/w/a"))).toBe("");
+    const beside = addedContext(
+      await runClaude("tool", worked, {}, editPayload("e2", "/w/b")),
+      "PostToolUse",
+    );
+    expect(beside.startsWith(`${CLAUDE_TOOL_REMINDER_LEAD}\n\n`)).toBe(true);
+    expect(beside).toContain("edited 2 files but recorded no decisions or next step");
+
+    // It goes on working and records nothing: nothing more in this turn, and
+    // one line for the user at its end.
+    const ended = [...worked, claude.hookContext("PostToolUse", beside), edited("e3", "/w/c")];
+    expect(await runClaude("tool", ended, {}, editPayload("e3", "/w/c"))).toBe("");
+    const { unrecorded } = hookNoticeStrings("en");
+    const missing = { decisions: true, review: false };
+    expect(notice(await runClaude("stop", ended))).toBe(
+      unrecorded(missing, "next_message", "Claude"),
+    );
+
+    // The next message asks once more, and says the message comes first.
+    const withMessage = addedContext(await runClaude("prompt", ended), "UserPromptSubmit");
+    expect(withMessage.startsWith(`${CLAUDE_MESSAGE_REMINDER_LEAD}\n\n`)).toBe(true);
+
+    // A turn that adds nothing ends without a line; one that does says that
+    // the reminder was given.
+    const second = [
+      ...ended,
+      claude.prompt("p2"),
+      claude.hookContext("UserPromptSubmit", withMessage),
+    ];
+    expect(await runClaude("prompt", second)).toBe("");
+    expect(await runClaude("stop", second)).toBe("");
+    const more = [...second, edited("e4", "/w/d")];
+    expect(await runClaude("tool", more, {}, editPayload("e4", "/w/d"))).toBe("");
+    expect(notice(await runClaude("stop", more))).toBe(unrecorded(missing, "given", "Claude"));
+
+    // Once something is recorded, none of the three speaks.
+    const recorded = [...ended, claude.call("n1", "Bash", { command: "basou note" })];
+    expect(await runClaude("prompt", recorded)).toBe("");
+    expect(await runClaude("stop", recorded)).toBe("");
+    expect(await runClaude("tool", recorded, {}, editPayload("e5", "/w/e"))).toBe("");
+  });
+
+  it("asks for a review only with --require-review, once per ship", async () => {
+    const recorded = [
+      ...worked,
+      claude.call("n1", "Bash", { command: "basou note" }),
+      claude.call("s1", "Bash", { command: "git push" }),
+    ];
+    const push = bashPayload("s1", "git push");
+    expect(await runClaude("tool", recorded, {}, push)).toBe("");
+    expect(await runClaude("prompt", recorded)).toBe("");
+    expect(await runClaude("stop", recorded)).toBe("");
+
+    const review = { requireReview: true };
+    expect(notice(await runClaude("stop", recorded, review))).toBe(
+      hookNoticeStrings("en").unrecorded(
+        { decisions: false, review: true },
+        "next_message",
+        "Claude",
+      ),
+    );
+    const text = addedContext(await runClaude("tool", recorded, review, push), "PostToolUse");
+    expect(text).toContain("basou:review-reminded:s1");
+    expect(text).not.toContain("basou:capture-reminded");
+    const reminded = [...recorded, claude.hookContext("PostToolUse", text)];
+    for (const hook of ["tool", "prompt", "stop"] as const) {
+      expect(await runClaude(hook, reminded, review, push), hook).toBe("");
+    }
+  });
+
+  it("takes an answer from the payload, wherever Claude Code puts it", async () => {
+    const questions = [{ question: "Which?", options: [{ label: "A" }, { label: "B" }] }];
+    const answers = { "Which?": "neither" };
+    const said = (tool_input: object, tool_response: unknown): Promise<string> =>
+      runClaude(
+        "tool",
+        [claude.prompt("p1")],
+        {},
+        {
+          payload: { tool_name: "AskUserQuestion", tool_use_id: "q1", tool_input, tool_response },
+        },
+      );
+    for (const out of [
+      await said({ questions, answers }, "answered"),
+      await said({ questions }, { questions, answers }),
+    ]) {
+      expect(addedContext(out, "PostToolUse")).toContain("answered 1 open-ended question");
+    }
+    // Declined, or answered with an option that was offered.
+    expect(await said({ questions }, null)).toBe("");
+    expect(await said({ questions, answers: { "Which?": "A" } }, "answered")).toBe("");
+  });
+
+  it("speaks for a ship from the one hook that runs its first program", async () => {
+    const both = "git push && gh pr create --fill";
+    const cases: Array<[string, string | undefined, boolean]> = [
+      [both, "git", true],
+      [both, "gh", false],
+      ["gh pr merge 3 && git push origin :x", "gh", true],
+      ["gh pr merge 3 && git push origin :x", "git", false],
+      ["git push", undefined, true],
+      ["git status && gh pr view", "git", false],
+      ["git status && gh pr view", "gh", false],
+    ];
+    for (const [command, shipBy, speaks] of cases) {
+      const lines = [claude.prompt("p1"), claude.call("s1", "Bash", { command })];
+      const options = shipBy === undefined ? {} : { shipBy };
+      const out = await runClaude("tool", lines, options, bashPayload("s1", command));
+      expect(out !== "", `${shipBy}: ${command}`).toBe(speaks);
+    }
+    // The flag is about Bash; an edit is not held back by it.
+    expect(await runClaude("tool", worked, { shipBy: "gh" }, editPayload("e2", "/w/b"))).not.toBe(
+      "",
+    );
+  });
+
+  it("reads no transcript for a call that owes nothing, in a subagent, or without what it needs", async () => {
+    const lines = [claude.prompt("p1"), claude.call("s1", "Bash", { command: "git push" })];
+    const readTranscript = vi.fn(async () => lines.join("\n"));
+    const push = bashPayload("s1", "git push").payload;
+    const cases: Record<string, Record<string, unknown>> = {
+      "not a ship": bashPayload("s1", "git status").payload,
+      "another tool": { ...push, tool_name: "Read" },
+      "a subagent": { ...push, agent_id: "a1" },
+      "no tool name": { ...push, tool_name: undefined },
+      "no call id": { ...push, tool_use_id: undefined },
+      "no transcript": { ...push, transcript_path: null },
+      "no input": { ...push, tool_input: null },
+    };
+    for (const [name, payload] of Object.entries(cases)) {
+      expect(await runClaude("tool", [], {}, { payload, readTranscript }), name).toBe("");
+    }
+    expect(readTranscript).not.toHaveBeenCalled();
+    expect(
+      await runClaude("tool", [], {}, { payload: { ...push, agent_id: "" }, readTranscript }),
+    ).not.toBe("");
+  });
+
+  it("is silent on a payload or a transcript it cannot read, and beside a Codex rollout", async () => {
+    for (const raw of ["", "not json", "null", "[]", "{}"]) {
+      expect(await runClaude("tool", worked, {}, { readStdin: async () => raw }), raw).toBe("");
+    }
+    const unreadable = async (): Promise<string> => {
+      throw new Error("gone");
+    };
+    const push = bashPayload("s1", "git push");
+    expect(await runClaude("tool", [], {}, { ...push, readTranscript: unreadable })).toBe("");
+    const codex = [rollout.meta(), rollout.patched("/w/a", "/w/b"), rollout.exec("s1", "git push")];
+    expect(await runClaude("tool", codex, {}, push)).toBe("");
+    // The programmatic entry absorbs what is thrown.
+    const failing = { readStdin: () => Promise.reject(new Error("stdin")) };
+    await expect(runHookPostToolUse({}, failing)).resolves.toBeUndefined();
+  });
+
+  it("each take --min-edits for the threshold", async () => {
+    const three = [...worked, edited("e3", "/w/c")];
+    const third = editPayload("e3", "/w/c");
+    // By the default the second edit was the one to speak at.
+    expect(await runClaude("tool", three, {}, third)).toBe("");
+    const beside = await runClaude("tool", three, { minEdits: 3 }, third);
+    expect(addedContext(beside, "PostToolUse")).toContain("edited 3 files");
+    for (const handler of ["prompt", "stop"] as const) {
+      expect(await runClaude(handler, three, { minEdits: 3 }), handler).not.toBe("");
+      expect(await runClaude(handler, three, { minEdits: 4 }), handler).toBe("");
+    }
+  });
+
+  it("looks for the workspace only when something is owed, and observes only at a turn's end", async () => {
+    const observe = vi.fn(async () => {});
+    const codexSession = vi.fn(async () => ({ observedFileCount: 9 }));
+    const claudeWorkspace = vi.fn(async () => ({ language: "ja" as const }));
+    const spies = { observe, codexSession, claudeWorkspace };
+    const one = worked.slice(0, 2);
+    await runClaude("tool", one, {}, { ...editPayload("e1", "/w/a"), ...spies });
+    await runClaude("prompt", one, {}, spies);
+    await runClaude("stop", [...worked, claude.prompt("p2")], {}, spies);
+    expect(claudeWorkspace).not.toHaveBeenCalled();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(notice(await runClaude("stop", worked, {}, spies))).toBe(
+      hookNoticeStrings("ja").unrecorded(
+        { decisions: true, review: false },
+        "next_message",
+        "Claude",
+      ),
+    );
+    expect(codexSession).not.toHaveBeenCalled();
+  });
+
+  it("a turn that only merged owes a review, and no record", async () => {
+    const recorded = [...worked, claude.call("n1", "Bash", { command: "basou note x" })];
+    const merge = [claude.prompt("p2"), claude.call("s1", "Bash", { command: "git merge topic" })];
+    const line = (decisions: boolean, review: boolean, when: "next_message" | "given") =>
+      hookNoticeStrings("en").unrecorded({ decisions, review }, when, "Claude");
+    const review = { requireReview: true };
+    expect(notice(await runClaude("stop", [...recorded, ...merge], review))).toBe(
+      line(false, true, "next_message"),
+    );
+    // Also when a record is owed: that is from an earlier turn, which said so.
+    expect(notice(await runClaude("stop", [...worked, ...merge], review))).toBe(
+      line(false, true, "next_message"),
+    );
+    expect(await runClaude("stop", [...worked, ...merge])).toBe("");
+    const pushed = [
+      ...worked,
+      claude.prompt("p2"),
+      claude.call("s1", "Bash", { command: "git push" }),
+    ];
+    expect(notice(await runClaude("stop", pushed, review))).toBe(line(true, true, "next_message"));
+    // A later turn that did neither says nothing.
+    expect(await runClaude("stop", [...worked, ...merge, claude.prompt("p3")], review)).toBe("");
+  });
+
+  it("speaks only where basou can record, in a registered workspace's language", async () => {
+    const root = join(hookSuiteDir, "ws");
+    await promisify(execFile)("git", ["init", "-q", root], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull },
+    });
+    /** Whether each of the three hooks speaks in `cwd`, asked with the real check. */
+    const speaks = async (cwd: unknown): Promise<boolean[]> => {
+      const at = { lookForWorkspace: true };
+      const { payload } = editPayload("e2", "/w/b");
+      const said = [
+        await runClaude("tool", worked, {}, { payload: { ...payload, cwd }, ...at }),
+        await runClaude("prompt", worked, {}, { payload: { cwd }, ...at }),
+        await runClaude("stop", worked, {}, { payload: { cwd }, ...at }),
+      ];
+      return said.map((out) => out !== "");
+    };
+    const [silent, spoken] = [
+      [false, false, false],
+      [true, true, true],
+    ];
+    // Outside git, and in a repository basou was not set up in.
+    for (const cwd of [hookSuiteDir, root, join(hookSuiteDir, "gone"), "", undefined]) {
+      expect(await speaks(cwd), String(cwd)).toEqual(silent);
+    }
+    // Nor where `.basou/` is no workspace, as in a home directory kept in git.
+    const store = join(root, ".basou");
+    await mkdir(store);
+    await writeFile(join(store, "portfolio.yaml"), "workspaces: []\n");
+    expect(await speaks(root)).toEqual(silent);
+    await writeFile(join(store, "manifest.yaml"), "workspace: [");
+    expect(await speaks(root)).toEqual(silent);
+    await rm(store, { recursive: true });
+    await writeManifest(await ensureBasouDirectory(root), {
+      ...createManifest({
+        workspaceName: "ws",
+        now: new Date("2026-11-08T03:00:00.000Z"),
+        workspaceId: "ws_01HXABCDEF1234567890ABCDEF",
+      }),
+      repos: [{ path: ".", language: "ja" }],
+    });
+    const portfolioConfigPath = join(hookSuiteDir, "portfolio.yaml");
+    const line = async (cwd: unknown): Promise<string> =>
+      notice(
+        await runClaude(
+          "stop",
+          worked,
+          {},
+          { payload: { cwd }, portfolioConfigPath, lookForWorkspace: true },
+        ),
+      );
+    const missing = { decisions: true, review: false };
+    const [en, ja] = (["en", "ja"] as const).map((language) =>
+      hookNoticeStrings(language).unrecorded(missing, "next_message", "Claude"),
+    );
+    expect(await speaks(root)).toEqual(spoken);
+    // Reached through a link, it is one no command records in.
+    const linked = join(hookSuiteDir, "linked");
+    await promisify(execFile)("git", ["init", "-q", linked], {
+      env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull },
+    });
+    await symlink(store, join(linked, ".basou"));
+    expect(await speaks(linked)).toEqual(silent);
+    // Not registered: basou does not read what a directory says of itself.
+    expect(await line(root)).toBe(en);
+    await writeFile(portfolioConfigPath, `workspaces:\n  - path: ${JSON.stringify(root)}\n`);
+    expect(await line(root)).toBe(ja);
+  });
+
+  describe("standing protocols that changed", () => {
+    let dir: string;
+    let source: string;
+    let target: string;
+    let transcriptPath: string;
+
+    async function sync(body: string): Promise<string> {
+      await writeFile(source, body);
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      await doRunProtocolSync({ config: join(dir, "protocols.yaml"), target });
+      log.mockRestore();
+      const stamp = parseProtocolStamp(await readFile(target, "utf8"));
+      if (stamp === null) throw new Error("fixture");
+      return stamp.changedAt;
+    }
+
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), "basou-hook-claude-protocol-"));
+      source = join(dir, "p.md");
+      target = join(dir, "CLAUDE.md");
+      transcriptPath = join(dir, "t.jsonl");
+      await writeFile(
+        join(dir, "protocols.yaml"),
+        `protocols:\n  - source: ${source}\n    title: Standing\n`,
+      );
+    });
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    /** The message hook over a transcript on disk, where a past delivery is looked for. */
+    async function message(
+      lines: string[],
+      requireReview = true,
+      overrides: Partial<HookStopContext> = {},
+    ): Promise<string> {
+      await writeFile(transcriptPath, `${lines.join("\n")}\n`);
+      return runClaude(
+        "prompt",
+        lines,
+        { requireReview },
+        { payload: { transcript_path: transcriptPath }, protocolTargetPath: target, ...overrides },
+      );
+    }
+
+    it("come with the next message, ahead of the reminders, once per state", async () => {
+      const startedAt = await sync("The first text.\n");
+      const session = [claude.prompt("p1", startedAt), ...shipped.slice(1)];
+      expect(await message(session)).not.toContain("The first text.");
+      await sync("The second text.\n");
+
+      const text = addedContext(await message(session), "UserPromptSubmit");
+      const order = ["The second text.", "basou:capture-reminded", "basou:review-reminded:s1"];
+      expect(order.map((part) => text.indexOf(part))).toEqual(
+        order.map((part) => text.indexOf(part)).sort((a, b) => a - b),
+      );
+      expect(text).toContain("The second text.");
+      expect(text).toContain("basou:review-reminded:s1");
+      const handed = [...session, claude.hookContext("UserPromptSubmit", text)];
+      expect(await message(handed)).toBe("");
+      await sync("The third text.\n");
+      expect(addedContext(await message(handed), "UserPromptSubmit")).toContain("The third text.");
+      // Beside a tool's result there is no place for them.
+      const beside = await runClaude(
+        "tool",
+        session,
+        {},
+        {
+          payload: { ...editPayload("e2", "/w/b").payload, transcript_path: transcriptPath },
+          protocolTargetPath: target,
+        },
+      );
+      expect(addedContext(beside, "PostToolUse")).not.toContain("standing protocols");
+      // They reach every session, also one where there is nowhere to record.
+      const elsewhere = addedContext(
+        await message(session, true, { claudeWorkspace: async () => null }),
+        "UserPromptSubmit",
+      );
+      expect(elsewhere).toContain("The third text.");
+      expect(elsewhere).not.toMatch(/basou:(capture|review)-reminded/);
+    });
+
+    it("leave out just what is over the limit, to the character", async () => {
+      const startedAt = await sync("Short.\n");
+      const session = [claude.prompt("p1", startedAt), ...shipped.slice(1)];
+      const withFill = async (count: number): Promise<string> => {
+        await sync(`${"x".repeat(count)}\n`);
+        return addedContext(await message(session), "UserPromptSubmit");
+      };
+      const text = await withFill(10);
+      const captureAt = text.indexOf("\n\nThis session ran 1 command");
+      const reviewAt = text.indexOf("\n\nThis session shipped code");
+      expect(captureAt).toBeGreaterThan(0);
+      expect(reviewAt - captureAt).toBeGreaterThan(text.length - reviewAt);
+
+      // Room for the capture reminder and not one character more; then one too
+      // few, which still leaves room for the shorter one after it.
+      const room = 10 + 10_000 - reviewAt;
+      const full = await withFill(room);
+      expect(full).toHaveLength(10_000);
+      expect(full).toContain("basou:capture-reminded");
+      expect(full).not.toContain("basou:review-reminded");
+      const less = await withFill(room + 1);
+      expect(less.length).toBeLessThanOrEqual(10_000);
+      expect(less).not.toContain("basou:capture-reminded");
+      expect(less).toContain("basou:review-reminded:s1");
+    });
+
+    it("leave what does not fit for the message after, and say so when they are cut", async () => {
+      const startedAt = await sync("Short.\n");
+      const session = [claude.prompt("p1", startedAt), ...shipped.slice(1)];
+
+      // Room for the capture reminder beside it, and not for the review's.
+      await sync(`${"x".repeat(7_300)}\n`);
+      const first = addedContext(await message(session), "UserPromptSubmit");
+      expect(first.length).toBeLessThanOrEqual(10_000);
+      expect(first).toContain("basou:capture-reminded");
+      expect(first).not.toContain("basou:review-reminded");
+      const after = [...session, claude.hookContext("UserPromptSubmit", first)];
+      const second = addedContext(await message(after), "UserPromptSubmit");
+      expect(second).toContain("basou:review-reminded:s1");
+      expect(second).not.toContain("basou:capture-reminded");
+
+      // Over the limit by itself: Claude Code saves it to a file and passes on
+      // its first 2,000 characters, which have to say so and hold the token.
+      await sync(`${"y".repeat(10_000)}\n`);
+      const long = addedContext(await message(after), "UserPromptSubmit");
+      expect(long.startsWith("This note is longer than Claude Code passes on from a hook.")).toBe(
+        true,
+      );
+      expect(long).not.toContain("basou:review-reminded");
+      const passedOn = claude.hookContext("UserPromptSubmit", long.slice(0, 2_000));
+      const rest = addedContext(await message([...after, passedOn]), "UserPromptSubmit");
+      expect(rest).toContain("basou:review-reminded:s1");
+      expect(rest).not.toContain("yyy");
     });
   });
 });
@@ -3216,29 +4146,6 @@ describe("a Codex session: the notice when a turn ends, and the reminder with th
     expect(nudgeContext(out)).toBe(blockReason(held));
   });
 
-  it("with --notice, says nothing in a Claude Code session, in any case", async () => {
-    let out = "";
-    const now = new Date().toISOString();
-    const observe = vi.fn(async () => {});
-    await doRunHookStop(
-      { notice: true, requireReview: true },
-      {
-        readStdin: async () => JSON.stringify({ transcript_path: "/x/t.jsonl" }),
-        readTranscript: async () => editLine(3),
-        write: (text) => (out += text),
-        protocolTargetPath: absentProtocolTarget,
-        observe,
-        // Nor where git shows files changed, which is asked of Codex sessions only.
-        codexSession: async () => ({
-          observedFileCount: 2,
-          observedFiles: ["/w/a", "/w/b"].map((path) => ({ path, firstSeenAt: now })),
-        }),
-      },
-    );
-    expect(out).toBe("");
-    expect(observe).toHaveBeenCalledTimes(1);
-  });
-
   it("promises the reminder only while Codex runs the UserPromptSubmit hook", async () => {
     const promised = "Codex is reminded with your next message";
     const notPromised =
@@ -3421,14 +4328,6 @@ describe("a Codex session: the notice when a turn ends, and the reminder with th
       rollout.exec("c2", "basou note <<'EOF'\nnext\nEOF"),
     ];
     expect(await runCodex("prompt", lines, { requireReview: true })).toBe("");
-  });
-
-  it("the UserPromptSubmit hook says nothing to a Claude Code session, whose Stop hook reminds it", async () => {
-    const codexSession = vi.fn(async () => ({ observedFileCount: 9 }));
-    expect(await runCodex("prompt", [editLine(3)], { requireReview: true }, { codexSession })).toBe(
-      "",
-    );
-    expect(codexSession).not.toHaveBeenCalled();
   });
 
   it("the UserPromptSubmit hook is silent on a payload or a rollout it cannot read", async () => {
@@ -3808,6 +4707,33 @@ describe("hook install / uninstall / status codex --stop", () => {
     await doRunCodexHookStatus(paths());
     expect(out()).toContain("registered without --notice, so nothing it says reaches a Codex");
     expect(out()).toContain("'basou hook install codex --stop' registers it with --notice.");
+  });
+
+  it("status names an install that keeps the gates, and one that drops them says so", async () => {
+    const flags = "--require-review --min-edits 4";
+    const command = holdingCmd.replace("--block", `--block ${flags}`);
+    await writeFile(
+      hooksPath,
+      JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } }),
+    );
+    await doRunCodexHookStatus(paths());
+    const install = `basou hook install codex --stop ${flags}`;
+    expect(out()).toContain(`'${install}' registers the form that does not hold the turn.`);
+    expect(out()).toContain(
+      `basou Codex UserPromptSubmit hook: not registered. '${install}' registers it.`,
+    );
+    const note = `note: the hooks registered before had --require-review and --min-edits 4, which this install was not given. Run '${install}' to have that too.`;
+    for (const dryRun of [true, false]) {
+      logs.length = 0;
+      await doRunCodexHookInstall({ ...paths(), stop: true, dryRun }, ctx);
+      expect(logs).toContain(note);
+    }
+    // Gone now, so there is nothing more to say; nor without --stop, which leaves them.
+    logs.length = 0;
+    await doRunCodexHookInstall({ ...paths(), stop: true }, ctx);
+    await doRunCodexHookInstall({ ...paths(), stop: true, requireReview: true }, ctx);
+    await doRunCodexHookInstall(paths(), ctx);
+    expect(out()).not.toContain("note:");
   });
 
   it("status finds a holding form behind another Stop hook of basou's, and install leaves neither", async () => {

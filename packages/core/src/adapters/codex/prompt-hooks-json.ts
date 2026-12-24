@@ -11,23 +11,23 @@
  * protocols is useless truncated.
  */
 
+import { buildReminderHookCommand } from "../claude-code/reminder-hooks.js";
 import { STOP_HOOK_TIMEOUT_SECONDS } from "../claude-code/settings-hook.js";
 import {
   type CodexHandlerSpec,
   findCodexHandler,
-  isBasouCodexHookCommand,
+  isBasouHookCommand,
   removeCodexHandlers,
   SESSION_START_HOOK_CONTEXT_LIMIT,
   type SessionStartHookLocation,
   type SessionStartHookRemoval,
   type SessionStartHookUpsert,
-  shellQuote,
   upsertCodexHandler,
 } from "./hooks-json.js";
 
-/** Recognize basou's own UserPromptSubmit hook (see {@link isBasouCodexHookCommand}). */
+/** Recognize basou's own UserPromptSubmit hook (see {@link isBasouHookCommand}). */
 export function isBasouPromptHookCommand(command: string): boolean {
-  return isBasouCodexHookCommand(command, "user-prompt-submit");
+  return isBasouHookCommand(command, "user-prompt-submit");
 }
 
 /**
@@ -40,11 +40,7 @@ export function buildCodexPromptHookCommand(options: {
   requireReview?: boolean;
   minEdits?: number;
 }): string {
-  const flags: string[] = [];
-  if (options.requireReview === true) flags.push("--require-review");
-  if (options.minEdits !== undefined) flags.push(`--min-edits ${options.minEdits}`);
-  const suffix = flags.length > 0 ? ` ${flags.join(" ")}` : "";
-  return `node ${shellQuote(options.cliEntry)} hook user-prompt-submit${suffix} 2>/dev/null || true`;
+  return buildReminderHookCommand("user-prompt-submit", options);
 }
 
 const PROMPT_SPEC: CodexHandlerSpec = {

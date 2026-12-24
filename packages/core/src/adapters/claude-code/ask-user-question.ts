@@ -91,20 +91,29 @@ export function readOfferedOptions(input: Record_): Map<string, Set<string>> {
 }
 
 /**
- * Count the AskUserQuestion answers across a transcript that are NOT confirmed
+ * How many AskUserQuestion answers across a transcript are uncaptured decision
+ * points (see {@link uncapturedDecisionPointIndexes}).
+ */
+export function countUncapturedDecisionPoints(records: ReadonlyArray<Record_>): number {
+  return uncapturedDecisionPointIndexes(records).length;
+}
+
+/**
+ * Find the AskUserQuestion answers across a transcript that are NOT confirmed
  * selections — a non-empty answer matching no option the question offered (a
  * free-text "Other" reply: a counter-question, guidance, or other meta/free-form
  * choice). This is the exact complement of the importer's confirmed-selection
  * rule: such answers are deliberately NOT auto-derived as decisions, so they are
  * precisely the uncaptured conversational decisions the Stop-hook exists to
- * catch. One count per qualifying answer; multi-select serialization is
- * undocumented so each entry is treated as a single answer string.
+ * catch. One entry per qualifying answer, the index of the record that asked;
+ * multi-select serialization is undocumented so each answer is treated as a
+ * single string.
  */
-export function countUncapturedDecisionPoints(records: ReadonlyArray<Record_>): number {
+export function uncapturedDecisionPointIndexes(records: ReadonlyArray<Record_>): number[] {
   const answersById = indexAskAnswers(records);
-  if (answersById.size === 0) return 0;
-  let count = 0;
-  for (const record of records) {
+  const indexes: number[] = [];
+  if (answersById.size === 0) return indexes;
+  for (const [index, record] of records.entries()) {
     if (readString(record.type) !== "assistant") continue;
     for (const tool of toolUsesOf(record)) {
       if (readString(tool.name) !== "AskUserQuestion") continue;
@@ -124,9 +133,9 @@ export function countUncapturedDecisionPoints(records: ReadonlyArray<Record_>): 
         const offered = offeredByQuestion.get(question);
         // Free-form: the inverse of the importer's confirmed-selection test (a
         // non-empty answer matching no offered option label).
-        if (offered === undefined || !offered.has(trimmed)) count += 1;
+        if (offered === undefined || !offered.has(trimmed)) indexes.push(index);
       }
     }
   }
-  return count;
+  return indexes;
 }

@@ -1003,19 +1003,35 @@ describe("basou protocol list -- the delivery gate's state", () => {
     expect(out).toContain(`Kept copy of an edited block: ${real} (kept `);
   });
 
-  it("says whether the Stop hook is registered, as hook status reads it", async () => {
+  it("says which hook hands an update to a running session, as hook status reads them", async () => {
+    const register = (event: string, command: string): Promise<void> =>
+      writeFile(
+        settingsPath(),
+        JSON.stringify({ hooks: { [event]: [{ hooks: [{ type: "command", command }] }] } }),
+      );
+    const missing =
+      "UserPromptSubmit hook: not registered, so running sessions are never handed an update. Run 'basou hook install' to register it.";
+    expect(await list()).toContain(missing);
+    // The two forms of the Stop hook that speak to the agent hand it over.
+    for (const command of ["basou hook stop", "basou hook stop --block"]) {
+      await register("Stop", command);
+      expect(await list()).toContain(
+        "Stop hook: registered, so a running session is handed the block's text when it changed after the session started.",
+      );
+    }
+    // The form that shows the user a line hands nothing over by itself.
+    await register("Stop", "basou hook stop --notice");
+    expect(await list()).toContain(missing);
+    await register("Stop", "basou hook stop --notice --require-review");
+    expect(await list()).toContain("Run 'basou hook install --require-review' to register it.");
+    await register("UserPromptSubmit", "basou hook user-prompt-submit");
     expect(await list()).toContain(
-      "Stop hook: not registered, so running sessions are never handed an update.",
+      "UserPromptSubmit hook: registered, so a running session is handed the block's text with your next message when it changed after the session started.",
     );
-    await writeFile(
-      settingsPath(),
-      JSON.stringify({
-        hooks: { Stop: [{ hooks: [{ type: "command", command: "basou hook stop" }] }] },
-      }),
-    );
-    expect(await list()).toContain("Stop hook: registered");
     await writeFile(settingsPath(), "{ not json");
-    expect(await list()).toContain("Stop hook: could not tell whether it is registered");
+    expect(await list()).toContain(
+      "Claude Code hooks: could not tell whether one that hands over an update is registered",
+    );
   });
 });
 
@@ -1168,7 +1184,7 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
     expect(lines).toContain("Block: not installed.");
     expect(lines).toContain("Codex block: installed in the global Codex AGENTS.md.");
     expect(lines).toContain(
-      "Stop hook: not registered, so running sessions are never handed an update. Run 'basou hook install' to register it.",
+      "UserPromptSubmit hook: not registered, so running sessions are never handed an update. Run 'basou hook install' to register it.",
     );
     expect(lines).toContain(
       "Codex UserPromptSubmit hook: not registered, so running Codex sessions are never handed an update. Run 'basou hook install codex --stop' to register it.",
@@ -1184,7 +1200,7 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
     const codexOnly = await listCodex();
     expect(codexOnly).toContain("Codex block: not installed.");
     expect(codexOnly).not.toMatch(/^Block:/m);
-    expect(codexOnly).not.toMatch(/^Stop hook:/m);
+    expect(codexOnly).not.toMatch(/^(Stop|UserPromptSubmit) hook:/m);
 
     // --target alone keeps the meaning it always had: Claude Code's file.
     const out = captureStdout();
@@ -1201,6 +1217,10 @@ describe("basou protocol — the codex tool (~/.codex/AGENTS.md)", () => {
     // As basou 1.8 and 1.9 registered it; without --block it tells the agent nothing.
     await writeStopHook(stopBlock.replace(" --block", ""));
     expect(await listCodex()).toContain("Codex UserPromptSubmit hook: not registered,");
+    await writeStopHook("basou hook stop --notice --min-edits 4");
+    expect(await listCodex()).toContain(
+      "Run 'basou hook install codex --stop --min-edits 4' to register it.",
+    );
     await writeStopHook(stopBlock);
     expect(await listCodex()).toContain(
       "Codex Stop hook: registered, but not yet trusted by Codex (review pending — it is skipped until you trust it); until Codex runs it, running Codex sessions are never handed an update.",

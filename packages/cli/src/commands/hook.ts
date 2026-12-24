@@ -5,22 +5,28 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  assertBasouRootSafe,
   basouPaths,
   buildCodexPromptHookCommand,
   buildSessionStartHookCommand,
   buildStopHookCommand,
+  CLAUDE_MESSAGE_REMINDER_LEAD,
+  CLAUDE_TOOL_REMINDER_LEAD,
+  type ClaudeToolCall,
   type ClaudeTranscriptRecord,
   CODEX_REMINDER_LEAD,
   type CodexStopHookEvaluation,
   DEFAULT_STOP_HOOK_MIN_EDITS,
   defaultPortfolioConfigPath,
+  evaluateClaudeReminder,
   evaluateCodexStopHook,
   evaluateStopHook,
   type FirstSeenFile,
   findBasouCodexPromptHook,
   findBasouCodexStopHooks,
   findBasouSessionStartHook,
-  findBasouStopHookCommand,
+  findBasouStopHookCommands,
+  findClaudeReminderHooks,
   findClaudeSessionStartHooks,
   findUnrecognizedSessionStart,
   firstSeenFilesOf,
@@ -28,6 +34,7 @@ import {
   isClaudeSessionStartMalformed,
   isCodexRollout,
   isProtocolUpdateDue,
+  isReminderToolCall,
   lastCodexToolActivityAt,
   loadPortfolioConfig,
   ORIENTATION_END,
@@ -45,6 +52,7 @@ import {
   readMarkdownFile,
   readSessionObservation,
   recordSessionBaseline,
+  removeClaudeReminderHooks,
   removeClaudeSessionStartHook,
   removeCodexPromptHook,
   removeCodexStopHook,
@@ -54,7 +62,9 @@ import {
   resolveViewLanguageFromPaths,
   type SessionStartHookLocation,
   type StopHookEvaluation,
+  shipProgramOf,
   transcriptStartedAt,
+  upsertClaudeReminderHooks,
   upsertClaudeSessionStartHook,
   upsertCodexPromptHook,
   upsertCodexStopHook,
@@ -104,8 +114,8 @@ export type HookStopOptions = {
   block?: boolean;
   /**
    * Show the user one line about what a turn left unrecorded, and tell the
-   * agent nothing. The form registered for Codex, where a Stop hook reaches the
-   * agent only by blocking. A Claude Code session gets nothing with it.
+   * agent nothing. The form an install registers: whatever a Stop hook tells the
+   * agent makes it write one more message after its answer.
    */
   notice?: boolean;
   /**
@@ -183,6 +193,15 @@ export type HookStopContext = {
    */
   codexHooksPath?: string;
   codexConfigPath?: string;
+  /**
+   * The workspace a Claude Code session's reminder is about, or `null` where
+   * there is none to record in. Defaults to {@link claudeWorkspaceFromPayload};
+   * injectable for tests, as `codexSession` is.
+   */
+  claudeWorkspace?: (
+    fields: Record<string, unknown>,
+    portfolioConfigPath: string | undefined,
+  ) => Promise<{ language: ViewLanguage } | null>;
   /** The operator's workspace registry (`~/.basou/portfolio.yaml`). Injectable for tests. */
   portfolioConfigPath?: string;
   /**
@@ -196,23 +215,23 @@ export type HookStopContext = {
 /**
  * Wire `basou hook` (hook handlers for AI coding tools) onto `program`.
  *
- * Three handlers. `basou hook stop` is a Claude Code Stop-hook that nudges the
- * agent to capture a substantive session's decisions / next step before the
- * turn ends; it reads the Stop hook JSON payload on stdin and, when warranted,
- * emits a non-blocking `hookSpecificOutput.additionalContext` on stdout.
- * `basou hook session-start` is a Codex SessionStart hook that prints the
- * position of the workspace Codex was opened in; Codex adds the hook's stdout
- * to that session's context as developer text. `basou hook user-prompt-submit` is
- * a Codex UserPromptSubmit hook that hands the agent, with the user's next
- * message, the reminder a Claude Code session gets from its Stop hook; the Stop
- * hook registered for Codex (`--notice`) only shows the user one line. All are
- * fail-open: any error (bad stdin, unreadable transcript, a cwd that is not a basou workspace)
- * results in no output and a clean exit, so a hook never breaks a session.
+ * Four handlers. `basou hook session-start` prints the position of the workspace
+ * a session was opened in, which the tool adds to that session's context. The
+ * other three remind the agent of a substantive session to capture its decisions
+ * / next step, without holding a turn: `basou hook post-tool-use` (Claude Code)
+ * beside a tool's result, while the agent is still working; `basou hook
+ * user-prompt-submit` with the next message, when the turn recorded nothing; and
+ * `basou hook stop --notice`, which shows the user one line and tells the agent
+ * nothing. `basou hook stop` without `--notice` is the older form that speaks to
+ * the agent when its turn ends, and `--block` holds the turn. All are fail-open:
+ * any error (bad stdin, unreadable transcript, a cwd that is not a basou
+ * workspace) results in no output and a clean exit, so a hook never breaks a
+ * session.
  *
- * `install` / `uninstall` / `status` take an optional target: `claude`
- * (default — the Stop hook in `~/.claude/settings.json`) or `codex` (the
- * SessionStart hook in `~/.codex/hooks.json`, and with `--stop` the Stop hook and
- * the UserPromptSubmit hook).
+ * `install` / `uninstall` / `status` take an optional target: `claude` (default
+ * -- all four in `~/.claude/settings.json`) or `codex` (the SessionStart hook in
+ * `~/.codex/hooks.json`, and with `--stop` the Stop hook and the
+ * UserPromptSubmit hook).
  */
 import { BASOU_VERSION_LINE } from "../program.js";
 
@@ -245,11 +264,12 @@ export function registerHookCommand(program: Command): void {
       "Stop-hook: when a substantive session recorded no decisions or next " +
         "step, emit a nudge to capture them. Also hands a running " +
         "session the standing protocols when they changed after it started, since " +
-        "the copy it read at start is stale. With --notice (Codex) it tells the " +
-        "agent nothing and shows the user one line instead; 'basou hook " +
-        "user-prompt-submit' then does the rest. Reads the Stop hook JSON payload " +
-        "on stdin; holds the agent in its turn only with --block, and never fails " +
-        "the session.",
+        "the copy it read at start is stale. With --notice, the form 'basou hook " +
+        "install' registers, it tells the agent nothing and shows the user one line " +
+        "instead; 'basou hook post-tool-use' and 'basou hook user-prompt-submit' do " +
+        "the rest. Without it the agent writes one more message after its answer. " +
+        "Reads the Stop hook JSON payload on stdin; holds the agent in its turn " +
+        "with --block, and never fails the session.",
     )
     .option(
       "--min-edits <n>",
@@ -257,12 +277,12 @@ export function registerHookCommand(program: Command): void {
     )
     .option(
       "--block",
-      "Opt-in enforcement: hold the agent in-turn (decision:block) instead of a non-blocking message",
+      "Opt-in enforcement: hold the agent in-turn (decision:block) instead of handing it a message it may ignore",
     )
     .addOption(
       new Option(
         "--notice",
-        "Codex: show the user one line when a turn that added something ends with something not recorded, and tell the agent nothing (not with --block)",
+        "Show the user one line when a turn that added something ends with something not recorded, and tell the agent nothing (not with --block)",
       ).conflicts("block"),
     )
     .option(
@@ -285,12 +305,40 @@ export function registerHookCommand(program: Command): void {
     });
 
   hook
+    .command("post-tool-use")
+    .description(
+      "PostToolUse hook (Claude Code): remind the agent, beside the result of a tool it called, to " +
+        "record decisions and the next step before its final reply (once in a turn), and a review " +
+        "not recorded (--require-review, once per ship). It looks at file edits, answers to " +
+        "AskUserQuestion, and Bash commands that push, open a pull request or merge. Never fails the " +
+        "session.",
+    )
+    .option(
+      "--min-edits <n>",
+      `Minimum file edits before reminding on edits alone (default ${DEFAULT_STOP_HOOK_MIN_EDITS})`,
+    )
+    .option("--require-review", "Opt-in review gate, as for 'basou hook stop'")
+    // Part of the command 'basou hook install' writes, and no surface of its own:
+    // of a Bash command that runs both git and gh, only the hook of the program
+    // that ships first speaks.
+    .addOption(new Option("--ship-by <program>", "Set by 'basou hook install'").hideHelp())
+    .addHelpText("after", HOOK_TOOL_HELP)
+    .action(async (options: RawHookStopOptions & { shipBy?: string }) => {
+      const minEdits = parseMinEdits(options.minEdits);
+      await runHookPostToolUse({
+        ...(minEdits !== undefined ? { minEdits } : {}),
+        ...(options.requireReview === true ? { requireReview: true } : {}),
+        ...(options.shipBy !== undefined ? { shipBy: options.shipBy } : {}),
+      });
+    });
+
+  hook
     .command("user-prompt-submit")
     .description(
-      "UserPromptSubmit hook (Codex): hand the session, with the user's next message, what the last " +
-        "turns left owed: a reminder to record decisions and the next step, a review not recorded " +
-        "(--require-review), and standing protocols that changed after the session started. Silent " +
-        "for a Claude Code session, which the Stop hook reminds. Never fails the session.",
+      "UserPromptSubmit hook (Claude Code, Codex): hand the session, with the next message, what the " +
+        "last turns left owed: a reminder to record decisions and the next step, a review not " +
+        "recorded (--require-review), and standing protocols that changed after the session started. " +
+        "Never fails the session.",
     )
     .option(
       "--min-edits <n>",
@@ -309,9 +357,12 @@ export function registerHookCommand(program: Command): void {
   hook
     .command("install [target]")
     .description(
-      "Register a basou hook (reproducible, idempotent). Target `claude` (default): the Stop hook " +
-        "and the SessionStart hook in ~/.claude/settings.json. The Stop hook is advisory capture-only " +
-        "by default; --block opts into in-turn enforcement, --require-review into the review gate. " +
+      "Register the basou hooks (reproducible, idempotent). Target `claude` (default), in " +
+        "~/.claude/settings.json: the PostToolUse hook, which reminds the agent to record while it " +
+        "works; the UserPromptSubmit hook, which reminds it with your next message when it recorded " +
+        "nothing; the Stop hook, which shows you one line when a turn ends that way; and the " +
+        "SessionStart hook. None holds a turn. --require-review opts into the review gate; --block " +
+        "registers a Stop hook that holds the turn, in place of the first two and the line. " +
         "The SessionStart hook hands each session the workspace's position and records the git " +
         "baseline the Stop hook measures the session's file changes against; --no-session-start " +
         "leaves it out. Target `codex`: the SessionStart hook " +
@@ -323,7 +374,7 @@ export function registerHookCommand(program: Command): void {
     )
     .option(
       "--block",
-      "claude: register the blocking (opt-in enforcement) form instead of advisory (no effect for codex, whose hooks never hold a turn)",
+      "claude: register a Stop hook that holds the turn (opt-in enforcement) instead of the hooks that do not (no effect for codex, whose hooks never hold a turn)",
     )
     .option(
       "--require-review",
@@ -339,7 +390,7 @@ export function registerHookCommand(program: Command): void {
     )
     .option(
       "--no-session-start",
-      "claude: register the Stop hook only, and leave any SessionStart hook as it is",
+      "claude: register the other hooks only, and leave any SessionStart hook as it is",
     )
     .option("--settings <path>", "claude: override the settings.json path (intended for tests)")
     .option("--hooks <path>", "codex: override the hooks.json path (intended for tests)")
@@ -378,8 +429,9 @@ export function registerHookCommand(program: Command): void {
   hook
     .command("uninstall [target]")
     .description(
-      "Remove a basou hook, leaving other hooks intact. Target `claude` (default): the Stop hook " +
-        "and the SessionStart hook in ~/.claude/settings.json. Target `codex`: the SessionStart " +
+      "Remove the basou hooks, leaving other hooks intact. Target `claude` (default): the Stop hook, " +
+        "the PostToolUse hook, the UserPromptSubmit hook and the SessionStart hook in " +
+        "~/.claude/settings.json. Target `codex`: the SessionStart " +
         "hook, the Stop hook and the UserPromptSubmit hook in ~/.codex/hooks.json.",
     )
     .option("--settings <path>", "claude: override the settings.json path (intended for tests)")
@@ -396,8 +448,8 @@ export function registerHookCommand(program: Command): void {
   hook
     .command("status [target]")
     .description(
-      "Report whether a basou hook is registered. Target `claude` (default): the Stop hook and its " +
-        "mode, and the SessionStart hook. Target `codex`: the SessionStart hook, the Stop hook and " +
+      "Report whether the basou hooks are registered. Target `claude` (default): the Stop hook and its " +
+        "mode, the PostToolUse hook, the UserPromptSubmit hook and the SessionStart hook. Target `codex`: the SessionStart hook, the Stop hook and " +
         "the UserPromptSubmit hook, and whether Codex has trusted each yet.",
     )
     .option("--settings <path>", "claude: override the settings.json path (intended for tests)")
@@ -501,12 +553,24 @@ Register this Stop hook reproducibly with 'basou hook install' (it writes the
 correct node-path command into ~/.claude/settings.json). 'basou hook uninstall'
 removes it; 'basou hook status' reports whether it is registered.
 
+'basou hook install' registers it with --notice: when a turn that edited a
+file, had a free-form answer or shipped ends with something owed and not
+recorded, it shows you one line saying so, in the language of the workspace's
+generated views, and the agent hears nothing and writes nothing more. A turn
+that only ran 'git merge' brings it for a review alone. The agent is reminded by
+the two hooks registered with it: 'basou hook post-tool-use' while it works, and
+'basou hook user-prompt-submit' with your next message.
+
+The rest of this text is about the forms that speak to the agent: with no flag,
+and with --block. A hook registered by an earlier basou stays in its form until
+'basou hook install' is run again.
+
 On every turn end basou inspects the session transcript. If the session did
 content-substantive work but ran no capture verb ('basou decision capture' /
 'decision record' / 'note'), it reminds the agent to record the why / next step.
 Substantive = EITHER >= ${DEFAULT_STOP_HOOK_MIN_EDITS} file edits (default) OR a free-form AskUserQuestion
 answer (an uncaptured conversational decision). Read-only Bash (ls / grep /
-git status) does NOT count.
+git status) does NOT count, nor does a call that failed.
 
 With --require-review (opt-in, 'basou hook install --require-review') it also
 reminds when the session SHIPPED work (git push / git merge /
@@ -528,16 +592,18 @@ envelope as the capture reminder.
 It also hands a RUNNING session the standing protocols when they changed after
 that session started. The protocol block in ~/.claude/CLAUDE.md is read at
 session start, so an update made mid-session never reaches the session it was
-meant to correct; in Claude Code this is the only channel that does. The complete current set
+meant to correct. The complete current set
 is delivered, not a diff, so what it supersedes -- including a protocol that is
 no longer there -- is unambiguous. It reads the rendered block and nothing else,
 so an edit not yet published by 'basou protocol sync' cannot reach a session,
 and it delivers once per block state: a second update in the same session still
 lands, the same one twice does not. This part is always on, needs no flag, and
-says nothing at all unless the block actually changed.
+says nothing at all unless the block actually changed. With --notice the
+UserPromptSubmit hook delivers it instead.
 
-By default every message here is non-blocking: Claude sees it and may act on it
-or stop. With --block (opt-in enforcement, 'basou hook install --block') it
+With no flag every message here is advisory: Claude may act on it or ignore it.
+Claude Code goes on with the turn either way, so the agent writes one more
+message after its answer. With --block (opt-in enforcement, 'basou hook install --block') it
 instead returns decision:block, holding the agent in-turn; the 'stop_hook_active'
 flag and Claude Code's own loop prevention bound it to a single turn. Note that
 this covers the protocol delivery too, which carries no action to take -- with
@@ -546,21 +612,18 @@ old. Either way the hook fails open: a bad payload or unreadable transcript
 exits cleanly with no output, and so does a reader that stops reading before
 the hook writes.
 
-For Codex, 'basou hook install codex --stop' registers this hook with --notice,
-which holds no turn and tells the agent nothing. When a turn that changed a
-file, had a free-form answer or shipped ends with something owed and not
-recorded, it shows you one line saying so, in the language of the workspace's
-generated views (a file that only git shows, seen changed before, is not one
-the turn changed); 'basou hook user-prompt-submit', registered with it, hands
-the agent the reminder with your next message. In a Claude Code session
---notice says nothing. With --block, the form basou 1.8 and 1.9 registered for
-Codex, it holds the turn instead: the agent writes one more message, and the
-Codex desktop app shows that one in place of the answer you asked for. Run
-'basou hook install codex --stop' again to leave that form.
+For Codex, 'basou hook install codex --stop' registers this hook with --notice
+too (a file that only git shows, seen changed before, is not one the turn
+changed); 'basou hook user-prompt-submit', registered with it, hands the agent
+the reminder with your next message. With --block, the form basou 1.8 and 1.9
+registered for Codex, it holds the turn instead: the agent writes one more
+message, and the Codex desktop app shows that one in place of the answer you
+asked for. Run 'basou hook install codex --stop' again to leave that form.
 
 When the transcript is a Codex rollout, the same rules are applied to what the
 rollout records: the commands Codex ran, the files a completed patch changed
-(one edit per file), and free-form answers to Codex's questions. For the
+(one edit per file), and free-form answers to Codex's questions. One differs: a
+command that failed counts there as one that did not. For the
 capture reminder Codex also counts the files the git observation recorded as
 changed since the session started, since a file Codex writes through the shell
 leaves only a command in the rollout. That count is of the workspace's
@@ -574,34 +637,74 @@ transcript_path is null (a session the desktop app runs for itself, which the
 user never sees) is neither reminded nor observed.
 `;
 
-const HOOK_PROMPT_HELP = `
-Register this hook with 'basou hook install codex --stop', which writes it into
-~/.codex/hooks.json beside the Stop hook. 'basou hook uninstall codex' removes
-it; 'basou hook status codex' reports whether it is registered and trusted.
+const HOOK_TOOL_HELP = `
+Register this hook with 'basou hook install', which writes it into
+~/.claude/settings.json beside the Stop hook and the UserPromptSubmit hook.
+'basou hook uninstall' removes it; 'basou hook status' reports whether it is
+registered.
 
-Codex runs it when you send a message. basou reads the session's rollout up to
+A reminder that comes when the turn has ended makes the agent write one more
+message after its answer. This one comes while the agent is still working, in
+the result of a tool it called, and asks it to record before its final reply.
+Only the agent sees it.
+
+Claude Code runs it after a file edit (Edit, Write, NotebookEdit), an answer to
+AskUserQuestion, and a Bash command that runs git or gh. It asks for a record
+when the session has recorded nothing and has made at least ${DEFAULT_STOP_HOOK_MIN_EDITS} file edits
+(--min-edits), had a free-form answer, or sent new work out (git push /
+gh pr create|merge; not a push that only deletes a branch or only takes tags
+along). That last is enough alone, since a file written through the shell is not
+seen. It asks once in a turn, and in a later turn only after as much again was
+done: that many files edited (each counted once), another free-form answer, or
+another push or pull request. With --require-review it also asks for a review
+not recorded, once per ship ('basou hook stop --help' says which ships). A call
+that failed counts for nothing.
+
+What was handed over is read back from the session's transcript, so nothing is
+stored elsewhere. It speaks only where 'basou note' would record: in a
+workspace, or in a directory that leads to one. Inside a subagent it says
+nothing.
+`;
+
+const HOOK_PROMPT_HELP = `
+Register this hook with 'basou hook install' (Claude Code, in
+~/.claude/settings.json) or 'basou hook install codex --stop' (Codex, in
+~/.codex/hooks.json), which write it beside the Stop hook. 'basou hook uninstall
+[codex]' removes it; 'basou hook status [codex]' reports whether it is
+registered, and for Codex whether it is trusted.
+
+The tool runs it when you send a message. basou reads the session's record up to
 that point, applies the rules of 'basou hook stop', and adds what the session
-owes to its context as developer text, opening with a line that says it is
-basou's, that your message comes first, and that the final reply must hold the
-whole answer to it. Nothing owed, nothing added.
+owes to the agent's context, opening with a line that says it is basou's, that
+your message comes first, and that the final reply must hold the whole answer
+to it. Nothing owed, nothing added.
 
 Each part is handed over once. The capture reminder comes again only after the
 session answers another open-ended question, or after at least as many files as
 --min-edits says (one, for 0) changed since (a file counts once, however often
-it was edited; a change someone else made counts too when git shows it and the
-session has run a tool since). The review reminder comes once per ship, a
-protocol update once per state of the block in ~/.codex/AGENTS.md ('basou
-protocol sync codex'). What was handed over is read back from the rollout,
-where Codex records it.
+it was edited). The review reminder comes once per ship, a protocol update once
+per state of the block that 'basou protocol sync' renders. What was handed over
+is read back from the session's record.
 
 A session you leave without another message is not reminded: the line the Stop
 hook shows is all that says so. When the agent was reminded and recorded
 nothing, that line still comes after each turn that adds something ('basou hook
 stop --help' says which turns do).
 
-Codex runs this hook for a message sent to the session as the user's, not for
-one that another thread or agent sends it, so a session driven that way is
-reminded when you next write to it yourself.
+In Claude Code the agent was usually reminded already, while it worked ('basou
+hook post-tool-use'); this hook asks once more when it still recorded nothing.
+In Claude Code, and not in Codex, a push or a pull request is enough by itself
+and a call that failed counts for nothing. The reminders come there only where
+'basou note' would record; a protocol update goes to every session.
+Claude Code passes on 10,000 characters from a hook: when the parts together are
+longer, the protocol update goes first and the rest waits for the message after.
+It also runs this hook for a message that is not yours, such as a scheduled one
+or another session's.
+
+In Codex a change someone else made counts too when git shows it and the session
+has run a tool since. Codex runs this hook for a message sent to the session as
+the user's, not for one that another thread or agent sends it, so a session
+driven that way is reminded when you next write to it yourself.
 `;
 
 /**
@@ -668,7 +771,9 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
   if (options.notice === true) {
     // A line for the user, and nothing that makes the agent go on: the turn's
     // last message is the answer the user reads (see CODEX_REMINDER_LEAD).
-    const notice = codex ? await codexStopNotice(fields, records, options, ctx) : null;
+    const notice = codex
+      ? await codexStopNotice(fields, records, options, ctx)
+      : await claudeStopNotice(fields, records, options, ctx);
     if (notice !== null) write(`${JSON.stringify({ systemMessage: notice })}\n`);
     return;
   }
@@ -714,9 +819,10 @@ export async function doRunHookStop(options: HookStopOptions, ctx: HookStopConte
   if (parts.length === 0) return;
   const reason = (lead === null ? parts : [lead, ...parts]).join("\n\n");
 
-  // Default (advisory): a non-blocking reminder the agent may act on next turn
-  // or ignore. Opt-in (--block): hold the agent in-turn so it acts on the
-  // reminder now. Both carry the SAME text; only the envelope differs. The
+  // Default (advisory): a reminder the agent may act on or ignore; Claude Code
+  // goes on with one more message either way. Opt-in (--block): hold the agent
+  // in-turn so it acts on the reminder now. Both carry the SAME text; only the
+  // envelope differs. The
   // `decision:"block"` form (exit 0 + stdout JSON, not exit 2) is what lets a
   // `... hook stop --block 2>/dev/null || true` registration keep blocking —
   // `|| true` would swallow an exit-2 block but leaves the JSON form intact.
@@ -845,6 +951,42 @@ async function codexStopNotice(
 }
 
 /**
+ * The same for a Claude Code turn. The agent was reminded while the turn ran and
+ * is again with the next message, so the line is for a session that ends here.
+ * Claude Code asks for no trust, and basou registers this hook together with the
+ * one that hands the reminder over, so the line does not look for that one.
+ */
+async function claudeStopNotice(
+  fields: Record<string, unknown>,
+  records: ClaudeTranscriptRecord[],
+  options: HookPromptOptions,
+  ctx: HookStopContext,
+): Promise<string | null> {
+  const evaluation = evaluateClaudeReminder({
+    records,
+    ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
+  });
+  // A turn that only merged added nothing to record, and may still owe a review.
+  const { addedThisTurn, shippedThisTurn } = evaluation;
+  const owed = {
+    decisions: addedThisTurn && evaluation.kind === "nudge",
+    review:
+      options.requireReview === true &&
+      (addedThisTurn || shippedThisTurn) &&
+      evaluation.review.fires,
+  };
+  const given =
+    addedThisTurn && evaluation.kind === "silent" && evaluation.reason === "already_reminded";
+  if (!owed.decisions && !owed.review && !given) return null;
+  const workspace = await claudeWorkspaceOf(fields, ctx);
+  if (workspace === null) return null;
+  const { unrecorded } = hookNoticeStrings(workspace.language);
+  return owed.decisions || owed.review
+    ? unrecorded(owed, "next_message", "Claude")
+    : unrecorded({ decisions: true, review: false }, "given", "Claude");
+}
+
+/**
  * Whether Codex runs basou's UserPromptSubmit hook, as far as its files say.
  * Both hooks are registered together but trusted one by one, and a notice that
  * promises a reminder nothing delivers would be wrong on every turn. What
@@ -881,12 +1023,12 @@ export async function runHookUserPromptSubmit(
 }
 
 /**
- * Hand a Codex session, with the user's next message, what it owes.
+ * Hand a session, with the next message, what it owes.
  *
- * It observes the session's changes only when the session called a tool after
- * the last observation (see {@link evaluateCodexSession}); otherwise the Stop
- * hook did when the last turn ended, and what changed since is someone else's
- * work. A Claude Code session gets nothing here, since its Stop hook reminds it.
+ * For Codex it observes the session's changes only when the session called a
+ * tool after the last observation (see {@link evaluateCodexSession}); otherwise
+ * the Stop hook did when the last turn ended, and what changed since is someone
+ * else's work.
  */
 export async function doRunHookUserPromptSubmit(
   options: HookPromptOptions,
@@ -905,10 +1047,29 @@ export async function doRunHookUserPromptSubmit(
   try {
     transcript = await readTranscript(transcriptPath);
   } catch {
-    return; // no rollout yet (a session's first message), or not readable
+    return; // no record yet (a session's first message), or not readable
   }
   const records = parseTranscript(transcript);
-  if (!isCodexRollout(records)) return;
+  if (!isCodexRollout(records)) {
+    const evaluation = evaluateClaudeReminder({
+      records,
+      ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
+    });
+    const update = await evaluateProtocolUpdateGate({
+      transcriptPath,
+      target: ctx.protocolTargetPath ?? PROTOCOL_TARGET_PATH,
+    });
+    // A protocol update is for every session; a reminder is for one that can
+    // follow it.
+    const owed = owedParts(null, evaluation, options);
+    const recordable = owed.length > 0 && (await claudeWorkspaceOf(fields, ctx)) !== null;
+    const text = claudeContext(CLAUDE_MESSAGE_REMINDER_LEAD, [
+      ...(update !== null ? [update] : []),
+      ...(recordable ? owed : []),
+    ]);
+    if (text !== null) write(contextOutput("UserPromptSubmit", text));
+    return;
+  }
 
   const session = await evaluateCodexSession(fields, records, options, ctx, "next_message");
   if (session === null) return;
@@ -920,13 +1081,181 @@ export async function doRunHookUserPromptSubmit(
   });
   const parts = owedParts(protocolUpdate, session.evaluation, options);
   if (parts.length === 0) return;
-  const payloadJson = JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: "UserPromptSubmit",
-      additionalContext: [CODEX_REMINDER_LEAD, ...parts].join("\n\n"),
-    },
+  write(contextOutput("UserPromptSubmit", [CODEX_REMINDER_LEAD, ...parts].join("\n\n")));
+}
+
+/** The output of a hook that adds `text` to the agent's context. */
+function contextOutput(hookEventName: "UserPromptSubmit" | "PostToolUse", text: string): string {
+  return `${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } })}\n`;
+}
+
+/**
+ * How many characters of a hook's context Claude Code passes on. Longer text it
+ * saves to a file, handing the agent its first 2,000 characters and the path.
+ */
+const CLAUDE_CONTEXT_LIMIT = 10_000;
+
+/** Said first when even one part is over {@link CLAUDE_CONTEXT_LIMIT}. */
+const CUT_TEXT_NOTE =
+  "This note is longer than Claude Code passes on from a hook. Where it breaks off and names a file, read that file to its end before you go on.";
+
+/**
+ * `lead` and as many of `parts` as Claude Code passes on whole, or `null` when
+ * there is none. A part left out carries no mark, so the session still owes it
+ * and the next message brings it. The first part goes out whatever its length:
+ * it is a protocol update when there is one, and waiting would not shorten it.
+ */
+function claudeContext(lead: string, parts: ReadonlyArray<string>): string | null {
+  const [first, ...others] = parts;
+  if (first === undefined) return null;
+  let text = `${lead}\n\n${first}`;
+  if (text.length > CLAUDE_CONTEXT_LIMIT) return `${CUT_TEXT_NOTE}\n\n${text}`;
+  for (const part of others) {
+    const longer = `${text}\n\n${part}`;
+    if (longer.length <= CLAUDE_CONTEXT_LIMIT) text = longer;
+  }
+  return text;
+}
+
+/** Options of `basou hook post-tool-use`. */
+export type HookPostToolUseOptions = HookPromptOptions & {
+  /** Speak for a `Bash` call only when this program runs its first ship act. */
+  shipBy?: string;
+};
+
+/** Programmatic entry for `basou hook post-tool-use`. Fail-open, like {@link runHookStop}. */
+export async function runHookPostToolUse(
+  options: HookPostToolUseOptions,
+  ctx: HookStopContext = {},
+): Promise<void> {
+  try {
+    await doRunHookPostToolUse(options, ctx);
+  } catch {
+    // Intentionally silent: a tool's result must never be held up by this hook.
+  }
+}
+
+/**
+ * Remind a Claude Code session beside the result of a tool it called, when that
+ * call made it owe something. A subagent's calls are its own: what it is told
+ * reaches nobody who records, so its hook says nothing.
+ */
+export async function doRunHookPostToolUse(
+  options: HookPostToolUseOptions,
+  ctx: HookStopContext,
+): Promise<void> {
+  const readTranscript = ctx.readTranscript ?? readTranscriptBounded;
+  const write = ctx.write ?? ((text) => writeHookOutput(text, ctx.stdout));
+
+  const fields = await readHookPayload(ctx.readStdin ?? defaultReadStdin);
+  if (fields === null) return;
+  if (typeof fields.agent_id === "string" && fields.agent_id.length > 0) return;
+  // Before any file is read: most calls that run this hook owe nothing.
+  const call = toolCallOf(fields);
+  if (call === null || !isReminderToolCall(call)) return;
+  if (options.shipBy !== undefined && call.name === "Bash") {
+    if (shipProgramOf(call) !== options.shipBy) return;
+  }
+  const transcriptPath = typeof fields.transcript_path === "string" ? fields.transcript_path : "";
+  if (transcriptPath.length === 0) return;
+
+  let transcript: string;
+  try {
+    transcript = await readTranscript(transcriptPath);
+  } catch {
+    return;
+  }
+  const records = parseTranscript(transcript);
+  // Codex is reminded with the next message; this hook is not registered there.
+  if (isCodexRollout(records)) return;
+
+  const evaluation = evaluateClaudeReminder({
+    records,
+    call,
+    ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
   });
-  write(`${payloadJson}\n`);
+  const text = claudeContext(CLAUDE_TOOL_REMINDER_LEAD, owedParts(null, evaluation, options));
+  if (text === null || (await claudeWorkspaceOf(fields, ctx)) === null) return;
+  write(contextOutput("PostToolUse", text));
+}
+
+/**
+ * The finished call a PostToolUse payload is about, or `null` when it does not
+ * say which: without the id, the call could be counted twice, once from here and
+ * once from the transcript.
+ */
+function toolCallOf(fields: Record<string, unknown>): ClaudeToolCall | null {
+  if (typeof fields.tool_name !== "string" || typeof fields.tool_use_id !== "string") return null;
+  const input = isPlainObject(fields.tool_input) ? fields.tool_input : {};
+  const response = isPlainObject(fields.tool_response) ? fields.tool_response : {};
+  const answers = [response.answers, input.answers].find(isPlainObject);
+  return {
+    id: fields.tool_use_id,
+    name: fields.tool_name,
+    input,
+    ...(fields.tool_name === "AskUserQuestion" && answers !== undefined ? { answers } : {}),
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Where a payload's `cwd` resolves, as a command run there resolves it, or `null`. */
+async function rootFromPayload(
+  fields: Record<string, unknown>,
+  portfolioConfigPath: string,
+): Promise<string | null> {
+  const cwd = typeof fields.cwd === "string" ? fields.cwd : "";
+  if (cwd.length === 0) return null;
+  try {
+    return await resolveBasouRootForCommand(cwd, "hook stop", { portfolioConfigPath, quiet: true });
+  } catch {
+    return null;
+  }
+}
+
+/** The registered workspace a payload's `cwd` is in, or `null`. */
+async function registeredRootFromPayload(
+  fields: Record<string, unknown>,
+  portfolioConfigPath: string | undefined,
+): Promise<string | null> {
+  const configPath = portfolioConfigPath ?? defaultPortfolioConfigPath();
+  const root = await rootFromPayload(fields, configPath);
+  return root !== null && (await isRegisteredWorkspace(root, configPath)) ? root : null;
+}
+
+function claudeWorkspaceOf(
+  fields: Record<string, unknown>,
+  ctx: HookStopContext,
+): Promise<{ language: ViewLanguage } | null> {
+  return (ctx.claudeWorkspace ?? claudeWorkspaceFromPayload)(fields, ctx.portfolioConfigPath);
+}
+
+/**
+ * The production {@link HookStopContext.claudeWorkspace}: the workspace `basou
+ * note` would record in, run where the session is. Claude Code runs the hooks in
+ * every directory, and where there is no workspace the commands a reminder asks
+ * for only fail. It need not be registered, since those commands do not ask for
+ * that; what it says of its language is read only when it is.
+ */
+async function claudeWorkspaceFromPayload(
+  fields: Record<string, unknown>,
+  portfolioConfigPath: string | undefined,
+): Promise<{ language: ViewLanguage } | null> {
+  const configPath = portfolioConfigPath ?? defaultPortfolioConfigPath();
+  const root = await rootFromPayload(fields, configPath);
+  if (root === null) return null;
+  const paths = basouPaths(root);
+  try {
+    await assertBasouRootSafe(paths.root);
+    // A `.basou/` alone is no workspace: `~/.basou/` holds the registry.
+    await readManifest(paths);
+  } catch {
+    return null;
+  }
+  if (!(await isRegisteredWorkspace(root, configPath))) return { language: "en" };
+  return { language: await resolveViewLanguageFromPaths(paths).catch(() => "en" as const) };
 }
 
 /** See {@link HookStopContext.codexSession}. */
@@ -953,19 +1282,8 @@ async function codexSessionFromPayload(
   portfolioConfigPath: string | undefined,
   observedSince?: string,
 ): ReturnType<CodexStopSession> {
-  const cwd = typeof fields.cwd === "string" ? fields.cwd : "";
-  if (cwd.length === 0) return null;
-  const configPath = portfolioConfigPath ?? defaultPortfolioConfigPath();
-  let root: string;
-  try {
-    root = await resolveBasouRootForCommand(cwd, "hook stop", {
-      portfolioConfigPath: configPath,
-      quiet: true,
-    });
-  } catch {
-    return null;
-  }
-  if (!(await isRegisteredWorkspace(root, configPath))) return null;
+  const root = await registeredRootFromPayload(fields, portfolioConfigPath);
+  if (root === null) return null;
   const paths = basouPaths(root);
   const language = await resolveViewLanguageFromPaths(paths);
   const externalId = typeof fields.session_id === "string" ? fields.session_id : "";
@@ -1000,8 +1318,8 @@ async function codexSessionFromPayload(
  * mid-session never reaches the session it was meant to correct: the agent goes
  * on obeying the text it read at start. That is not disobedience, and no
  * SessionStart hook can fix it — it fires at the one moment the copy is already
- * fresh. What reaches a session still running is the Stop hook, and in Codex the
- * UserPromptSubmit hook, so the delivery rides those.
+ * fresh. What reaches a session still running is the UserPromptSubmit hook, and a
+ * Stop hook in a form that speaks to the agent, so the delivery rides those.
  *
  * What is delivered is the protocol TEXT, not a pointer to it: basou cannot
  * observe whether an agent re-read a file, so a "go re-read this" notice would
@@ -1677,20 +1995,27 @@ export async function doRunHookInstall(
 ): Promise<void> {
   const settingsPath = options.settings ?? DEFAULT_CLAUDE_SETTINGS_PATH;
   const cliEntry = (ctx.resolveCliEntry ?? resolveCliEntry)();
-  const command = buildStopHookCommand({
-    cliEntry,
-    ...(options.block === true ? { block: true } : {}),
+  const gates = {
     ...(options.requireReview === true ? { requireReview: true } : {}),
     ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
+  };
+  const block = options.block === true;
+  const command = buildStopHookCommand({
+    cliEntry,
+    ...(block ? { block: true } : { notice: true }),
+    ...gates,
   });
-  const mode = describeHookMode({
-    block: options.block === true,
-    review: options.requireReview === true,
-  });
+  const mode = describeHookMode(block ? "block" : "notice", options.requireReview === true);
 
   await assertNotSymlink(settingsPath);
   const { raw, parsed } = await readSettings(settingsPath);
+  const before = registeredClaudeHooks(parsed);
   const stop = upsertStopHook(parsed, command);
+  // A Stop hook that holds the turn asks for everything itself; beside the two
+  // that do not, the agent would be asked twice.
+  const reminders = block
+    ? removeClaudeReminderHooks(stop.settings)
+    : upsertClaudeReminderHooks(stop.settings, { cliEntry, ...gates });
 
   // The SessionStart half is new; a settings file it cannot read (a
   // `hooks.SessionStart` that is not a list) must not cost the operator the
@@ -1701,16 +2026,16 @@ export async function doRunHookInstall(
   } else {
     try {
       const upsert = upsertClaudeSessionStartHook(
-        stop.settings,
+        reminders.settings,
         buildSessionStartHookCommand({ cliEntry }),
       );
       sessionStart = { kind: "done", action: upsert.action, settings: upsert.settings };
     } catch (error: unknown) {
-      if (!isClaudeSessionStartMalformed(stop.settings)) throw error;
+      if (!isClaudeSessionStartMalformed(reminders.settings)) throw error;
       sessionStart = { kind: "malformed" };
     }
   }
-  const settings = sessionStart.kind === "done" ? sessionStart.settings : stop.settings;
+  const settings = sessionStart.kind === "done" ? sessionStart.settings : reminders.settings;
 
   // Write only when a hook actually changed. Comparing the whole file text
   // instead would rewrite a file whose hooks are already right but whose
@@ -1718,12 +2043,16 @@ export async function doRunHookInstall(
   // the Codex install.
   const changed =
     stop.action !== "unchanged" ||
+    (reminders.action !== "unchanged" && reminders.action !== "absent") ||
     (sessionStart.kind === "done" && sessionStart.action !== "unchanged");
   const dryRun = options.dryRun === true;
 
+  const install = `basou hook install${block ? " --block" : ""}`;
   const lines = [
     describeStopInstall(stop.action, mode, dryRun),
-    describeSessionStartInstall(sessionStart, dryRun),
+    ...describeReminderInstall(reminders.action, dryRun),
+    ...describeDroppedGates(before, options, install),
+    describeSessionStartInstall(sessionStart, dryRun, installAgain(install, options)),
     ...describeSessionStartLeftovers(settings),
   ];
 
@@ -1737,13 +2066,109 @@ export async function doRunHookInstall(
   const recheck = await readSettings(settingsPath);
   if (recheck.raw !== raw) {
     throw new Error(
-      "The settings.json changed during install; aborting so a concurrent edit is not overwritten. Re-run 'basou hook install'.",
+      `The settings.json changed during install; aborting so a concurrent edit is not overwritten. Re-run '${installAgain(install, options)}'.`,
     );
   }
 
   await backupSettingsOnce(settingsPath, raw);
   await writeFileDurable(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
   for (const line of lines) console.log(line);
+}
+
+/** basou's hooks that remind, as one tool's hooks file registers them. */
+type RegisteredReminders = {
+  /** Every command, the Stop hooks first. */
+  commands: ReadonlyArray<string>;
+  /** The Stop hook `basou hook status` reports, or `null` when there is none. */
+  stop: string | null;
+};
+
+/** The gates hooks ask for, as an install takes them. */
+type GateFlags = { review: ReadonlyArray<string>; minEdits: ReadonlyArray<string> };
+
+function registeredClaudeHooks(settings: unknown): RegisteredReminders {
+  const { toolUse, prompt } = findClaudeReminderHooks(settings);
+  return {
+    commands: [...findBasouStopHookCommands(settings), toolUse, prompt].filter(
+      (command) => command !== null,
+    ),
+    stop: claudeStopHookOf(settings),
+  };
+}
+
+/**
+ * The gates registered hooks were installed with. Of several thresholds it is
+ * the one of the Stop hook that speaks to the agent, where there is one: what
+ * that hook does is what would change under another.
+ */
+function gateFlagsOf({ commands, stop }: RegisteredReminders): GateFlags {
+  const speaks = stop !== null && stopHookForm(stop) !== "notice";
+  const edits = (speaks ? [stop] : commands).flatMap(
+    (command) => / --min-edits (\d+)\b/.exec(command)?.[1] ?? [],
+  );
+  return {
+    review: commands.some((command) => / --require-review\b/.test(command))
+      ? ["--require-review"]
+      : [],
+    minEdits: edits.slice(0, 1).map((count) => `--min-edits ${count}`),
+  };
+}
+
+/**
+ * The install command that brings the registered hooks up to date and keeps the
+ * form and the gates they have: run without them, an install drops them.
+ */
+function claudeInstallCommand(registered: RegisteredReminders): string {
+  const { review, minEdits } = gateFlagsOf(registered);
+  const holds = registered.stop !== null && stopHookForm(registered.stop) === "block";
+  return ["basou hook install", ...(holds ? ["--block"] : []), ...review, ...minEdits].join(" ");
+}
+
+function registeredCodexHooks(hooksFile: unknown): RegisteredReminders {
+  const prompt = findBasouCodexPromptHook(hooksFile);
+  return {
+    commands: [...findBasouCodexStopHooks(hooksFile), ...(prompt === null ? [] : [prompt])].map(
+      (hook) => hook.command,
+    ),
+    stop: codexStopHookOf(hooksFile)?.command ?? null,
+  };
+}
+
+/** {@link claudeInstallCommand} for Codex, where no form that is installed holds a turn. */
+function codexStopInstallCommand(hooksFile: unknown): string {
+  const { review, minEdits } = gateFlagsOf(registeredCodexHooks(hooksFile));
+  return ["basou hook install codex --stop", ...review, ...minEdits].join(" ");
+}
+
+/** `install` with the options this run was given, and the gates to `keep` besides. */
+function installAgain(
+  install: string,
+  options: HookInstallOptions,
+  keep: GateFlags = { review: [], minEdits: [] },
+): string {
+  return [
+    install,
+    ...(options.requireReview === true ? ["--require-review"] : keep.review),
+    ...(options.minEdits !== undefined ? [`--min-edits ${options.minEdits}`] : keep.minEdits),
+    ...(options.noSessionStart === true ? ["--no-session-start"] : []),
+  ].join(" ");
+}
+
+/** The gates an install took away because it was not told to keep them, if any. */
+function describeDroppedGates(
+  before: RegisteredReminders,
+  options: HookInstallOptions,
+  install: string,
+): string[] {
+  const had = gateFlagsOf(before);
+  const dropped = [
+    ...(options.requireReview === true ? [] : had.review),
+    ...(options.minEdits !== undefined ? [] : had.minEdits),
+  ];
+  if (dropped.length === 0) return [];
+  return [
+    `note: the hooks registered before had ${dropped.join(" and ")}, which this install was not given. Run '${installAgain(install, options, had)}' to have that too.`,
+  ];
 }
 
 type SessionStartInstallOutcome =
@@ -1769,18 +2194,48 @@ function describeStopInstall(
   return `${action === "installed" ? "Installed" : "Updated"} the basou Stop hook (${mode}).`;
 }
 
+/** The two hooks that remind the agent, as an install left them. */
+function describeReminderInstall(
+  action: "installed" | "updated" | "unchanged" | "removed" | "absent",
+  dryRun: boolean,
+): string[] {
+  const hooks = "the basou PostToolUse and UserPromptSubmit hooks";
+  const does =
+    "the agent is reminded while it works, and with your next message when it recorded nothing";
+  switch (action) {
+    case "absent":
+      return [];
+    case "removed":
+      return [
+        `${dryRun ? "[dry-run] Would remove" : "Removed"} ${hooks}: a Stop hook that holds the turn reminds the agent by itself.`,
+      ];
+    case "unchanged":
+      return [
+        "The basou PostToolUse and UserPromptSubmit hooks are already registered; no change.",
+      ];
+    case "installed":
+      return [`${dryRun ? "[dry-run] Would install" : "Installed"} ${hooks}: ${does}.`];
+    case "updated":
+      return [`${dryRun ? "[dry-run] Would update" : "Updated"} ${hooks}.`];
+  }
+}
+
 /**
  * The SessionStart half of an install, in words that say what the hook is FOR
  * when it is new -- the position at session start, and the git baseline
  * without which the session's shell edits are invisible -- and every way the
  * replacement for a hand-registered `basou orient` behaves differently.
  */
-function describeSessionStartInstall(outcome: SessionStartInstallOutcome, dryRun: boolean): string {
+function describeSessionStartInstall(
+  outcome: SessionStartInstallOutcome,
+  dryRun: boolean,
+  again: string,
+): string {
   if (outcome.kind === "skipped") {
     return "The SessionStart hook was left as it is (--no-session-start).";
   }
   if (outcome.kind === "malformed") {
-    return "The basou SessionStart hook was NOT installed: 'hooks.SessionStart' in settings.json is not a list of hook groups. Fix it and re-run 'basou hook install'.";
+    return `The basou SessionStart hook was NOT installed: 'hooks.SessionStart' in settings.json is not a list of hook groups. Fix it and re-run '${again}'.`;
   }
   const action = outcome.action;
   if (action === "unchanged") {
@@ -1843,14 +2298,18 @@ export async function doRunHookUninstall(options: HookInstallOptions): Promise<v
     return;
   }
   const stop = removeStopHook(parsed);
-  const sessionStart = removeClaudeSessionStartHook(stop.settings);
-  if (stop.action === "absent" && sessionStart.action === "absent") {
-    console.log("No basou Stop hook or SessionStart hook found; nothing removed.");
+  const registered = findClaudeReminderHooks(stop.settings);
+  const reminders = removeClaudeReminderHooks(stop.settings);
+  const sessionStart = removeClaudeSessionStartHook(reminders.settings);
+  if ([stop, reminders, sessionStart].every((removal) => removal.action === "absent")) {
+    console.log("No basou hook found in settings.json; nothing removed.");
     return;
   }
   const newBody = `${JSON.stringify(sessionStart.settings, null, 2)}\n`;
   const removedNames = [
     ...(stop.action === "removed" ? ["Stop hook"] : []),
+    ...(registered.toolUse !== null ? ["PostToolUse hook"] : []),
+    ...(registered.prompt !== null ? ["UserPromptSubmit hook"] : []),
     ...(sessionStart.action === "removed" ? ["SessionStart hook"] : []),
   ];
 
@@ -1876,19 +2335,45 @@ export async function doRunHookUninstall(options: HookInstallOptions): Promise<v
 }
 
 /**
- * Whether basou's Stop hook is registered in the Claude settings file, read as
- * `basou hook status` reads it. Throws when the file cannot be read or is not
- * valid JSON, so a caller that must not fail says it could not tell.
+ * Which of basou's hooks hands a running Claude Code session a protocol update,
+ * read as `basou hook status` reads them: the UserPromptSubmit hook, a Stop hook
+ * in a form that speaks to the agent, or `null` when neither is registered. With
+ * it, the install command that keeps what the registered hooks ask for.
+ * Throws when the file cannot be read or is not valid JSON, so a caller that
+ * must not fail says it could not tell.
  */
-export async function isClaudeStopHookRegistered(
+export async function readClaudeUpdateHook(
   settingsPath: string = DEFAULT_CLAUDE_SETTINGS_PATH,
-): Promise<boolean> {
+): Promise<{ hook: "UserPromptSubmit" | "Stop" | null; install: string }> {
   const { parsed } = await readSettings(settingsPath);
-  return findBasouStopHookCommand(parsed) !== null;
+  const install = claudeInstallCommand(registeredClaudeHooks(parsed));
+  if (findClaudeReminderHooks(parsed).prompt !== null) return { hook: "UserPromptSubmit", install };
+  const stop = claudeStopHookOf(parsed);
+  return { hook: stop !== null && stopHookForm(stop) !== "notice" ? "Stop" : null, install };
+}
+
+/**
+ * The basou Stop hook that decides what a Claude Code session sees. Each one
+ * registered runs, so among several (an install leaves one) it is the one that
+ * holds the turn, and then one that speaks to the agent.
+ */
+function claudeStopHookOf(settings: unknown): string | null {
+  const stops = findBasouStopHookCommands(settings);
+  for (const form of ["block", "bare"]) {
+    const stop = stops.find((command) => stopHookForm(command) === form);
+    if (stop !== undefined) return stop;
+  }
+  return stops[0] ?? null;
 }
 
 /** Whether one of basou's Codex hooks is registered, and what Codex makes of it. */
-export type CodexHookState = { registered: false } | { registered: true; trust: CodexHookTrust };
+export type CodexHookState =
+  | {
+      registered: false;
+      /** What registers it, keeping the gates of the hooks that are there. */
+      install: string;
+    }
+  | { registered: true; trust: CodexHookTrust };
 
 /**
  * Whether basou's UserPromptSubmit hook, the one that hands a Codex session what
@@ -1903,7 +2388,7 @@ export async function readCodexPromptHookState(
 ): Promise<CodexHookState> {
   const { parsed } = await readHooksFile(hooksPath);
   const prompt = findBasouCodexPromptHook(parsed);
-  if (prompt === null) return { registered: false };
+  if (prompt === null) return { registered: false, install: codexStopInstallCommand(parsed) };
   return {
     registered: true,
     trust: await codexHookTrustFor(hooksPath, prompt, configPath, "user_prompt_submit"),
@@ -1921,7 +2406,9 @@ export async function readCodexBlockingStopHookState(
 ): Promise<CodexHookState> {
   const { parsed } = await readHooksFile(hooksPath);
   const stop = codexStopHookOf(parsed);
-  if (stop === null || codexStopHookForm(stop.command) !== "block") return { registered: false };
+  if (stop === null || stopHookForm(stop.command) !== "block") {
+    return { registered: false, install: codexStopInstallCommand(parsed) };
+  }
   return { registered: true, trust: await codexHookTrustFor(hooksPath, stop, configPath, "stop") };
 }
 
@@ -1937,18 +2424,62 @@ export async function runHookStatus(options: RawHookInstallOptions): Promise<voi
 export async function doRunHookStatus(options: HookInstallOptions): Promise<void> {
   const settingsPath = options.settings ?? DEFAULT_CLAUDE_SETTINGS_PATH;
   const { parsed } = await readSettings(settingsPath);
-  const command = findBasouStopHookCommand(parsed);
-  if (command === null) {
-    console.log("basou Stop hook: not registered. Run 'basou hook install' to register it.");
+  const command = claudeStopHookOf(parsed);
+  const form = command === null ? null : stopHookForm(command);
+  const install = claudeInstallCommand(registeredClaudeHooks(parsed));
+  if (command === null || form === null) {
+    console.log(`basou Stop hook: not registered. Run '${install}' to register it.`);
   } else {
-    const mode = describeHookMode({
-      block: / --block\b/.test(command),
-      review: / --require-review\b/.test(command),
-    });
-    console.log(`basou Stop hook: registered, ${mode}.`);
+    console.log(
+      `basou Stop hook: registered, ${describeHookMode(form, / --require-review\b/.test(command))}.`,
+    );
+    if (form === "bare") {
+      console.log(
+        `In this form the agent writes one more message after its answer. Run '${install}' to be reminded without that.`,
+      );
+    }
+    const count = findBasouStopHookCommands(parsed).length;
+    if (count > 1) {
+      console.log(
+        `${count} basou Stop hooks are registered there, and Claude Code runs each. '${install}' leaves one.`,
+      );
+    }
     await reportHookEntryBuild(command);
   }
-  reportSessionStartStatus(parsed);
+  reportReminderStatus(form, findClaudeReminderHooks(parsed), install);
+  reportSessionStartStatus(parsed, install);
+}
+
+/**
+ * The two hooks that remind the agent. Beside a Stop hook that speaks to the
+ * agent itself they are not missing; beside the notice they are, since it says
+ * that the next message brings the reminder.
+ */
+function reportReminderStatus(
+  stop: StopHookForm | null,
+  reminders: { toolUse: string | null; prompt: string | null },
+  install: string,
+): void {
+  const parts = [
+    { name: "PostToolUse", command: reminders.toolUse, does: "reminds the agent while it works" },
+    {
+      name: "UserPromptSubmit",
+      command: reminders.prompt,
+      does: "reminds the agent with your next message when it recorded nothing",
+    },
+  ];
+  for (const { name, command, does } of parts) {
+    if (command !== null) {
+      const gates = describeHookGates(/ --require-review\b/.test(command));
+      console.log(`basou ${name} hook: registered, ${does} (${gates}).`);
+    } else if (stop === "block" || stop === "bare") {
+      console.log(`basou ${name} hook: not registered; the Stop hook reminds the agent instead.`);
+    } else {
+      console.log(
+        `basou ${name} hook: not registered. Run '${install}' to register it: it ${does}.`,
+      );
+    }
+  }
 }
 
 /**
@@ -1957,7 +2488,7 @@ export async function doRunHookStatus(options: HookInstallOptions): Promise<void
  * with no baseline it records nothing about the files a session changes
  * through the shell — so each state says what it means, not only what it is.
  */
-function reportSessionStartStatus(parsed: unknown): void {
+function reportSessionStartStatus(parsed: unknown, install: string): void {
   if (isClaudeSessionStartMalformed(parsed)) {
     console.log(
       "basou SessionStart hook: cannot tell -- 'hooks.SessionStart' in settings.json is not a list of hook groups.",
@@ -1973,13 +2504,13 @@ function reportSessionStartStatus(parsed: unknown): void {
   }
   for (const hook of own.filter((o) => o.kind === "orient")) {
     console.log(
-      `basou SessionStart hook: 'basou orient' registered by hand, fires ${describeFiring(hook.matcher)}. It delivers the position but records no git baseline, so the files a session changes through the shell are not observed; 'basou hook install' replaces it with 'basou hook session-start'.`,
+      `basou SessionStart hook: 'basou orient' registered by hand, fires ${describeFiring(hook.matcher)}. It delivers the position but records no git baseline, so the files a session changes through the shell are not observed; '${install}' replaces it with 'basou hook session-start'.`,
     );
   }
   if (own.length === 0) {
     if (others.length === 0) {
       console.log(
-        "basou SessionStart hook: not registered. Sessions get no position at start, and the files a session changes through the shell are not observed. Run 'basou hook install' to register it.",
+        `basou SessionStart hook: not registered. Sessions get no position at start, and the files a session changes through the shell are not observed. Run '${install}' to register it.`,
       );
     }
     for (const other of others) {
@@ -2140,14 +2671,26 @@ function extractHookEntryPath(command: string): string | undefined {
   return entry === undefined || entry === "" ? undefined : entry;
 }
 
+/** Which form of `basou hook stop` a command registers; `bare` has neither flag. */
+type StopHookForm = "block" | "notice" | "bare";
+
+function stopHookForm(command: string): StopHookForm {
+  if (/ --block\b/.test(command)) return "block";
+  return / --notice\b/.test(command) ? "notice" : "bare";
+}
+
 /**
- * Human-readable description of an installed Stop hook's tiers: the enforcement
- * dimension (advisory vs blocking, from `--block`) and which gates are active
- * (capture is always on; review is added by `--require-review`).
+ * Human-readable description of an installed Claude Code Stop hook: its form,
+ * and which gates are active (capture is always on; review is added by
+ * `--require-review`).
  */
-function describeHookMode(tiers: { block: boolean; review: boolean }): string {
-  const enforcement = tiers.block ? "blocking (opt-in enforcement)" : "advisory (non-blocking)";
-  return `${enforcement}, ${describeHookGates(tiers.review)}`;
+function describeHookMode(form: StopHookForm, review: boolean): string {
+  const does: Record<StopHookForm, string> = {
+    block: "blocking (opt-in enforcement)",
+    notice: "shows you one line and holds no turn",
+    bare: "advisory (hands the agent a message when its turn ends)",
+  };
+  return `${does[form]}, ${describeHookGates(review)}`;
 }
 
 /** Which reminders a hook gives: capture always, review when opted in. */
@@ -2222,14 +2765,8 @@ const CODEX_TRUST_NOTE =
   "Codex reviews a new or changed hook once before running it: start `codex` in a terminal and trust it when asked (desktop app: Settings -> Hooks). Until then the hook is skipped silently.";
 
 /** What `status` says about a Codex Stop hook that basou 1.8 or 1.9 registered. */
-const CODEX_BLOCKING_NOTE =
-  "A held turn ends in one more message, and the Codex desktop app shows that message in place of the answer you asked for. 'basou hook install codex --stop' registers the form that does not hold the turn.";
-
-/** Which form of `basou hook stop` a command registers; `bare` has neither flag. */
-function codexStopHookForm(command: string): "block" | "notice" | "bare" {
-  if (/ --block\b/.test(command)) return "block";
-  return / --notice\b/.test(command) ? "notice" : "bare";
-}
+const CODEX_BLOCKING_NOTE = (install: string): string =>
+  `A held turn ends in one more message, and the Codex desktop app shows that message in place of the answer you asked for. '${install}' registers the form that does not hold the turn.`;
 
 /**
  * The basou Stop hook that decides what a Codex session sees. Codex runs every
@@ -2238,7 +2775,7 @@ function codexStopHookForm(command: string): "block" | "notice" | "bare" {
  */
 function codexStopHookOf(hooksFile: unknown): SessionStartHookLocation | null {
   const stops = findBasouCodexStopHooks(hooksFile);
-  return stops.find((stop) => codexStopHookForm(stop.command) === "block") ?? stops[0] ?? null;
+  return stops.find((stop) => stopHookForm(stop.command) === "block") ?? stops[0] ?? null;
 }
 
 /** What `status` says each form does in a Codex session. */
@@ -2308,6 +2845,9 @@ export async function doRunCodexHookInstall(
     parts.push({ name: "Stop hook", action: stop.action, mode });
     parts.push({ name: "UserPromptSubmit hook", action: prompt.action, mode });
   }
+  const install = `basou hook install codex${stop === null ? "" : " --stop"}`;
+  const dropped =
+    stop === null ? [] : describeDroppedGates(registeredCodexHooks(parsed), options, install);
 
   // `unchanged` means the installed handler already carries the canonical
   // fields — Codex's trust hash is unaffected — so nothing is written even when
@@ -2321,18 +2861,20 @@ export async function doRunCodexHookInstall(
   }
   if (options.dryRun === true) {
     for (const part of parts) console.log(describeCodexInstallPart(part, "dry-run", hooksPath));
+    for (const line of dropped) console.log(line);
     return;
   }
 
   const recheck = await readHooksFile(hooksPath);
   if (recheck.raw !== raw) {
     throw new Error(
-      "The hooks.json changed during install; aborting so a concurrent edit is not overwritten. Re-run 'basou hook install codex'.",
+      `The hooks.json changed during install; aborting so a concurrent edit is not overwritten. Re-run '${stop === null ? install : installAgain(install, options)}'.`,
     );
   }
   await backupSettingsOnce(hooksPath, raw);
   await writeFileDurable(hooksPath, newBody);
   for (const part of parts) console.log(describeCodexInstallPart(part, "written", hooksPath));
+  for (const line of dropped) console.log(line);
   await reportCodexHookState(hooksPath, hooksFile, options);
 }
 
@@ -2494,20 +3036,21 @@ export async function doRunCodexHookStatus(options: HookInstallOptions): Promise
       "basou Codex Stop hook and UserPromptSubmit hook: not registered (optional). 'basou hook install codex --stop' registers them, to remind a Codex session to record its decisions and next step.",
     );
   } else {
+    const install = codexStopInstallCommand(parsed);
     const describe = (name: string, command: string | undefined, does: string): string =>
       command === undefined
-        ? `basou Codex ${name}: not registered. 'basou hook install codex --stop' registers it.`
+        ? `basou Codex ${name}: not registered. '${install}' registers it.`
         : `basou Codex ${name}: registered in ${hooksPath}, ${describeHookGates(/ --require-review\b/.test(command))}; ${does}, only in workspaces registered in ~/.basou/portfolio.yaml.`;
-    const form = codexStopHookForm(stop?.command ?? "");
+    const form = stopHookForm(stop?.command ?? "");
     console.log(describe("Stop hook", stop?.command, CODEX_STOP_HOOK_DOES[form]));
-    if (form === "block") console.log(CODEX_BLOCKING_NOTE);
+    if (form === "block") console.log(CODEX_BLOCKING_NOTE(install));
     if (stop !== null && form === "bare") {
-      console.log("'basou hook install codex --stop' registers it with --notice.");
+      console.log(`'${install}' registers it with --notice.`);
     }
     const count = findBasouCodexStopHooks(parsed).length;
     if (count > 1) {
       console.log(
-        `${count} basou Stop hooks are registered there, and Codex runs each. 'basou hook install codex --stop' leaves one.`,
+        `${count} basou Stop hooks are registered there, and Codex runs each. '${install}' leaves one.`,
       );
     }
     console.log(
