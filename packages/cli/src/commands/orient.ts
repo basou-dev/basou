@@ -30,6 +30,7 @@ import {
 import { loadHostsConfig } from "../lib/hosts-config.js";
 import { countRecentNearWorkspaces } from "../lib/portfolio-coverage.js";
 import { probeStaleness, refreshAll } from "../lib/provenance-actions.js";
+import { countUnconfirmedPushes } from "../lib/push-destinations.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import type { ImportContext } from "./import.js";
 
@@ -277,6 +278,7 @@ export async function renderOrientationForRoot(
     staleness,
     nearbyUncaptured,
     board: await glanceDefaultBoard(repositoryRoot, paths),
+    unconfirmedPushes: await countUnconfirmedPushes(repositoryRoot, paths),
     verbose: options.verbose === true,
     federatedRoots,
     onWarning: (w, sid) => printReplayWarning(w, sid),

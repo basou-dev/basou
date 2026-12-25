@@ -21,6 +21,7 @@ import {
 import { glanceDefaultBoard } from "./board-glance.js";
 import { type RolloutCounts, rolloutCountsFromJson } from "./codex-rollouts.js";
 import { rememberWrittenPosition } from "./foreign-workspace-warn.js";
+import { countUnconfirmedPushes } from "./push-destinations.js";
 
 /**
  * Shared provenance actions reused by both `basou refresh` (one-shot CLI) and
@@ -329,6 +330,7 @@ export async function regenerateOrientation(
     paths,
     nowIso,
     board: await glanceDefaultBoard(dirname(paths.root), paths),
+    unconfirmedPushes: await countUnconfirmedPushes(dirname(paths.root), paths),
     ...callbacks,
   });
   await writeMarkdownFile(paths.files.orientation, `${result.body}\n`);

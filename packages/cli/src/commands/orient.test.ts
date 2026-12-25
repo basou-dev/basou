@@ -8,6 +8,7 @@ import {
   createManifest,
   ensureBasouDirectory,
   GENERATED_START,
+  type RepoEntry,
   readManifest,
   viewStrings,
   writeManifest,
@@ -699,6 +700,83 @@ describe("the progress-board line, wherever the position is written", () => {
     captureStdout();
     await doRunOrient({}, { ...ctxFor(repo), portfolioConfigPath: portfolio });
     expect(joinCalls(err)).toBe("");
+  });
+});
+
+describe("the line on repos that may push elsewhere, wherever the position is written", () => {
+  async function declaring(...repos: RepoEntry[]): Promise<string> {
+    const repo = await setupInitedRepo();
+    const manifest = createManifest({
+      workspaceName: "fixture-ws",
+      now: FIXED_DATE,
+      workspaceId: FIXED_WS_ID,
+    });
+    await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+    await execFileAsync("git", ["remote", "add", "origin", "git@github.com:me/plan.git"], {
+      cwd: repo,
+    });
+    return repo;
+  }
+  const line = (n: number) => viewStrings("en").orientation.unconfirmedPushes(n);
+
+  it("counts a repo git fails on, which may push elsewhere", async () => {
+    const repo = await declaring({ path: ".", push_to: "github.com/me" });
+    const broken = join(repo, "broken");
+    await mkdir(broken);
+    await execFileAsync("git", ["init", "-q"], { cwd: broken });
+    await writeFile(join(broken, ".git", "config"), "[broken\n");
+    const manifest = await readManifest(basouPaths(repo));
+    for (const [entry, count] of [
+      [{ path: "broken", push_to: "github.com/me" }, 1],
+      [{ path: "broken" }, 0],
+    ] as const) {
+      const repos = [{ path: ".", push_to: "github.com/me" }, entry];
+      await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+      const out = captureStdout();
+      await doRunOrient({}, ctxFor(repo));
+      expect(joinCalls(out).split("\n").includes(line(1))).toBe(count === 1);
+      out.mockRestore();
+    }
+  });
+
+  it("counts a drift and a push_to basou cannot read, and names neither", async () => {
+    const repo = await declaring(
+      { path: ".", push_to: "github.com/other" },
+      { path: "../gone-a", push_to: "https://github.com/other" },
+      { path: "../gone-b", push_to: "github.com/other" },
+      { path: "../gone-c" },
+    );
+    const out = captureStdout();
+    const err = captureStderr();
+    await doRunOrient({}, ctxFor(repo));
+    expect(joinCalls(out).split("\n")).toContain(line(2));
+    expect(joinCalls(out)).not.toContain("github.com");
+    expect(joinCalls(err)).toBe("");
+    const file = basouPaths(repo).files.orientation;
+    await rm(file);
+    await regenerateOrientation(basouPaths(repo), FIXED_DATE.toISOString());
+    expect((await readFile(file, "utf8")).split("\n")).toContain(line(2));
+  });
+
+  for (const [name, entry] of [
+    ["they agree", { path: ".", push_to: "github.com/me" }],
+    ["nothing is declared", { path: "." }],
+  ] as const) {
+    it(`says nothing when ${name}`, async () => {
+      const repo = await declaring(entry);
+      const out = captureStdout();
+      await doRunOrient({}, ctxFor(repo));
+      expect(joinCalls(out)).toContain("## Where you are now");
+      expect(joinCalls(out)).not.toContain("push_to");
+    });
+  }
+
+  it("reaches the session through the hook, past a workspace named like one of its words", async () => {
+    const repo = await declaring({ path: ".", push_to: "github.com/other" });
+    const portfolio = join(repo, "portfolio.yaml");
+    await writeFile(portfolio, `workspaces:\n  - path: ${repo}\n  - path: /elsewhere/manifest\n`);
+    const { body } = await renderRegisteredWorkspacePosition(repo, portfolio);
+    expect(body.split("\n")).toContain(line(1));
   });
 });
 

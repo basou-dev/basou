@@ -70,7 +70,12 @@ Conventions on this page:
   under a `.basou/` directory, and, unless `--not-private` is given, refuses
   a `records/` unless the innermost of the manifest's repos that holds it is
   declared private: a repo nested in a private one decides by its own
-  visibility.
+  visibility. From `1.12.0`, unless `--not-private` is given, it refuses too
+  while that repo declares `push_to` and is not known to push there: a plain
+  `git push` goes somewhere else, `push_to` is not of the form basou reads, or
+  git failed ([schemas §4.3](schemas.md#43-where-a-repository-is-pushed-push_to)).
+  A repo with no remote passes, and one without `push_to` is judged by its
+  visibility alone.
 - A record's file name is a ULID whose time is the record's `recorded_at`,
   with `.json`. Any other file in `records/` is passed over. The previous
   record is the last by name. A record written before basou 0.70.1 has a

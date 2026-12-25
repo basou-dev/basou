@@ -26,6 +26,8 @@ import {
   basouPaths,
   classifyRetrofit,
   createManifest,
+  displayPath,
+  displayText,
   type ExistingViewLink,
   ensureBasouDirectory,
   GENERATED_END,
@@ -36,10 +38,12 @@ import {
   type InstructionSymlinkState,
   instructionMode,
   isGitNotFound,
+  isPushDeclaration,
   type Manifest,
   type PresetAction,
   type PresetMarkerKind,
   type PresetPlanSummary,
+  type PushDestinationSummary,
   parseMarkers,
   pathBasename,
   planArchive,
@@ -54,6 +58,8 @@ import {
   type RepoInstructions,
   type RepoPresetFacts,
   type RepoPresetPlan,
+  type RepoPushStatus,
+  type RepoPushVerdict,
   type RepoSymlinkFacts,
   type RepoSymlinkPlan,
   type RepoWiringFacts,
@@ -73,6 +79,7 @@ import {
   safeSimpleGit,
   seedMarkers,
   summarizePresetPlan,
+  summarizePushDestinations,
   summarizeRosterDrift,
   summarizeSymlinkPlan,
   summarizeWiring,
@@ -89,6 +96,7 @@ import {
 } from "@basou/core";
 import type { Command } from "commander";
 import { extractCauseLabel, isVerbose, renderCliError } from "../lib/error-render.js";
+import { gatherPushFacts, judgeDeclaredPush } from "../lib/push-destinations.js";
 import { resolveBasouRootForCommand, resolveRepositoryRootInPlace } from "../lib/repo-root.js";
 import type { ImportContext } from "./import.js";
 
@@ -104,12 +112,15 @@ export type ProjectCheckContext = ImportContext;
  * vs the capture config) plus the wiring drift (instruction-file canonicals /
  * symlinks vs basou's native topology). `wiring` is present only when a roster is
  * declared — with no roster there is nothing to wire, so nothing to inspect.
- * `ok` is the combined verdict: the roster is fully captured AND there is no
- * wiring drift.
+ * `push` holds where each declared repo would push against its `push_to`, and
+ * is present on the same condition. `ok` is the combined verdict: the roster is
+ * fully captured AND there is no wiring drift AND every repo that declares
+ * `push_to` is known to push there, or pushes nowhere.
  */
 export type ProjectCheckResult = {
   roster: RosterDriftSummary;
   wiring?: WiringDriftSummary;
+  push?: PushDestinationSummary;
   ok: boolean;
 };
 
@@ -621,7 +632,7 @@ export function registerProjectCommand(program: Command): void {
   project
     .command("check")
     .description(
-      "Surface project drift (read-only, advisory): the declared repo roster (manifest `repos`) vs the capture config (`source_roots`), AND the instruction-file wiring vs basou's native topology — a missing AGENTS.md canonical (repo or workspace view), incomplete spokes, conflicts, or collisions",
+      "Surface project drift (read-only, advisory): the declared repo roster (manifest `repos`) vs the capture config (`source_roots`), the instruction-file wiring vs basou's native topology — a missing AGENTS.md canonical (repo or workspace view), incomplete spokes, conflicts, or collisions — AND where a plain `git push` of each repo goes vs its declared `push_to`",
     )
     .option("--json", "Output the result as JSON")
     .option("-v, --verbose", "Show error causes")
@@ -895,6 +906,7 @@ export async function doRunProjectCheck(
   // so no filesystem probe). Gather each repo's + the view's instruction facts
   // with the same gatherers `project symlinks` uses, then classify as drift.
   let wiring: WiringDriftSummary | undefined;
+  let push: PushDestinationSummary | undefined;
   const rosterRepos = manifest.repos ?? [];
   if (rosterRepos.length > 0) {
     const anchorReal = realpathSync(repositoryRoot);
@@ -908,16 +920,20 @@ export async function doRunProjectCheck(
       view = gatherViewSymlinks(repositoryRoot, anchorReal, rosterRepos, viewDir);
     }
     wiring = summarizeWiringDrift({ repos: repoFacts, view });
+    push = summarizePushDestinations(
+      await Promise.all(rosterRepos.map((entry) => gatherPushFacts(repositoryRoot, entry))),
+    );
   }
 
   const result: ProjectCheckResult = {
     roster,
     ...(wiring !== undefined ? { wiring } : {}),
-    ok: roster.ok && (wiring?.ok ?? true),
+    ...(push !== undefined ? { push } : {}),
+    ok: roster.ok && (wiring?.ok ?? true) && (push?.ok ?? true),
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectCheck(result));
   }
@@ -928,8 +944,8 @@ export async function doRunProjectCheck(
  * Render the advisory report. Leads with the capture gaps (declared repos not
  * being captured — the actionable drift), then the captured-but-undeclared
  * paths (commonly the workspace view), then the instruction-file wiring drift
- * (absent AGENTS.md canonicals first), and states the read-only / no-enforce
- * framing so the verdict is not over-read.
+ * (absent AGENTS.md canonicals first), then where each repo would push, and
+ * states the read-only / no-enforce framing so the verdict is not over-read.
  */
 export function renderProjectCheck(result: ProjectCheckResult): string {
   const summary = result.roster;
@@ -1032,10 +1048,114 @@ export function renderProjectCheck(result: ProjectCheckResult): string {
     lines.push("");
   }
 
+  if (result.push !== undefined) lines.push(...renderPushDestinations(result.push), "");
+
   lines.push(
-    "Note: read-only advisory. It shows the difference between the declaration (repos) and the capture config (source_roots), and the instruction-file wiring vs basou's native topology; it does not enforce or generate.",
+    "Note: read-only advisory. It shows the difference between the declaration (repos) and the capture config (source_roots), the instruction-file wiring vs basou's native topology, and where a plain `git push` goes vs `push_to`; it does not enforce or generate, and it does not stop a push.",
   );
   return lines.join("\n");
+}
+
+/**
+ * Print a command's result as JSON, on one line. A `push_to` basou does not
+ * read is left out wherever a manifest entry is printed: a whole URL pasted
+ * there can carry a token, and `basou project check` reports the slip.
+ */
+function printJson(result: unknown): void {
+  console.log(
+    JSON.stringify(result, (key, value) =>
+      key === "push_to" && !isPushDeclaration(value) ? undefined : value,
+    ),
+  );
+}
+
+/**
+ * Each place a repo's plain `git push` goes, for a line of the check. The
+ * branch is said only where the one checked out and a new one part.
+ */
+function showDestinations(verdict: RepoPushVerdict): string {
+  return verdict.destinations
+    .map((d) => {
+      const place =
+        d.kind === "address"
+          ? displayText(d.address)
+          : d.kind === "local"
+            ? "a path on this machine"
+            : "an address basou cannot read";
+      const remote = d.remote === undefined ? "" : ` (${displayText(d.remote)})`;
+      const from =
+        d.branches.length !== 1
+          ? ""
+          : d.branches[0] === "new"
+            ? " from a new branch"
+            : " from the branch checked out";
+      return `${place}${remote}${from}`;
+    })
+    .join(", ");
+}
+
+/**
+ * The check's lines on push destinations: what a person has to look at first (a
+ * repo that would push elsewhere, a `push_to` basou cannot read, a repo git
+ * failed on), then the repos that agree, then those with nothing to compare.
+ */
+function renderPushDestinations(push: PushDestinationSummary): string[] {
+  const of = (status: RepoPushStatus) => push.repos.filter((r) => r.status === status);
+  const lines = ["## Push destination (declared `push_to` vs where a plain `git push` goes)"];
+  const list = (head: string, repos: RepoPushVerdict[], line: (r: RepoPushVerdict) => string) => {
+    if (repos.length === 0) return;
+    lines.push(`${head}: ${repos.length}`);
+    for (const r of repos) lines.push(`- ${displayPath(r.repo)}${line(r)}`);
+  };
+  const drift = of("drift");
+  list(
+    "⚠️ Would push somewhere other than declared",
+    drift,
+    (r) => ` — declared ${displayText(r.declared ?? "")}, pushes to ${showDestinations(r)}`,
+  );
+  if (drift.length > 0) {
+    const seen = drift.flatMap((r) => r.destinations);
+    if (seen.some((d) => d.kind !== "unreadable")) {
+      lines.push("  Fix the remote, or `push_to` if the repo moved.");
+    }
+    if (seen.some((d) => d.branches.length === 1)) {
+      lines.push(
+        "  A new branch goes to the remote `git config remote.pushDefault <remote>` sets, else to the only one, or to `origin`.",
+      );
+    }
+    if (seen.some((d) => d.kind === "unreadable")) {
+      lines.push(
+        "  An address basou cannot read never agrees. Give the remote a plain https or ssh URL, or leave `push_to` out for that repo.",
+      );
+    }
+    lines.push(
+      "  Until they agree, `basou project wiring` treats such a repo as public and `basou board record` does not write into it, whatever its `visibility` says.",
+    );
+  }
+  list(
+    "⚠️ `push_to` is not `<host>/<owner>` (such as `github.com/my-org`), so nothing was compared",
+    of("invalid"),
+    () => "",
+  );
+  // git failing on a repo that declares nothing is said too, but not as a
+  // warning: there was nothing to compare.
+  const failed = of("failed");
+  list(
+    "⚠️ git could not say where it would push",
+    failed.filter((r) => r.declared !== undefined),
+    (r) => ` — declared ${displayText(r.declared ?? "")}`,
+  );
+  list("✅ Would push where declared", of("match"), (r) => ` — ${showDestinations(r)}`);
+  list(
+    "ℹ️ No `push_to` declared",
+    [...of("undeclared"), ...failed.filter((r) => r.declared === undefined)],
+    (r) => (r.status === "failed" ? "" : ` — pushes to ${showDestinations(r)}`),
+  );
+  list("ℹ️ No remote to push to", of("no_remote"), (r) =>
+    r.declared === undefined ? "" : ` — declared ${displayText(r.declared)}`,
+  );
+  list("ℹ️ Not a git repository on this machine", of("unreachable"), () => "");
+  return lines;
 }
 
 /** Programmatic entry that owns `process.exitCode`. Tests prefer {@link doRunProjectSync}. */
@@ -1097,7 +1217,7 @@ export async function doRunProjectSync(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectSync(result));
   }
@@ -1224,7 +1344,7 @@ export async function doRunProjectAdopt(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectAdopt(result));
   }
@@ -1323,10 +1443,12 @@ async function gatherRepoWiring(
   repositoryRoot: string,
   entry: RepoEntry,
 ): Promise<RepoWiringFacts> {
+  const push = await judgeDeclaredPush(repositoryRoot, entry);
   const base = {
     path: entry.path,
     ...(entry.visibility !== undefined ? { visibility: entry.visibility } : {}),
     ...(instructionMode(entry) === "self" ? { self: true } : {}),
+    ...(push?.status === "drift" ? { pushesElsewhere: true } : {}),
   };
   let real: string;
   try {
@@ -1382,7 +1504,7 @@ export async function doRunProjectWiring(
   const result: ProjectWiringResult = { ...summary, hasRoster: roster.length > 0 };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectWiring(result));
   }
@@ -1415,7 +1537,7 @@ export function renderProjectWiring(result: ProjectWiringResult): string {
     );
     for (const r of result.risks) {
       lines.push(
-        `- ${r.repo} [${r.visibility}] — ${r.file} is tracked (it should be a gitignored symlink)`,
+        `- ${r.repo} [${r.visibility}${r.pushesElsewhere === true ? ": it would push somewhere its `push_to` does not cover" : ""}] — ${r.file} is tracked (it should be a gitignored symlink)`,
       );
     }
   } else if (result.ok) {
@@ -1573,7 +1695,7 @@ export async function doRunProjectGitignore(
   const result: ProjectGitignoreResult = { ...summary, hasRoster: roster.length > 0, applied };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectGitignore(result));
   }
@@ -2071,7 +2193,7 @@ export async function doRunProjectSymlinks(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectSymlinks(result));
   }
@@ -2607,7 +2729,7 @@ export async function doRunProjectWorkspace(
   }
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectWorkspace(result));
   }
@@ -3132,7 +3254,7 @@ export async function doRunProjectPreset(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectPreset(result));
   }
@@ -3971,7 +4093,7 @@ export async function doRunProjectTeardown(
     : { removed: [], failed: [] };
 
   const result: ProjectTeardownResult = { ...plan, applied: willApply, removed, failed };
-  if (options.json === true) console.log(JSON.stringify(result));
+  if (options.json === true) printJson(result);
   else console.log(renderProjectTeardown(result));
   return result;
 }
@@ -4095,7 +4217,7 @@ export async function doRunProjectArchive(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectArchive(result));
   }
@@ -4322,7 +4444,7 @@ export async function doRunProjectRename(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectRename(result));
   }
@@ -4578,7 +4700,7 @@ export async function doRunProjectNew(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectNew(result));
   }
@@ -5154,7 +5276,7 @@ export async function doRunProjectRetrofit(
       ...(viewFailure !== undefined ? { viewFailure } : {}),
     };
     if (options.json === true) {
-      console.log(JSON.stringify(result));
+      printJson(result);
     } else {
       console.log(renderProjectRetrofit(result));
     }
@@ -5224,7 +5346,7 @@ export async function doRunProjectRetrofit(
   };
 
   if (options.json === true) {
-    console.log(JSON.stringify(result));
+    printJson(result);
   } else {
     console.log(renderProjectRetrofit(result));
   }

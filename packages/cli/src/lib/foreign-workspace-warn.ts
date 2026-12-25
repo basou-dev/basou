@@ -4,6 +4,7 @@ import {
   type BasouPaths,
   isPositionBoardLine,
   isPositionNearbyLine,
+  isPositionPushLine,
   loadPortfolioConfig,
   PortfolioConfigMissingError,
   readMarkdownFile,
@@ -131,12 +132,13 @@ function asWritten(text: string): string {
 }
 
 /**
- * Whether a line is shaped like one of the two the scan passes over: the
- * progress-board line (basou's own words around a date and a version) and the
- * count of uncaptured Codex sessions (the same around a number).
+ * Whether a line is shaped like one of the three the scan passes over: the
+ * progress-board line (basou's own words around a date and a version), and the
+ * counts of uncaptured Codex sessions and of repositories that may push
+ * elsewhere than declared (the same around a number).
  */
 function isFixedLine(line: string): boolean {
-  return isPositionBoardLine(line) || isPositionNearbyLine(line);
+  return isPositionBoardLine(line) || isPositionNearbyLine(line) || isPositionPushLine(line);
 }
 
 /**

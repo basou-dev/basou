@@ -687,6 +687,263 @@ describe("renderProjectAdopt", () => {
   });
 });
 
+describe("basou project check: push destinations", () => {
+  let parent: string;
+  beforeEach(async () => {
+    parent = await mkdtemp(join(tmpdir(), "basou-push-"));
+    await makeRepo("host");
+  });
+  afterEach(async () => {
+    await rm(parent, { recursive: true, force: true });
+  });
+  const host = () => join(parent, "host");
+  const git = (name: string, ...args: string[]) =>
+    execFileAsync("git", args, { cwd: join(parent, name), env: ENV });
+  async function makeRepo(name: string, url?: string): Promise<void> {
+    await mkdir(join(parent, name));
+    await git(name, "-c", "init.defaultBranch=main", "init");
+    if (url !== undefined) await git(name, "remote", "add", "origin", url);
+  }
+  async function declare(repos: RepoEntry[]): Promise<void> {
+    const paths = await ensureBasouDirectory(host());
+    const base = createManifest({ workspaceName: "ws", now: NOW, workspaceId: WS });
+    const source_roots = repos.map((r) => r.path);
+    await writeManifest(paths, { ...base, repos, import: { source_roots } }, { force: true });
+  }
+  async function check(json = false): Promise<{ result: ProjectCheckResult; text: string }> {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const result = await doRunProjectCheck({ json }, { cwd: host() });
+    const text = log.mock.calls.map((c) => String(c[0])).join("\n");
+    log.mockRestore();
+    return { result, text };
+  }
+  const pushSection = (text: string) =>
+    text.slice(text.indexOf("## Push destination"), text.indexOf("\n\nNote:")).split("\n");
+
+  it("sorts a roster by what a person has to look at, and shows no credential", async () => {
+    await git("host", "remote", "add", "origin", "https://s3cret@github.com/me/host.git");
+    await makeRepo("app", "git@github.com:My-Org/app.git");
+    await makeRepo("site", "https://u:s3cret@github.com/elsewhere/site.git");
+    await makeRepo("typo", "git@github.com:my-org/typo.git");
+    await makeRepo("fresh");
+    await makeRepo("plain", "/srv/s3cret/plain.git");
+    await makeRepo("broken");
+    await makeRepo("broken2");
+    for (const name of ["broken", "broken2"]) {
+      await writeFile(join(parent, name, ".git", "config"), "[broken\n");
+    }
+    await mkdir(join(parent, "folder"));
+    await declare([
+      { path: ".", visibility: "private", push_to: "github.com/me" },
+      { path: "../app", push_to: "github.com/my-org" },
+      { path: "../site", visibility: "private", push_to: "github.com/my-org" },
+      { path: "../typo", push_to: "https://s3cret@github.com/my-org" },
+      { path: "../fresh", push_to: "github.com/my-org" },
+      { path: "../plain" },
+      { path: "../broken", push_to: "github.com/my-org" },
+      { path: "../broken2" },
+      { path: "../gone" },
+      { path: "../folder", push_to: "github.com/my-org" },
+    ]);
+    const { result, text } = await check();
+    expect(pushSection(text)).toEqual([
+      "## Push destination (declared `push_to` vs where a plain `git push` goes)",
+      "⚠️ Would push somewhere other than declared: 1",
+      "- ../site — declared github.com/my-org, pushes to github.com/elsewhere/site (origin)",
+      "  Fix the remote, or `push_to` if the repo moved.",
+      "  Until they agree, `basou project wiring` treats such a repo as public and `basou board record` does not write into it, whatever its `visibility` says.",
+      "⚠️ `push_to` is not `<host>/<owner>` (such as `github.com/my-org`), so nothing was compared: 1",
+      "- ../typo",
+      "⚠️ git could not say where it would push: 1",
+      "- ../broken — declared github.com/my-org",
+      "✅ Would push where declared: 2",
+      "- . — github.com/me/host (origin)",
+      "- ../app — github.com/My-Org/app (origin)",
+      "ℹ️ No `push_to` declared: 2",
+      "- ../plain — pushes to a path on this machine (origin)",
+      "- ../broken2",
+      "ℹ️ No remote to push to: 1",
+      "- ../fresh — declared github.com/my-org",
+      "ℹ️ Not a git repository on this machine: 2",
+      "- ../gone",
+      "- ../folder",
+    ]);
+    expect(result.push?.ok).toBe(false);
+    expect(result.ok).toBe(false);
+    const json = await check(true);
+    expect(JSON.parse(json.text)).toEqual(JSON.parse(JSON.stringify(result)));
+    expect(text + json.text).not.toContain("s3cret");
+    expect(process.exitCode ?? 0).toBe(0);
+  });
+
+  it("tells a new branch from the one checked out, and an address it cannot read from a wrong one", async () => {
+    await git("host", "remote", "add", "origin", "git@github.com:old/host.git");
+    await git("host", "remote", "add", "neworg", "git@github.com:new/host.git");
+    await git("host", "config", "branch.main.remote", "neworg");
+    await makeRepo("aws", "codecommit::eu-west-1://app");
+    await declare([{ path: ".", push_to: "github.com/new" }]);
+    const until =
+      "  Until they agree, `basou project wiring` treats such a repo as public and `basou board record` does not write into it, whatever its `visibility` says.";
+    expect(pushSection((await check()).text).slice(1)).toEqual([
+      "⚠️ Would push somewhere other than declared: 1",
+      "- . — declared github.com/new, pushes to github.com/new/host (neworg) from the branch checked out, github.com/old/host (origin) from a new branch",
+      "  Fix the remote, or `push_to` if the repo moved.",
+      "  A new branch goes to the remote `git config remote.pushDefault <remote>` sets, else to the only one, or to `origin`.",
+      until,
+    ]);
+    await git("host", "config", "remote.pushDefault", "neworg");
+    await declare([
+      { path: ".", push_to: "github.com/new" },
+      { path: "../aws", push_to: "codecommit/app" },
+    ]);
+    expect(pushSection((await check()).text).slice(1)).toEqual([
+      "⚠️ Would push somewhere other than declared: 1",
+      "- ../aws — declared codecommit/app, pushes to an address basou cannot read (origin)",
+      "  An address basou cannot read never agrees. Give the remote a plain https or ssh URL, or leave `push_to` out for that repo.",
+      until,
+      "✅ Would push where declared: 1",
+      "- . — github.com/new/host (neworg)",
+    ]);
+  });
+
+  it("says git failed on a worktree whose repository is gone, not that there is none", async () => {
+    await mkdir(join(parent, "stale"));
+    await writeFile(join(parent, "stale", ".git"), `gitdir: ${join(parent, "gone", ".git")}\n`);
+    await declare([{ path: "../stale", push_to: "github.com/me" }]);
+    const { result } = await check();
+    expect(result.push).toMatchObject({ ok: false, repos: [{ status: "failed" }] });
+  });
+
+  it("reads a folder inside a repository as that repository", async () => {
+    await git("host", "remote", "add", "origin", "git@github.com:me/host.git");
+    await mkdir(join(host(), "docs"));
+    await declare([{ path: "docs", push_to: "github.com/other" }]);
+    const { result } = await check();
+    expect(result.push?.repos.map((r) => [r.repo, r.status])).toEqual([["docs", "drift"]]);
+  });
+
+  it("prints no push_to it does not read, wherever --json shows an entry, and keeps it on disk", async () => {
+    await makeRepo("app");
+    const slips = ["https://s3cret@github.com/my-org", ["https://s3cret@github.com/my-org"]];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    for (const push_to of [...slips, "github.com/my-org"]) {
+      const paths = await ensureBasouDirectory(host());
+      const base = createManifest({ workspaceName: "ws", now: NOW, workspaceId: WS });
+      // `../app` is no source root, so the check lists its whole entry.
+      const repos = [{ path: "." }, { path: "../app", push_to }];
+      await writeManifest(
+        paths,
+        { ...base, repos, import: { source_roots: ["."] } },
+        { force: true },
+      );
+      log.mockClear();
+      await doRunProjectCheck({ json: true }, { cwd: host() });
+      await doRunProjectArchive("../app", { json: true }, { cwd: host() });
+      await doRunProjectRename("../app", "../app2", { json: true, apply: true }, { cwd: host() });
+      const printed = log.mock.calls.map((c) => JSON.parse(String(c[0])));
+      expect(printed).toHaveLength(3);
+      const readable = push_to === "github.com/my-org" ? { push_to } : {};
+      expect(printed[0].roster.gaps).toEqual([{ path: "../app", ...readable }]);
+      expect(printed[1].rosterEntry).toEqual({ path: "../app", ...readable });
+      expect(printed[2].nextRepos).toEqual([{ path: "." }, { path: "../app2", ...readable }]);
+      expect(JSON.stringify(printed)).not.toContain("s3cret");
+      expect((await readManifest(paths)).repos?.[1]?.push_to).toEqual(push_to);
+    }
+    log.mockRestore();
+  });
+
+  it("reports a push_to that is empty or a list, and still reads the manifest", async () => {
+    await git("host", "remote", "add", "origin", "git@github.com:me/host.git");
+    for (const push_to of [null, "", ["github.com/me"]]) {
+      await declare([{ path: ".", push_to }]);
+      const { result, text } = await check();
+      expect(result.push?.repos[0]?.status).toBe("invalid");
+      expect(result.push?.ok).toBe(false);
+      expect(pushSection(text).slice(1)).toEqual([
+        "⚠️ `push_to` is not `<host>/<owner>` (such as `github.com/my-org`), so nothing was compared: 1",
+        "- .",
+      ]);
+    }
+  });
+
+  it("leaves the verdict of a manifest without push_to as it was", async () => {
+    await makeRepo("app", "git@github.com:any/app.git");
+    await declare([{ path: "." }, { path: "../app" }]);
+    const { result, text } = await check();
+    expect(result.push?.ok).toBe(true);
+    expect(result.ok).toBe(result.roster.ok && result.wiring?.ok);
+    expect(pushSection(text)).toEqual([
+      "## Push destination (declared `push_to` vs where a plain `git push` goes)",
+      "ℹ️ No `push_to` declared: 1",
+      "- ../app — pushes to github.com/any/app (origin)",
+      "ℹ️ No remote to push to: 1",
+      "- .",
+    ]);
+  });
+
+  it("is not ok on a drift alone, with everything else as declared", async () => {
+    await git("host", "remote", "add", "origin", "git@github.com:me/host.git");
+    await writeFile(join(host(), "AGENTS.md"), "# host\n");
+    await mkdir(join(host(), ".github"));
+    await symlink("AGENTS.md", join(host(), "CLAUDE.md"));
+    await symlink("../AGENTS.md", join(host(), ".github", "copilot-instructions.md"));
+    for (const [push_to, ok] of [
+      ["github.com/me", true],
+      ["github.com/other", false],
+    ] as const) {
+      await declare([{ path: ".", push_to }]);
+      const { result } = await check();
+      expect([result.roster.ok, result.wiring?.ok], push_to).toEqual([true, true]);
+      expect(result.ok, push_to).toBe(ok);
+    }
+  });
+
+  it("has no push section without a roster", async () => {
+    const paths = await ensureBasouDirectory(host());
+    await writeManifest(paths, createManifest({ workspaceName: "ws", now: NOW, workspaceId: WS }));
+    const { result, text } = await check();
+    expect(result.push).toBeUndefined();
+    expect(text).not.toContain("Push destination");
+  });
+
+  it("wiring treats a private repo that would push elsewhere as public, until the two agree", async () => {
+    await makeRepo("app", "git@github.com:elsewhere/app.git");
+    for (const f of ["AGENTS.md", "CLAUDE.md"]) await writeFile(join(parent, "app", f), "x\n");
+    await git("app", "add", "AGENTS.md");
+    const wiring = async (push_to?: string) => {
+      await declare([
+        { path: "../app", visibility: "private", ...(push_to !== undefined ? { push_to } : {}) },
+      ]);
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const result = await doRunProjectWiring({}, { cwd: host() });
+      const text = log.mock.calls.map((c) => String(c[0])).join("\n");
+      log.mockRestore();
+      return { risks: result.risks, text };
+    };
+    const { risks, text } = await wiring("github.com/my-org");
+    expect(risks).toEqual([
+      { repo: "../app", visibility: "public", pushesElsewhere: true, file: "AGENTS.md" },
+    ]);
+    expect(text).toContain(
+      "- ../app [public: it would push somewhere its `push_to` does not cover] — AGENTS.md is tracked",
+    );
+    expect((await wiring("github.com/elsewhere")).risks).toEqual([]);
+    // Without a declaration, and with one basou cannot read, `visibility` decides.
+    expect((await wiring()).risks).toEqual([]);
+    expect((await wiring("elsewhere")).risks).toEqual([]);
+  });
+
+  it("no command that rewrites the manifest drops push_to", async () => {
+    await makeRepo("app");
+    await declare([{ path: "." }, { path: "../app", push_to: "github.com/my-org" }]);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await doRunProjectRename("../app", "../app2", { apply: true }, { cwd: host() });
+    await doRunProjectSync({ apply: true }, { cwd: host() });
+    const manifest = await readManifest(basouPaths(host()));
+    expect(manifest.repos?.[1]).toEqual({ path: "../app2", push_to: "github.com/my-org" });
+  });
+});
+
 describe("basou project wiring", () => {
   let parent: string | undefined;
 

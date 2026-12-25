@@ -94,9 +94,10 @@ const ImportConfigSchema = z.looseObject({
  * wired into the workspace but never added to `source_roots`). Each `path` is
  * relative to the manifest repo root, reusing the machine-portable source-root
  * constraint. `visibility` is the repo's git visibility, `language` its source
- * (commit/comment/code) language, and `publishes` the surfaces it deploys, each
- * independent of the others. `visibility`, `language`, and `publishes` are all
- * optional so a roster can be adopted first and enriched incrementally.
+ * (commit/comment/code) language, `publishes` the surfaces it deploys, and
+ * `push_to` the place it is meant to be pushed to, each independent of the
+ * others. All but `path` are optional so a roster can be adopted first and
+ * enriched incrementally.
  */
 const RepoVisibilitySchema = z.enum(["public", "private", "future-public"]);
 
@@ -141,6 +142,19 @@ const RepoEntrySchema = z.looseObject({
   language: RepoLanguageSchema.optional(),
   publishes: z.array(PublishTargetSchema).optional(),
   instructions: RepoInstructionsSchema.optional(),
+  /**
+   * Where this repo is meant to be pushed, as `<host>/<owner>`. A person writes
+   * it; basou never does, and never copies git's remote here (see the note on
+   * `repository_url` at the top of this file). Any value loads, an empty one
+   * and a list included: one basou does not read is reported by `basou project
+   * check` and in the position, because refusing it here would make the whole
+   * manifest unreadable, and with it every command and hook, over a slip in one
+   * line, or over a form a later version reads.
+   */
+  push_to: z.unknown().optional().meta({
+    description:
+      "Where this repo is meant to be pushed: `<host>/<owner>`, the host as the remote's URL has it, with no scheme, user or port. A longer path narrows it, down to one repository. A value of any other form loads, and is reported. Written by a person, never by basou, which compares it with where a plain `git push` goes and reports a difference; it does not stop a push.",
+  }),
 });
 
 const WorkspaceMetaSchema = z.looseObject({

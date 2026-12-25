@@ -88,6 +88,13 @@ export type OrientationRendererInput = {
    * null = no board, and no line.
    */
   board?: BoardGlance | null;
+  /**
+   * How many of the workspace's repos would push somewhere the manifest's
+   * `push_to` does not cover, or may (it could not be compared), counted by the
+   * CLI, which runs git on them. Shown as the last line of "where am I now" when
+   * above zero. Omitted or null = not counted, and no line.
+   */
+  unconfirmedPushes?: number | null;
 };
 
 export type OrientationRendererResult = {
@@ -829,6 +836,7 @@ export async function renderOrientation(
     verbose: input.verbose === true,
     language,
     board: input.board ?? null,
+    unconfirmedPushes: input.unconfirmedPushes ?? null,
   });
   return {
     body,
@@ -850,9 +858,9 @@ export async function renderOrientation(
  * -- and a non-blank line is at least 6 code units, so replacing one adds at
  * most 18 (a replacement is at most 24, indent included). Replacements are
  * apart from each other, so there are at most half the body's lines, rounded
- * up; with every list at its cap the body has at most 126 lines (6 in the
- * header, 10 where you are, 23 recent, 42 in flight, 31 heading, 9 current,
- * 5 between sections), so at most 63 replacements -- 1,134 more than
+ * up; with every list at its cap the body has at most 127 lines (6 in the
+ * header, 11 where you are, 23 recent, 42 in flight, 31 heading, 9 current,
+ * 5 between sections), so at most 64 replacements -- 1,152 more than
  * {@link ORIENTATION_BODY_BUDGET}, rounded up. The notice withholding adds up
  * top is already inside the header's share. Still under the 10,000 observed
  * to be passed whole.
@@ -986,13 +994,14 @@ function formatOrientationBody(
     verbose: boolean;
     language: ViewLanguage;
     board: BoardGlance | null;
+    unconfirmedPushes: number | null;
   },
 ): { body: string; lineSources: (readonly string[])[] } {
   const t = viewStrings(opts.language);
   const now = new Date(summary.generatedAt);
   const sections: Rows[] = [
     headerSection(summary, opts.staleness, t, now),
-    whereSection(summary, opts.board, t, now),
+    whereSection(summary, opts.board, opts.unconfirmedPushes, t, now),
     recentSection(summary, t, now),
     inFlightSection(summary, t),
     forwardSection(summary, t, now),
@@ -1124,6 +1133,7 @@ function headerSection(
 function whereSection(
   summary: OrientationSummary,
   board: BoardGlance | null,
+  unconfirmedPushes: number | null,
   t: ViewStrings,
   now: Date,
 ): Rows {
@@ -1230,6 +1240,9 @@ function whereSection(
               age: t.relativeAge(at, now),
             };
       lines.push(`- ${t.orientation.boardLine(last, board.axisVersion)}`);
+    }
+    if (unconfirmedPushes !== null && unconfirmedPushes > 0) {
+      lines.push(t.orientation.unconfirmedPushes(unconfirmedPushes));
     }
     return lines;
   };

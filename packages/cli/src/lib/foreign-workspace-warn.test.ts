@@ -208,6 +208,23 @@ describe("findNamedPositionLines", () => {
     expect(handed.text.split("\n").filter((l) => l === line)).toHaveLength(1);
   });
 
+  it("passes over the count of repos that may push elsewhere, so the line is not withheld", async () => {
+    await writeFile(
+      configPath,
+      `workspaces:\n  - path: ${selfPath}\n  - path: ${join(dir, "manifest")}\n  - path: ${join(dir, "push_to")}\n`,
+    );
+    const line = viewStrings("en").orientation.unconfirmedPushes(2);
+    const position = {
+      body: ["# Orientation", "> Generated at x", line, `${line} Then manifest.`].join("\n"),
+      lineSources: [[], [], [], []],
+      language: "en" as const,
+    };
+    const handed = await preparePositionHandover({ position, selfPath, configPath });
+    if (!handed.checked) throw new Error("registry expected");
+    expect(handed.report?.lines).toEqual([4]);
+    expect(handed.text.split("\n")).toContain(line);
+  });
+
   // What goes out is UTF-8: a lone surrogate half is written as a replacement
   // character, and the scan reads it the same way.
   it("reads recorded texts as they are written out", async () => {
