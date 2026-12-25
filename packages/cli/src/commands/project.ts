@@ -1059,13 +1059,15 @@ export function renderProjectCheck(result: ProjectCheckResult): string {
 /**
  * Print a command's result as JSON, on one line. A `push_to` basou does not
  * read is left out wherever a manifest entry is printed: a whole URL pasted
- * there can carry a token, and `basou project check` reports the slip.
+ * there can carry a token, and `basou project check` reports the slip. A key of
+ * that name in something else an entry holds is not basou's, and is kept.
  */
 function printJson(result: unknown): void {
   console.log(
-    JSON.stringify(result, (key, value) =>
-      key === "push_to" && !isPushDeclaration(value) ? undefined : value,
-    ),
+    JSON.stringify(result, function (this: unknown, key, value) {
+      const inEntry = key === "push_to" && Object.hasOwn(Object(this), "path");
+      return inEntry && !isPushDeclaration(value) ? undefined : value;
+    }),
   );
 }
 

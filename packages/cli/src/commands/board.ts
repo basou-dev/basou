@@ -826,7 +826,8 @@ function errorCode(error: unknown): string | undefined {
 // a .basou/ directory, and, unless --not-private, inside a repo the manifest
 // declares private and that pushes where it declares, if it does declare that,
 // since a record holds what the trail holds. A git repository inside that one
-// which the manifest does not list is held to the same `push_to`.
+// which the manifest does not list is held to the same `push_to`, and a records/
+// that is one the manifest lists goes by its own entry.
 async function checkRecordsPlace(
   loaded: LoadedBoard,
   recordsDir: string,
@@ -854,23 +855,37 @@ async function checkRecordsPlace(
     );
   }
   if (!notPrivate) {
+    const records = await lstat(recordsDir)
+      .then((entry) => (entry.isDirectory() ? realpath(recordsDir) : undefined))
+      .catch(() => undefined);
     let holder: { real: string; repo: RepoEntry } | undefined;
+    let own: RepoEntry | undefined;
     for (const repo of loaded.manifest.repos ?? []) {
       const real = await realpath(resolve(loaded.root, repo.path)).catch(() => undefined);
+      if (real !== undefined && real === records) own ??= repo;
       if (real === undefined || (dir !== real && !dir.startsWith(`${real}${sep}`))) continue;
       // The innermost repo holds it.
       if (holder === undefined || real.length > holder.real.length) {
         holder = { real, repo };
       }
     }
-    if (holder?.repo.visibility !== "private") {
+    // Only where one of the two declares `push_to`: a manifest without it is
+    // judged as it was before the key existed.
+    const listed =
+      own?.push_to !== undefined || holder?.repo.push_to !== undefined ? own : undefined;
+    const repo = listed ?? holder?.repo;
+    if (
+      holder?.repo.visibility !== "private" ||
+      repo === undefined ||
+      repo.visibility !== "private"
+    ) {
       throw new RecordRefusal(
         `${displayPath(shown)} is not in a repo the manifest declares private, and a record holds what the trail holds (open tracks, time worked, model names). Pass --not-private to record there anyway; nothing was written.`,
       );
     }
     // Declared private of the place it was meant to go to, not of another. What
     // could not be compared is refused too: nothing says it is that place.
-    const push = await judgeDeclaredPush(loaded.root, holder.repo);
+    const push = await judgeDeclaredPush(loaded.root, repo);
     if (push !== undefined && isPushUnconfirmed(push)) {
       const why =
         push.status === "drift"
@@ -884,14 +899,7 @@ async function checkRecordsPlace(
     }
     // The repo itself agrees, so what does not is one inside it. `records/` can
     // be that one's root: git is asked there once it exists.
-    const made = await lstat(recordsDir).then(
-      (entry) => entry.isDirectory(),
-      () => false,
-    );
-    const from = await judgeDeclaredPushFrom(
-      made ? join(dir, basename(recordsDir)) : dir,
-      holder.repo,
-    );
+    const from = await judgeDeclaredPushFrom(records ?? dir, repo);
     if (from !== undefined && isPushUnconfirmed(from)) {
       const why =
         from.status === "drift"

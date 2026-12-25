@@ -32,7 +32,8 @@ export type PushTarget = {
  * The URLs come from `git remote get-url --push --all`, so `pushurl` (there may
  * be several, and git pushes to each) and `url.<base>.pushInsteadOf` are in
  * them. They are as configured, and can hold a password: a caller shows them
- * only through `readPushDestination`.
+ * only through `readPushDestination`. A remote with a `vcs` gives `<vcs>::`, the
+ * form git has for a helper program.
  */
 export async function readPushTargets(repoRoot: string): Promise<PushTarget[] | null> {
   const git = safeSimpleGit(repoRoot);
@@ -73,6 +74,11 @@ export async function readPushTargets(repoRoot: string): Promise<PushTarget[] | 
       return chosen === undefined
         ? null
         : { remote: null, urls: [rewriteForPush(chosen, settings)], branches };
+    }
+    // `vcs` names a helper program: git hands it the push, whatever the URL says.
+    const helper = last(`remote.${remote}.vcs`);
+    if (helper !== undefined && helper !== "") {
+      return { remote, urls: [`${helper}::`], branches };
     }
     const urls = (await git.raw(["remote", "get-url", "--push", "--all", remote]))
       .split("\n")

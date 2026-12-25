@@ -19,8 +19,8 @@ All notable changes to **basou** are recorded here. The project follows
   repository as public and `basou board record` refuses to write into it, into one
   it could not compare, or into a repository inside it that the manifest does not
   list and that does not agree either, without `--not-private`, whatever its
-  `visibility` says. A manifest without `push_to` behaves as before, but for the new part of
-  `basou project check`. [Schemas
+  `visibility` says. A manifest without `push_to` behaves as before, but for the
+  new part of `basou project check`. [Schemas
   §4.3](docs/spec/schemas.md#43-where-a-repository-is-pushed-push_to) has the
   rules.
 

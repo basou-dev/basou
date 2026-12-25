@@ -158,8 +158,9 @@ since work is often pushed from a branch made after the check.
   are the same, one trailing `.git` is dropped, and the port is not compared.
 - One URL that does not agree is a drift, from either branch.
 - A URL basou cannot take a host and a path from never agrees: a remote helper
-  (`codecommit::`), an IPv6 host, and one that git, or the host, could read in
-  another way.
+  (`codecommit::`, or a remote with a `vcs`), an IPv6 host, a path with a `:`, `@`
+  or `?` in it, percent-encoded or not, and one that git, or the host, could read
+  in another way.
 
 Not looked at: another remote, such as the one a fork came from; another branch
 with a setting of its own; a remote or a URL named on the command line; the
@@ -175,14 +176,14 @@ real host.
 without `push_to` and where it goes. The position holds one line with how many
 repositories do not agree or could not be compared
 ([generated-markdown](generated-markdown.md)). No push is stopped. While a
-repository drifts, `basou project wiring` judges it as public, and gives
-`"visibility": "public"` with `"pushesElsewhere": true` in its `risks`, whatever
-the manifest says: `private` was declared of the place it was meant to go. `basou
-board record` does not write a record into it, nor into one it could not compare,
-nor into a git repository inside it that the manifest does not list and that does
-not agree with its `push_to` ([board.md](board.md)). `basou project check` does
-not look for such a repository. Nothing else changes: `basou project gitignore` still
-goes by `visibility` alone, since it writes to the repository.
+repository drifts, `basou project wiring` judges one the manifest does not call
+public as if it did, and gives `"visibility": "public"` with `"pushesElsewhere":
+true` in its `risks`: `private` was declared of the place it was meant to go.
+`basou board record` does not write a record into it, nor into one it could not
+compare, nor into a git repository inside it that the manifest does not list and
+that does not agree with its `push_to` ([board.md](board.md)). `basou project
+check` does not look for such a repository. Nothing else changes: `basou project
+gitignore` still goes by `visibility` alone, since it writes to the repository.
 
 **A value basou does not read.** Any value loads, an empty one and a list
 included, so that a slip in one line does not make the manifest unreadable. One of

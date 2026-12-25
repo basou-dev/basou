@@ -75,7 +75,9 @@ Conventions on this page:
   `git push` goes somewhere else, `push_to` is not of the form basou reads, or
   git failed ([schemas §4.3](schemas.md#43-where-a-repository-is-pushed-push_to)).
   A git repository inside that repo which the manifest does not list, when it
-  holds `records/`, is held to the same `push_to`. A repo with no remote passes,
+  holds `records/`, is held to the same `push_to`; a `records/` that is itself a
+  repo the manifest lists goes by its own entry, when that entry or the one
+  around it declares `push_to`. A repo with no remote passes,
   and one without `push_to` is judged by its visibility alone, whatever is
   inside it.
 - A record's file name is a ULID whose time is the record's `recorded_at`,

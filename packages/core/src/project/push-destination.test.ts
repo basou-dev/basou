@@ -53,6 +53,8 @@ describe("isPushDeclaration", () => {
       "github.com/my-org#x",
       "github.com/my\u200borg",
       "github.com/my-org/.git",
+      "me%3As3cret%40github.com/my-org",
+      "github.com/my-org/app%3Ftoken%3Ds3cret",
       null,
       5,
       true,
@@ -158,6 +160,11 @@ describe("readPushDestination", () => {
       "ssh://abc/s3cret%40github.com/my-org/app",
       "https://github.com/my-org/app?token=s3cret",
       "https://github.com/my-org/app#s3cret",
+      "https://github.com/me%3As3cret%40github.com/my-org/app",
+      "https://github.com/my-org/app%3Ftoken%3Ds3cret",
+      "ssh://git@github.com/my-org/app?token=s3cret",
+      "git@github.com:my-org/app?token=s3cret",
+      "git@github.com:me%3As3cret%40github.com/my-org/app",
     ]) {
       expect(readPushDestination(url), url).toEqual({ kind: "unreadable" });
     }
@@ -223,6 +230,13 @@ describe("judgePushDestination", () => {
     expect(status("gitlab.example/g", "git@gitlab.example:g/sub/app.git")).toBe("match");
     expect(status("github.com/my-org/app", "git@github.com:my-org/app.git")).toBe("match");
     expect(status("github.com/my-org/app.git", "git@github.com:my-org/app")).toBe("match");
+  });
+
+  it("tells a name that ends in .GIT from one that does not, as the address does", () => {
+    const url = "https://github.com/my-org/app.GIT";
+    expect(status("github.com/my-org/app.GIT", url)).toBe("match");
+    expect(status("github.com/my-org/app", url)).toBe("drift");
+    expect(status("github.com/my-org/app.GIT", "https://github.com/my-org/app")).toBe("drift");
   });
 
   it("calls every other place a drift, a longer or shorter name included", () => {

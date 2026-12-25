@@ -1454,27 +1454,68 @@ describe("basou board record", () => {
       expect(await record()).toMatchObject({ code: 0, err: "" });
     });
 
-    it("goes by the entry of one the manifest does list", async () => {
-      const { repo, git, record } = await nested("board", "github.com/me/plan");
-      await git("board", "remote", "add", "origin", "https://github.com/me/notes.git");
-      const manifest = await readManifest(basouPaths(repo));
-      const list = (push_to: string) =>
-        writeManifest(
-          basouPaths(repo),
-          {
-            ...manifest,
-            repos: [...(manifest.repos ?? []), { path: "board", visibility: "private", push_to }],
-          },
-          { force: true },
+    it("asks git from where the records go when the repo is not the workspace's own", async () => {
+      const repo = await workspace([
+        { path: ".", visibility: "public" },
+        { path: "notes", visibility: "private", push_to: "github.com/me/notes" },
+      ]);
+      await placeBoard(repo, boardYaml([MD]), "notes/plan/board/board.yaml");
+      const start = async (at: string, name: string) => {
+        const git = (...args: string[]) => execFileAsync("git", args, { cwd: join(repo, at) });
+        await git("init", "-q");
+        await git("remote", "add", "origin", `https://github.com/me/${name}.git`);
+      };
+      await start("notes", "notes");
+      const refused = async () => {
+        const { err } = capture();
+        await runBoardRecord({ board: "notes/plan/board/board.yaml" }, fed(repo, "{}"));
+        process.exitCode = 0;
+        return err.join("\n");
+      };
+      expect(await refused()).toContain("The record's input was refused");
+      await start("notes/plan", "public");
+      expect(await refused()).toContain(`notes/plan/board/records ${ELSEWHERE}`);
+    });
+
+    describe.each(["board", "board/records"])("when the manifest does list %s", (at) => {
+      const list = async (
+        repo: string,
+        entry: { visibility: "private" | "public"; push_to?: string },
+      ) => {
+        const manifest = await readManifest(basouPaths(repo));
+        const repos = [...(manifest.repos ?? []).slice(0, 1), { path: at, ...entry }];
+        await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+      };
+
+      it("goes by its own entry", async () => {
+        const { repo, git, record } = await nested(at, "github.com/me/plan");
+        await git(at, "remote", "add", "origin", "https://github.com/me/notes.git");
+        await list(repo, { visibility: "private", push_to: "github.com/me/notes" });
+        expect(await record()).toMatchObject({ code: 0, err: "" });
+        await list(repo, { visibility: "private" });
+        expect(await record()).toMatchObject({ code: 0, err: "" });
+        await list(repo, { visibility: "private", push_to: "github.com/me/other" });
+        const drift = await record();
+        expect(drift.err).toContain(
+          "board/records is in a repo the manifest declares private, but a plain",
         );
-      await list("github.com/me/notes");
+        expect(drift.code).toBe(1);
+        await list(repo, { visibility: "public", push_to: "github.com/me/notes" });
+        const open = await record();
+        expect(open.err).toContain("board/records is not in a repo the manifest declares private");
+        expect(open.code).toBe(1);
+      });
+    });
+
+    it("records as before in a records/ listed as public when no entry declares push_to", async () => {
+      const { repo, record } = await nested("board/records");
+      const manifest = await readManifest(basouPaths(repo));
+      const repos = [
+        ...(manifest.repos ?? []),
+        { path: "board/records", visibility: "public" as const },
+      ];
+      await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
       expect(await record()).toMatchObject({ code: 0, err: "" });
-      await list("github.com/me/other");
-      const { code, err } = await record();
-      expect(err).toContain(
-        "board/records is in a repo the manifest declares private, but a plain",
-      );
-      expect(code).toBe(1);
     });
   });
 

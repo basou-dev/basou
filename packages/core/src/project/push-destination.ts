@@ -82,6 +82,13 @@ function declaredSegments(declared: string): string[] {
   return declared.replace(/\.git$/, "").split("/");
 }
 
+/**
+ * What a declaration never holds, and a place basou shows never does either: in
+ * a path it is most often a user, a password or a token out of place (no
+ * `https://` before them, say, or percent-encoded), and both are printed.
+ */
+const NOT_IN_A_NAME = /[:@?]/;
+
 /** Whether `segment` can stand between two slashes of an address. */
 function isPlainSegment(segment: string): boolean {
   return segment !== "" && segment !== "." && segment !== "..";
@@ -91,11 +98,12 @@ function isPlainSegment(segment: string): boolean {
  * Whether a declared `push_to` is `<host>/<owner>`, or longer: `<host>`, then
  * at least one path segment. A scheme, a user, a port, a query, white space, a
  * backslash, and an empty or dot segment are all refused, so a pasted URL is
- * reported rather than compared as if it were a place. So is anything that is
- * no string, and the nothing of a line not finished yet.
+ * reported rather than compared as if it were a place, percent-encoded or not.
+ * So is anything that is no string, and the nothing of a line not finished yet.
  */
 export function isPushDeclaration(value: unknown): value is string {
   if (typeof value !== "string" || /[\s\p{C}\\:@?#]/u.test(value)) return false;
+  if (NOT_IN_A_NAME.test(decoded(value) ?? "")) return false;
   const parts = declaredSegments(value);
   return parts.length >= 2 && parts.every(isPlainSegment);
 }
@@ -160,11 +168,7 @@ function decoded(text: string): string | null {
 
 /** A place as basou shows it; `encoded` when git has yet to undo its percent-encoding. */
 function address(host: string, path: string, encoded: boolean): PushDestination {
-  // An `@` in the path is most often a user and a password out of place (no
-  // `https://` before them, or a slash inside them), and this is printed.
-  if (/[\s\p{C}/\\:@?#%\]]/u.test(host) || !isPlainSegment(host) || path.includes("@")) {
-    return { kind: "unreadable" };
-  }
+  if (/[\s\p{C}/\\:@?#%\]]/u.test(host) || !isPlainSegment(host)) return { kind: "unreadable" };
   const parts: string[] = [];
   for (const part of path
     .replace(/^\/+/, "")
@@ -185,15 +189,14 @@ function address(host: string, path: string, encoded: boolean): PushDestination 
 
 /** Whether a part of a URL's path is the name of one place: a space may be in it. */
 function isPlainPart(part: string): boolean {
-  return isPlainSegment(part) && !/[^\S ]|[\p{C}\\/]/u.test(part);
+  return isPlainSegment(part) && !/[^\S ]|[\p{C}\\/]/u.test(part) && !NOT_IN_A_NAME.test(part);
 }
 
 /** Whether `destination` is the declared place, or under it, whatever the case. */
 export function isUnderDeclaration(destination: PushDestination, declared: string): boolean {
   if (destination.kind !== "address") return false;
-  const place = declaredSegments(declared.toLowerCase());
   const actual = destination.address.toLowerCase().split("/");
-  return place.every((segment, index) => actual[index] === segment);
+  return declaredSegments(declared).every((part, index) => actual[index] === part.toLowerCase());
 }
 
 /** Judge one repo's facts. */

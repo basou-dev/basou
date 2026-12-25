@@ -111,6 +111,17 @@ describe("readPushTargets", () => {
     expect(await readPushTargets(repo)).toEqual([]);
   });
 
+  it("gives the helper program a remote hands its pushes to, not its URL", async () => {
+    await git("remote", "add", "origin", "git@h:o/x");
+    await git("config", "remote.origin.vcs", "tool");
+    expect(await readPushTargets(repo)).toEqual([
+      { remote: "origin", urls: ["tool::"], branches: both },
+    ]);
+    // git has nowhere to push to when that is all the remote says.
+    await git("config", "--unset", "remote.origin.url");
+    expect(await readPushTargets(repo)).toEqual([]);
+  });
+
   it("gives where a push goes, not where a fetch comes from: every pushurl, and pushInsteadOf", async () => {
     const urls = async () => (await readPushTargets(repo))?.[0]?.urls;
     await git("remote", "add", "origin", "https://h/fetch/x");

@@ -852,6 +852,23 @@ describe("basou project check: push destinations", () => {
     log.mockRestore();
   });
 
+  it("keeps a push_to that is another key's, and not the entry's own", async () => {
+    await makeRepo("app");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const paths = await ensureBasouDirectory(host());
+    const base = createManifest({ workspaceName: "ws", now: NOW, workspaceId: WS });
+    const entry = { path: "../app", deploy: { push_to: "a:b" } };
+    await writeManifest(
+      paths,
+      { ...base, repos: [{ path: "." }, entry], import: { source_roots: ["."] } },
+      { force: true },
+    );
+    log.mockClear();
+    await doRunProjectCheck({ json: true }, { cwd: host() });
+    expect(JSON.parse(String(log.mock.calls[0]?.[0])).roster.gaps).toEqual([entry]);
+    log.mockRestore();
+  });
+
   it("reports a push_to that is empty or a list, and still reads the manifest", async () => {
     await git("host", "remote", "add", "origin", "git@github.com:me/host.git");
     for (const push_to of [null, "", ["github.com/me"]]) {
