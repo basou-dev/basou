@@ -3181,7 +3181,8 @@ describe("orientation budget", () => {
       expect(lines).toContain(t.orientation.suspectSessionsHeading(30));
       expect(result.body).toContain(t.orientation.bannerUnverifiable(3));
 
-      // The count of uncaptured Codex sessions on top still fits.
+      // The count of uncaptured Codex sessions and of repos that may push
+      // elsewhere, both on top, still fit.
       const withCount = await renderOrientation({
         paths,
         nowIso: NOW,
@@ -3190,8 +3191,30 @@ describe("orientation budget", () => {
         staleness: { newSessions: 4, updatedSessions: 2, unverifiableSessions: 3 },
         board: { lastRecordAt: at(48), axisVersion: 4 },
         nearbyUncaptured: 9_999,
+        unconfirmedPushes: 9_999,
       });
       expect(asFile(withCount.body).length).toBeLessThanOrEqual(ORIENTATION_BODY_BUDGET);
+      expect(withCount.body).toContain(t.orientation.unconfirmedPushes(9_999));
+      const whereLength = (body: string): number => {
+        const start = body.indexOf(t.orientation.headingWhere);
+        const end = body.indexOf("\n\n## ", start);
+        expect(Math.min(start, end)).toBeGreaterThan(-1);
+        return end + 1 - start;
+      };
+      expect(whereLength(withCount.body)).toBeLessThanOrEqual(ORIENTATION_SECTION_BUDGET.where);
+      // The same store on another host, whose name its last session and latest
+      // decision then carry: the most the lines always there come to.
+      const elsewhere = await renderOrientation({
+        paths: await setupSeparatePaths(),
+        nowIso: NOW,
+        language: lang,
+        federatedRoots: [{ paths, host: filler("hostname", 100) }],
+        board: { lastRecordAt: at(48), axisVersion: 4 },
+        unconfirmedPushes: 9_999,
+      });
+      expect(elsewhere.body).toContain(t.orientation.unconfirmedPushes(9_999));
+      expect(elsewhere.body.match(/@hostname/g)?.length).toBeGreaterThan(1);
+      expect(whereLength(elsewhere.body)).toBeLessThanOrEqual(ORIENTATION_SECTION_BUDGET.where);
       expect(withCount.body).toContain(t.orientation.nearbyUncaptured(9_999));
 
       // Nothing planned is listed, and every list says how much it left out.
@@ -3204,7 +3227,7 @@ describe("orientation budget", () => {
       expect(lines.some((l) => /^- \.\.\. (\+\d+ more session|ほか \d+ session)/.test(l))).toBe(
         true,
       );
-    });
+    }, 20_000);
   }
 
   for (const lang of ["en", "ja"] as const) {
@@ -3404,6 +3427,29 @@ describe("orientation budget", () => {
       );
     });
   }
+
+  it("ends where you are now with the repos that may push elsewhere, only above zero", async () => {
+    const paths = await setupSeparatePaths();
+    const t = viewStrings("en").orientation;
+    const render = async (unconfirmedPushes?: number | null) =>
+      renderOrientation({
+        paths,
+        nowIso: NOW,
+        language: "en",
+        board: { lastRecordAt: null, axisVersion: 1 },
+        ...(unconfirmedPushes !== undefined ? { unconfirmedPushes } : {}),
+      });
+    const none = (await render()).body;
+    for (const zero of [null, 0]) expect((await render(zero)).body).toBe(none);
+    const { body, lineSources } = await render(2);
+    const lines = body.split("\n");
+    const index = lines.indexOf(t.unconfirmedPushes(2));
+    // Under the board's line, with the next section after one blank line.
+    expect(lines[index - 1]).toMatch(/^- Progress board: /);
+    expect(lines.slice(index + 1, index + 3)).toEqual(["", t.headingRecent(5)]);
+    expect(lineSources[index]).toEqual([]);
+    expect(lines.filter((_, i) => i !== index).join("\n")).toBe(none);
+  });
 
   it("shows the uncaptured count only above zero, made from no recorded text", async () => {
     const paths = await setupSeparatePaths();

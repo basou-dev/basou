@@ -80,6 +80,11 @@ git:
 channels:
   codex: false  # RETIRED — parsed for compatibility, has no effect (see §4.2)
 
+repos:  # optional: the repositories of the project (see §4.2)
+  - path: "."
+    visibility: private
+    push_to: "github.com/my-org/plan"  # optional: where this repo is meant to be pushed (see §4.3)
+
 policies:
   confidential: false  # default. a posture: this workspace's provenance must not
                        # persist where another workspace's tool reads it (see §4.2)
@@ -94,6 +99,9 @@ policies:
 - The schema reserves room for `providers:` / `teams:` / `review_flows:` to
   extend in the future (currently unused). `policies:` was reserved for the
   same purpose and is now in use (below).
+- `repos[].push_to` (from `1.12.0`) says where a repository is meant to be
+  pushed. A person writes it, and basou compares it with git: see
+  [§4.3](#43-where-a-repository-is-pushed-push_to).
 - `channels.codex` is **retired** and ignored. Until 0.39 it opted the
   workspace into rendering its orientation into a **user-global context face**
   — `~/.codex/AGENTS.md`, a file Codex auto-loads at startup for every project
@@ -122,6 +130,109 @@ policies:
   **rejected**, not ignored: a safety key that is not honoured must fail loudly.
 
 ---
+
+## §4.3 Where a repository is pushed: `push_to`
+
+`repos[].push_to`, from `1.12.0`, is `<host>/<owner>`: the host as the remote's
+URL has it, with no scheme, user or port. A longer path narrows it, down to one
+repository (`github.com/my-org/app`), and a space in it is written `%20`. It is
+an intent a person writes. basou never writes it, and never copies git's remote
+into the manifest: `project.repository_url` was such a copy, nothing read it, and
+it went stale without a word when a repository moved, so `0.31.0` removed it.
+
+For a private repository, write the path down to the repository. An owner alone
+covers every repository it has, a public one included, so a remote that points at
+the wrong one of them agrees. For a public repository the owner is enough.
+
+**What it is compared with.** Where a plain `git push`, with no argument, goes,
+read from git each time and for two branches: the one checked out, and a new one,
+since work is often pushed from a branch made after the check.
+
+- The remote is the one git would use: `branch.<name>.pushRemote`,
+  `remote.pushDefault`, `branch.<name>.remote`, the only remote, then `origin`. A
+  new branch has no setting of its own, so it goes to `remote.pushDefault`, the
+  only remote, or `origin`. A branch that tracks one of the same repository (the
+  remote `.`) is read as having no remote of its own.
+- Every URL the remote pushes to counts, `pushurl` and `pushInsteadOf` included.
+- A URL agrees when it is at the declared place or under it. Upper and lower case
+  are the same, one trailing `.git` is dropped, and the port is not compared.
+- One URL that does not agree is a drift, from either branch.
+- A URL basou cannot take a host and a path from never agrees: a remote helper
+  (`codecommit::`, or a remote with a `vcs`), an IPv6 host, a path with a `:`, `@`
+  or `?` in it, percent-encoded or not, and one that git, or the host, could read
+  in another way.
+
+Not looked at: another remote, such as the one a fork came from; another branch
+with a setting of its own; what `includeIf.onbranch` includes for the branch
+checked out and not for a new one, which is read as if it were for both; a
+remote or a URL named on the command line; the `GIT_*` variables of the
+environment, such as `GIT_CONFIG_GLOBAL`, which basou runs git without. basou
+asks the host nothing, so it does not say whether the repository there is
+private.
+
+An alias from `~/.ssh/config` is a host like any other here, and is known on
+that machine only. In a manifest several machines share, give the remotes the
+real host.
+
+**What it does.** `basou project check` shows a drift, and shows a repository
+without `push_to` and where it goes. The position holds one line with how many
+repositories do not agree or could not be compared
+([generated-markdown](generated-markdown.md)). No push is stopped. While a
+repository drifts, `basou project wiring` judges one the manifest does not call
+public as if it did, and gives `"visibility": "public"` with `"pushesElsewhere":
+true` in its `risks`: `private` was declared of the place it was meant to go.
+`basou board record` does not write a record into it, nor into one it could not
+compare, nor into a git repository inside it that the manifest does not list and
+that does not agree with its `push_to` ([board.md](board.md)). `basou project
+check` does not look for such a repository. Nothing else changes: `basou project
+gitignore` still goes by `visibility` alone, since it writes to the repository.
+
+**A value basou does not read.** Any value loads, an empty one and a list
+included, so that a slip in one line does not make the manifest unreadable. One of
+another form is reported and compared with nothing. It is never printed, nor given
+in a `--json` output that holds the manifest's entries, since a whole URL pasted
+there can carry a token. A later version may come to read a form this one does not.
+A `basou` before `1.12.0` keeps the key and ignores it.
+
+**In `basou project check --json`**, `push` is there when the manifest has `repos`:
+
+```json
+{
+  "ok": false,
+  "repos": [
+    {
+      "repo": "../app",
+      "declared": "github.com/my-org",
+      "status": "drift",
+      "destinations": [
+        {
+          "kind": "address",
+          "address": "github.com/elsewhere/app",
+          "remote": "origin",
+          "branches": ["current", "new"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+| `status` | |
+|---|---|
+| `match` | every URL agrees |
+| `drift` | at least one does not |
+| `invalid` | `push_to` is not `<host>/<owner>`; `declared` is left out |
+| `undeclared` | no `push_to` |
+| `no_remote` | git has nothing to push to |
+| `unreachable` | the path is in no git repository on this machine |
+| `failed` | git failed on it |
+
+`kind` is `address`, `local` (a path on the machine, which is not given) or
+`unreadable`; `address` is there for the first only, and never holds a user or a
+password. `remote` is left out when the config gives a URL in place of a name.
+`branches` holds `current`, `new`, or both. `ok` is false for a `drift`, an
+`invalid`, and a `failed` that has a `push_to`. These values may grow: see
+[compatibility](compatibility.md#where-a-repository-pushes-values-may-be-added).
 
 ## §5.1 `session.yaml` minimal schema
 

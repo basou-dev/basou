@@ -81,7 +81,7 @@ export function isGitNotFound(error: unknown): boolean {
  * broken repo as "no repo" would fire the fallback (or print a misleading
  * "run git init") instead of surfacing the actual error.
  */
-function isNotAGitRepository(error: unknown): boolean {
+export function isNotAGitRepository(error: unknown): boolean {
   let cur: unknown = error;
   for (let i = 0; i < 4 && cur instanceof Error; i++) {
     if (/not a git repository/i.test(cur.message)) return true;

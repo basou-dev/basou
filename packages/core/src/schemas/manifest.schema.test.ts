@@ -220,6 +220,23 @@ describe("ManifestSchema", () => {
     expect(ManifestSchema.safeParse(variant).success).toBe(true);
   });
 
+  it("loads any push_to and keeps it, so a slip in one line cannot make the manifest unreadable", () => {
+    for (const push_to of [
+      "github.com/my-org",
+      "https://github.com/my-org",
+      "",
+      null,
+      5,
+      ["github.com/my-org", "git.example/mirror"],
+      { place: "github.com/my-org" },
+    ]) {
+      const variant = { ...VALID_MANIFEST, repos: [{ path: "../x", push_to }] };
+      const parsed = ManifestSchema.safeParse(variant);
+      expect(parsed.success, JSON.stringify(push_to)).toBe(true);
+      expect(parsed.data?.repos?.[0]?.push_to).toEqual(push_to);
+    }
+  });
+
   it("rejects an unknown instructions mode", () => {
     const variant = { ...VALID_MANIFEST, repos: [{ path: "../x", instructions: "managed" }] };
     expect(ManifestSchema.safeParse(variant).success).toBe(false);

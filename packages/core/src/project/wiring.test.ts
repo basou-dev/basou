@@ -57,6 +57,29 @@ describe("summarizeWiring", () => {
     expect(s.risks).toHaveLength(0);
   });
 
+  it("judges a repo that would push elsewhere than it declares as public, and says why", () => {
+    const tracked = files({ "AGENTS.md": { tracked: true } });
+    const at = { reachable: true, instructionFiles: tracked, pushesElsewhere: true };
+    const s = summarizeWiring([
+      { path: ".", visibility: "private", ...at },
+      { path: "../unset", ...at },
+      { path: "../pub", visibility: "future-public", ...at },
+      { path: "../self", visibility: "private", self: true, ...at },
+      { path: "../clean", visibility: "private", ...at, instructionFiles: files() },
+    ]);
+    expect(s.ok).toBe(false);
+    expect(s.risks).toEqual([
+      { repo: ".", visibility: "public", pushesElsewhere: true, file: "AGENTS.md" },
+      { repo: "../unset", visibility: "public", pushesElsewhere: true, file: "AGENTS.md" },
+      // Public by its own declaration already.
+      { repo: "../pub", visibility: "future-public", file: "AGENTS.md" },
+    ]);
+    expect(s.unknown).toEqual([]);
+    expect(s.self).toEqual(["../self"]);
+    // The facts still say what the manifest says.
+    expect(s.repos[0]?.visibility).toBe("private");
+  });
+
   it("is ok when a public repo's instruction files are all present and untracked (gitignored symlinks)", () => {
     const s = summarizeWiring([
       { path: "../takuhon", visibility: "public", reachable: true, instructionFiles: files() },

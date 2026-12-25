@@ -70,7 +70,17 @@ Conventions on this page:
   under a `.basou/` directory, and, unless `--not-private` is given, refuses
   a `records/` unless the innermost of the manifest's repos that holds it is
   declared private: a repo nested in a private one decides by its own
-  visibility.
+  visibility. From `1.12.0`, unless `--not-private` is given, it refuses too
+  while that repo declares `push_to` and is not known to push there: a plain
+  `git push` goes somewhere else, `push_to` is not of the form basou reads, or
+  git failed ([schemas §4.3](schemas.md#43-where-a-repository-is-pushed-push_to)).
+  Every entry of the manifest for that repo is held to that, one for a directory
+  in it too, and a git repository inside it which the manifest does not list,
+  when it holds `records/`, is held to the same `push_to`. Where an entry that
+  holds `records/` declares `push_to`, an entry for `records/` itself counts as
+  well: alone when `records/` is a repo's root, else beside the one around it. A
+  repo with no remote passes, and one without `push_to` is judged by its
+  visibility alone, whatever is inside it.
 - A record's file name is a ULID whose time is the record's `recorded_at`,
   with `.json`. Any other file in `records/` is passed over. The previous
   record is the last by name. A record written before basou 0.70.1 has a
@@ -940,7 +950,8 @@ In this order, and nothing is written when any step refuses:
    with `--dry-run` too): `board.yaml` and the manifest read, the board is a
    file named `board.yaml`, and `records/` is not under `.basou/` and, unless
    `--not-private` is given, the innermost of the manifest's repos that holds
-   it is declared private.
+   it is declared private and pushes where its `push_to`, if it has one, says
+   ([1](#1-files-and-versions)).
 2. **The input is JSON.**
 3. **It names no other workspace.** Every string and number of the input,
    and every key that is not a word of its shape (a key of `observed` or of

@@ -224,6 +224,19 @@ a session in a layout basou never creates, as [the next
 section](#a-layout-basou-never-creates-may-come-to-be-refused) bounds; the
 `reason` it gains names what is not followed.
 
+### Where a repository pushes: values may be added
+
+In the `push` of `basou project check --json`, `status`, `kind` and `branches`
+may gain values within a `1.x` line, which the additive rule above does not cover
+by itself. Today's are listed in [schemas
+§4.3](schemas.md#43-where-a-repository-is-pushed-push_to).
+
+1. **Only `match` says that a repository pushes where it declares.** A consumer
+   reads a `status` it does not know as not agreeing.
+2. **A `push_to` of a form reported as `invalid` may come to be read** by a later
+   minor, and then has another `status`.
+3. **`ok` stays true for a manifest that declares no `push_to`.**
+
 ### A layout basou never creates may come to be refused
 
 Within `1.x` a command may come to refuse, or to stop following, an entry of
@@ -798,7 +811,12 @@ Within `1.x`:
    board's measurement across zero, either way, and what `basou board
    record` comes to refuse (6) moves an invocation from `0` to non-zero.
    The changelog says when a release does either.
-8. **What basou never creates in a board's `records/`** — anything there
+8. **`basou board record` refuses, from `1.12.0`, a repository that declares
+   `push_to` and is not known to push there**, or whose `records/` is in a git
+   repository inside it that is not ([board.md](board.md)). Only a
+   manifest that declares `push_to` can meet it, so an invocation that succeeded
+   before goes on succeeding until someone writes the key.
+9. **What basou never creates in a board's `records/`** — anything there
    but regular files — may come to be refused or passed over, under the
    bounds of [A layout basou never creates may come to be
    refused](#a-layout-basou-never-creates-may-come-to-be-refused).

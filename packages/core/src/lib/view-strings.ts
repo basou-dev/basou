@@ -198,6 +198,12 @@ export type ViewStrings = {
      * {@link isPositionNearbyLine}.
      */
     nearbyUncaptured: (n: number) => string;
+    /**
+     * In "where you are now": how many of the workspace's repos are not known
+     * to push where the manifest's `push_to` says. basou's own words around a
+     * count: see {@link isPositionPushLine}.
+     */
+    unconfirmedPushes: (n: number) => string;
     bannerUnverifiable: (n: number) => string;
     bannerStale: (parts: string) => string;
     partNew: (n: number) => string;
@@ -345,6 +351,27 @@ export function isPositionNearbyLine(line: string): boolean {
   return Object.values(NEARBY_LINE).some((render) => render(count) === line);
 }
 
+// The position's line on repos whose push goes elsewhere than declared, or may
+// (one basou could not compare is counted too), by language. It names neither
+// the repo nor the place: a name can be another workspace's, and the line would
+// then be withheld from the very session about to push.
+const PUSH_LINE = {
+  en: (n: number) =>
+    `- ⚠️ ${n} repo(s) may push elsewhere than their \`push_to\` says. Before pushing, see \`basou project check\`.`,
+  ja: (n: number) =>
+    `- ⚠️ push の送り先が \`push_to\` の宣言と合わない、または確かめられない repo が ${n} 個あります。push の前に \`basou project check\` で確かめてください。`,
+} as const;
+
+/**
+ * Whether a line of a position is, to the letter, the one that counts repos
+ * not known to push where they declare. Passed over by a scan for other
+ * workspaces' names, as {@link isPositionNearbyLine}'s line is.
+ */
+export function isPositionPushLine(line: string): boolean {
+  const count = Number(/\d+(?= (?:repo|個))/.exec(line)?.[0]);
+  return Object.values(PUSH_LINE).some((render) => render(count) === line);
+}
+
 const EN: ViewStrings = {
   relativeAge: relativeAgeEn,
   common: {
@@ -407,6 +434,7 @@ const EN: ViewStrings = {
     federatedFreshnessNote:
       "Note: the freshness verdict covers only this machine's local store. Missed work on other hosts cannot be assessed here (run `basou refresh` on each host to sync).",
     nearbyUncaptured: NEARBY_LINE.en,
+    unconfirmedPushes: PUSH_LINE.en,
     bannerUnverifiable: (n) =>
       `> ⚠️ **Re-import needed** — ${n} session(s) changed in the native logs but cannot be imported by a plain refresh. Re-import with \`basou refresh --force\` (details under "Is this current" at the bottom).`,
     bannerStale: (parts) =>
@@ -559,6 +587,7 @@ const JA: ViewStrings = {
     federatedFreshnessNote:
       "注: 鮮度判定はこのマシンのローカルストアのみが対象です。他ホストの取りこぼしは判定できません(各ホストで basou refresh を実行し同期してください)。",
     nearbyUncaptured: NEARBY_LINE.ja,
+    unconfirmedPushes: PUSH_LINE.ja,
     bannerUnverifiable: (n) =>
       `> ⚠️ **再取り込みが必要** — native ログが変化したが通常の refresh では取り込めないセッションが ${n} 件あります。\`basou refresh --force\` で再取り込みしてください(詳細は末尾「これは最新か」)。`,
     bannerStale: (parts) =>

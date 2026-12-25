@@ -276,6 +276,8 @@ export {
 } from "./events/index.js";
 export type { DiffResult, FileChange, FileChangeStatus } from "./git/diff.js";
 export { getChangesSince, getDiff } from "./git/diff.js";
+export type { PushBranch, PushTarget } from "./git/push-urls.js";
+export { readPushTargets } from "./git/push-urls.js";
 export type { GitSnapshot } from "./git/snapshot.js";
 export {
   getSnapshot,
@@ -327,6 +329,7 @@ export {
   hookNoticeStrings,
   isPositionBoardLine,
   isPositionNearbyLine,
+  isPositionPushLine,
   presetStrings,
   resolveAnchorContentLanguage,
   resolveRepoContentLanguage,
@@ -375,6 +378,21 @@ export {
   renderViewPresetBlock,
   summarizePresetPlan,
 } from "./project/preset.js";
+export type {
+  PushDestination,
+  PushDestinationSummary,
+  RepoPushDestination,
+  RepoPushFacts,
+  RepoPushStatus,
+  RepoPushVerdict,
+} from "./project/push-destination.js";
+export {
+  isPushDeclaration,
+  isPushUnconfirmed,
+  judgePushDestination,
+  readPushDestination,
+  summarizePushDestinations,
+} from "./project/push-destination.js";
 export type { RenamePlan } from "./project/rename.js";
 export { pathBasename, planRename } from "./project/rename.js";
 export type {

@@ -65,6 +65,13 @@ export type RepoEntry = {
    * hands-off. Resolve the effective mode with {@link instructionMode}.
    */
   instructions?: RepoInstructions | undefined;
+  /**
+   * Where the repo is meant to be pushed (`<host>/<owner>`), as a person wrote
+   * it, whatever that is: a value that is not `isPushDeclaration` may hold a
+   * token and is not to be printed. Compared with where git pushes by
+   * `judgePushDestination`.
+   */
+  push_to?: unknown;
 };
 
 /**

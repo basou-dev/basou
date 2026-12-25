@@ -10,6 +10,7 @@ import {
   hookNoticeStrings,
   isPositionBoardLine,
   isPositionNearbyLine,
+  isPositionPushLine,
   presetStrings,
   resolveAnchorContentLanguage,
   resolveRepoContentLanguage,
@@ -366,6 +367,24 @@ describe("isPositionNearbyLine", () => {
     }
     expect(isPositionNearbyLine("")).toBe(false);
     expect(isPositionNearbyLine("⚠️ 3 Codex session(s) of a project")).toBe(false);
+  });
+});
+
+describe("isPositionPushLine", () => {
+  it("knows the line on repos that may push elsewhere, to the letter, in either language", () => {
+    for (const lang of ["en", "ja"] as const) {
+      for (const n of [1, 12, 9_999]) {
+        const line = viewStrings(lang).orientation.unconfirmedPushes(n);
+        const digits = new RegExp(`${n}(?= (?:repo|個))`);
+        expect(line).toMatch(digits);
+        expect(isPositionPushLine(line)).toBe(true);
+        for (const other of [line.slice(2), `${line} and more`, line.replace(digits, "0x1")]) {
+          expect(isPositionPushLine(other)).toBe(false);
+        }
+      }
+    }
+    expect(isPositionPushLine("")).toBe(false);
+    expect(isPositionPushLine("- ⚠️ 3 repo(s) of a project")).toBe(false);
   });
 });
 

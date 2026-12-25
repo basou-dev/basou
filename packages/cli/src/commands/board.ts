@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
@@ -29,12 +30,14 @@ import {
   effortStartOf,
   findErrorCode,
   isBoardTimeZone,
+  isPushUnconfirmed,
   type Manifest,
   measureBoard,
   measureBoardLive,
   NO_PREVIOUS_RECORDS,
   parseBoardDeclaration,
   parseRecordInput,
+  type RepoEntry,
   readManifest,
   readPreviousRecords,
   recordEntries,
@@ -52,6 +55,7 @@ import {
 } from "../lib/error-render.js";
 import { findForeignWorkspaceFields } from "../lib/foreign-workspace-warn.js";
 import { probeStaleness } from "../lib/provenance-actions.js";
+import { judgeDeclaredPush, judgeDeclaredPushFrom } from "../lib/push-destinations.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import { BASOU_BUILD, BASOU_CLI_VERSION } from "../program.js";
 import type { ImportContext } from "./import.js";
@@ -169,7 +173,7 @@ failure (docs/spec/compatibility.md, Exit codes).`,
     .option("--dry-run", "Check the input and measure again, but write nothing")
     .option(
       "--not-private",
-      "Record even when no repo the manifest declares private holds records/ (a record holds what the trail holds)",
+      "Record even when no repo the manifest declares private holds records/, or the one that does is not known to push where its `push_to` says (a record holds what the trail holds)",
     )
     .option("--json", "Output the result as JSON")
     .option("-v, --verbose", "Show error causes")
@@ -821,7 +825,10 @@ function errorCode(error: unknown): string | undefined {
 // Where records go, checked before the input is read, with --dry-run too: the
 // records/ beside a file named board.yaml (one board a directory), never under
 // a .basou/ directory, and, unless --not-private, inside a repo the manifest
-// declares private, since a record holds what the trail holds.
+// declares private and that pushes where it declares, if it does declare that,
+// since a record holds what the trail holds. A git repository inside that one
+// which the manifest does not list is held to the same `push_to`, and a records/
+// that is one the manifest lists goes by its own entry.
 async function checkRecordsPlace(
   loaded: LoadedBoard,
   recordsDir: string,
@@ -849,19 +856,67 @@ async function checkRecordsPlace(
     );
   }
   if (!notPrivate) {
-    let holder: { real: string; private: boolean } | undefined;
+    // `records/` can be a repo's own root: git is asked there once it exists.
+    const records = await lstat(recordsDir)
+      .then((entry) => (entry.isDirectory() ? realpath(recordsDir) : undefined))
+      .catch(() => undefined);
+    const place = records ?? dir;
+    // The manifest's repos that hold it, the innermost first; of two entries
+    // for one directory, the one written first.
+    const holders: { real: string; repo: RepoEntry }[] = [];
     for (const repo of loaded.manifest.repos ?? []) {
       const real = await realpath(resolve(loaded.root, repo.path)).catch(() => undefined);
-      if (real === undefined || (dir !== real && !dir.startsWith(`${real}${sep}`))) continue;
-      // The innermost repo holds it.
-      if (holder === undefined || real.length > holder.real.length) {
-        holder = { real, private: repo.visibility === "private" };
-      }
+      if (real === undefined) continue;
+      if (place === real || place.startsWith(`${real}${sep}`)) holders.push({ real, repo });
     }
-    if (holder?.private !== true) {
+    holders.sort((a, b) => b.real.length - a.real.length);
+    const isGitRoot = (real: string) => existsSync(join(real, ".git"));
+    // An entry for `records/` itself counts only where some entry here declares
+    // `push_to`: a manifest without it is judged as it was before the key
+    // existed. It decides alone when `records/` is a repo's root, and beside
+    // the one around it when it is a plain directory of that one's.
+    const own = holders.some((h) => h.repo.push_to !== undefined)
+      ? holders.find((h) => h.real === records)
+      : undefined;
+    const holder =
+      own !== undefined && isGitRoot(own.real) ? own : holders.find((h) => h.real !== records);
+    if (
+      holder?.repo.visibility !== "private" ||
+      (own !== undefined && own.repo.visibility !== "private")
+    ) {
       throw new RecordRefusal(
         `${displayPath(shown)} is not in a repo the manifest declares private, and a record holds what the trail holds (open tracks, time worked, model names). Pass --not-private to record there anyway; nothing was written.`,
       );
+    }
+    // Declared private of the place it was meant to go to, not of another. What
+    // could not be compared is refused too: nothing says it is that place. Every
+    // entry for the repo that holds it speaks, one for a directory in it too.
+    const root = holders.find((h) => isGitRoot(h.real));
+    for (const { real, repo } of holders) {
+      if (root !== undefined && real.length < root.real.length) break;
+      const push = await judgeDeclaredPush(loaded.root, repo);
+      if (push !== undefined && isPushUnconfirmed(push)) {
+        const why =
+          push.status === "drift"
+            ? "a plain `git push` there goes somewhere its `push_to` does not cover"
+            : push.status === "invalid"
+              ? "its `push_to` is not `<host>/<owner>`, so where a push goes could not be compared"
+              : "git could not say where a push there goes, to compare with its `push_to`";
+        throw new RecordRefusal(
+          `${displayPath(shown)} is in a repo the manifest declares private, but ${why}, and a record holds what the trail holds (open tracks, time worked, model names). See \`basou project check\` and fix it, or pass --not-private to record there anyway. Nothing was written.`,
+        );
+      }
+      // The entry's own place agrees, so what does not is a repo inside it.
+      const from = await judgeDeclaredPushFrom(place, repo);
+      if (from !== undefined && isPushUnconfirmed(from)) {
+        const why =
+          from.status === "drift"
+            ? "a plain `git push` there goes somewhere the `push_to` of that repo does not cover"
+            : "git could not say where a push there goes, to compare with the `push_to` of that repo";
+        throw new RecordRefusal(
+          `${displayPath(shown)} is in a git repository the manifest does not list, inside a repo it declares private, and ${why}, and a record holds what the trail holds (open tracks, time worked, model names). List that repository in the manifest's \`repos\`, fix its remote, or pass --not-private to record there anyway. Nothing was written.`,
+        );
+      }
     }
   }
   try {

@@ -27,12 +27,14 @@ import {
   ensureBasouDirectory,
   parseBoardDeclaration,
   type RepoEntry,
+  readManifest,
   writeManifest,
 } from "@basou/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { probeStaleness } from "../lib/provenance-actions.js";
 import { BASOU_CLI_VERSION } from "../program.js";
 import {
+  type BoardRecordOptions,
   doRunBoardGuide,
   doRunBoardInit,
   doRunBoardMeasure,
@@ -1290,6 +1292,305 @@ describe("basou board record", () => {
     } finally {
       await rm(outside, { recursive: true, force: true });
     }
+  });
+
+  it("refuses records in a private repo not known to push where it declares, unless --not-private", async () => {
+    const { repo, input } = await judged();
+    const git = (...args: string[]) => execFileAsync("git", args, { cwd: repo });
+    await git("remote", "add", "origin", "https://s3cret@github.com/elsewhere/plan.git");
+    const manifest = await readManifest(basouPaths(repo));
+    const declare = (push_to: unknown) =>
+      writeManifest(
+        basouPaths(repo),
+        { ...manifest, repos: [{ path: ".", visibility: "private", push_to }] },
+        { force: true },
+      );
+    await declare("github.com/me");
+    const { out, err } = capture();
+    for (const dryRun of [true, false]) {
+      err.length = 0;
+      process.exitCode = 0;
+      await runBoardRecord({ dryRun }, fed(repo, input));
+      expect(err.join("\n")).toContain(
+        "board/records is in a repo the manifest declares private, but a plain `git push` there goes somewhere its `push_to` does not cover, and a record holds what the trail holds (open tracks, time worked, model names). See `basou project check` and fix it, or pass --not-private to record there anyway. Nothing was written.",
+      );
+      expect(process.exitCode).toBe(1);
+    }
+    // What could not be compared is refused as well.
+    const refused = async (why: string) => {
+      err.length = 0;
+      process.exitCode = 0;
+      await runBoardRecord({}, fed(repo, input));
+      expect(err.join("\n")).toContain(`declares private, but ${why}, and a record holds`);
+      expect(err.join("\n")).not.toContain("s3cret");
+      expect(process.exitCode).toBe(1);
+    };
+    for (const push_to of ["https://s3cret@github.com/elsewhere", null]) {
+      await declare(push_to);
+      await refused(
+        "its `push_to` is not `<host>/<owner>`, so where a push goes could not be compared",
+      );
+    }
+    await declare("github.com/me");
+    expect(out).toEqual([]);
+    await expect(readdir(join(repo, "board"))).resolves.toEqual(["board.yaml"]);
+    process.exitCode = 0;
+    // The digest covers the manifest and the repo: judge what stands now.
+    const again = async () => ({
+      ...input,
+      measure_digest: (await doRunBoardMeasure({ json: true }, ctx(repo))).digest,
+    });
+    const passed = await doRunBoardRecord({ notPrivate: true }, fed(repo, await again()));
+    expect(passed.record).not.toBeNull();
+    await declare("github.com/elsewhere");
+    expect((await doRunBoardRecord({}, fed(repo, await again()))).record).not.toBeNull();
+    // With no remote it pushes nowhere.
+    await declare("github.com/me");
+    await git("remote", "remove", "origin");
+    expect((await doRunBoardRecord({}, fed(repo, await again()))).record).not.toBeNull();
+  });
+
+  it("refuses records in a private repo git fails on, when it declares where to push", async () => {
+    const { repo, input } = await judged();
+    await execFileAsync("git", ["init", "-q"], { cwd: join(repo, "board") });
+    await writeFile(join(repo, "board", ".git", "config"), "[broken\n");
+    const manifest = await readManifest(basouPaths(repo));
+    const inner = { path: "board", visibility: "private", push_to: "github.com/me" } as const;
+    await writeManifest(
+      basouPaths(repo),
+      { ...manifest, repos: [{ path: ".", visibility: "private" }, inner] },
+      { force: true },
+    );
+    const { err } = capture();
+    await runBoardRecord({}, fed(repo, input));
+    expect(err.join("\n")).toContain(
+      "board/records is in a repo the manifest declares private, but git could not say where a push there goes, to compare with its `push_to`, and a record holds",
+    );
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+  });
+
+  // A git repository inside the private one that the manifest does not list: what
+  // is written in it is pushed from it, not from the repo around it.
+  describe("in a git repository the manifest does not list", () => {
+    const refusal = (why: string) =>
+      `is in a git repository the manifest does not list, inside a repo it declares private, and ${why}, and a record holds what the trail holds (open tracks, time worked, model names). List that repository in the manifest's \`repos\`, fix its remote, or pass --not-private to record there anyway. Nothing was written.`;
+    const ELSEWHERE = refusal(
+      "a plain `git push` there goes somewhere the `push_to` of that repo does not cover",
+    );
+
+    /** A judged board, its workspace's repo pushing where it declares (when it does declare). */
+    async function nested(at: string, push_to?: string) {
+      const { repo, input } = await judged();
+      const git = (cwd: string, ...args: string[]) =>
+        execFileAsync("git", args, { cwd: join(repo, cwd) });
+      await git(".", "remote", "add", "origin", "https://github.com/me/plan.git");
+      await writeManifest(
+        basouPaths(repo),
+        {
+          ...(await readManifest(basouPaths(repo))),
+          repos: [
+            { path: ".", visibility: "private", ...(push_to !== undefined ? { push_to } : {}) },
+          ],
+        },
+        { force: true },
+      );
+      await mkdir(join(repo, at), { recursive: true });
+      await git(at, "init", "-q");
+      const record = async (options: BoardRecordOptions = {}) => {
+        const { err } = capture();
+        // The digest covers the manifest and the repo: judge what stands now.
+        const { digest } = await doRunBoardMeasure(
+          { json: true, ...(options.board !== undefined ? { board: options.board } : {}) },
+          ctx(repo),
+        );
+        process.exitCode = 0;
+        await runBoardRecord(options, fed(repo, { ...input, measure_digest: digest }));
+        const code = process.exitCode;
+        process.exitCode = 0;
+        return { code, err: err.join("\n") };
+      };
+      return { repo, git, record };
+    }
+
+    it.each([
+      ["the board's directory", "board"],
+      ["the records' own directory", "board/records"],
+    ])("refuses records when %s is one that pushes elsewhere", async (_, at) => {
+      const { repo, git, record } = await nested(at, "github.com/me/plan");
+      await git(at, "remote", "add", "origin", "https://s3cret@github.com/me/public.git");
+      const before = await readdir(join(repo, "board"), { recursive: true });
+      for (const dryRun of [true, false]) {
+        const { code, err } = await record({ dryRun });
+        expect(err).toContain(`board/records ${ELSEWHERE}`);
+        expect(err).not.toContain("s3cret");
+        expect(code).toBe(1);
+      }
+      expect(await readdir(join(repo, "board"), { recursive: true })).toEqual(before);
+      expect(await record({ notPrivate: true })).toMatchObject({ code: 0, err: "" });
+    });
+
+    it("refuses records when git cannot say where it pushes", async () => {
+      const { repo, git, record } = await nested("board", "github.com/me/plan");
+      await git("board", "remote", "add", "origin", "https://github.com/me/plan.git");
+      await writeFile(join(repo, "board", ".git", "config"), "[broken\n");
+      const why =
+        "git could not say where a push there goes, to compare with the `push_to` of that repo";
+      expect(await record()).toMatchObject({ code: 1, err: expect.stringContaining(refusal(why)) });
+      // A `.git` that leads nowhere, above the directory asked about.
+      await rm(join(repo, "board", ".git"), { recursive: true });
+      await writeFile(join(repo, "board", ".git"), "gitdir: ../gone\n");
+      await mkdir(join(repo, "board", "records"));
+      expect(await record()).toMatchObject({ code: 1, err: expect.stringContaining(refusal(why)) });
+    });
+
+    it("records in one that pushes where the repo around it declares, or nowhere", async () => {
+      const { git, record } = await nested("board", "github.com/me");
+      expect(await record()).toMatchObject({ code: 0, err: "" });
+      await git("board", "remote", "add", "origin", "git@github.com:Me/notes.git");
+      expect(await record()).toMatchObject({ code: 0, err: "" });
+    });
+
+    it("records as before when the repo around it declares no push_to", async () => {
+      const { git, record } = await nested("board");
+      await git("board", "remote", "add", "origin", "https://github.com/elsewhere/public.git");
+      expect(await record()).toMatchObject({ code: 0, err: "" });
+    });
+
+    it("asks git from where the records go when the repo is not the workspace's own", async () => {
+      const repo = await workspace([
+        { path: ".", visibility: "public" },
+        { path: "notes", visibility: "private", push_to: "github.com/me/notes" },
+      ]);
+      await placeBoard(repo, boardYaml([MD]), "notes/plan/board/board.yaml");
+      const start = async (at: string, name: string) => {
+        const git = (...args: string[]) => execFileAsync("git", args, { cwd: join(repo, at) });
+        await git("init", "-q");
+        await git("remote", "add", "origin", `https://github.com/me/${name}.git`);
+      };
+      await start("notes", "notes");
+      const refused = async () => {
+        const { err } = capture();
+        await runBoardRecord({ board: "notes/plan/board/board.yaml" }, fed(repo, "{}"));
+        process.exitCode = 0;
+        return err.join("\n");
+      };
+      expect(await refused()).toContain("The record's input was refused");
+      await start("notes/plan", "public");
+      expect(await refused()).toContain(`notes/plan/board/records ${ELSEWHERE}`);
+    });
+
+    describe.each(["board", "board/records"])("when the manifest does list %s", (at) => {
+      const list = async (
+        repo: string,
+        entry: { visibility: "private" | "public"; push_to?: string },
+      ) => {
+        const manifest = await readManifest(basouPaths(repo));
+        const repos = [...(manifest.repos ?? []).slice(0, 1), { path: at, ...entry }];
+        await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+      };
+
+      it("goes by its own entry", async () => {
+        const { repo, git, record } = await nested(at, "github.com/me/plan");
+        await git(at, "remote", "add", "origin", "https://github.com/me/notes.git");
+        await list(repo, { visibility: "private", push_to: "github.com/me/notes" });
+        expect(await record()).toMatchObject({ code: 0, err: "" });
+        await list(repo, { visibility: "private" });
+        expect(await record()).toMatchObject({ code: 0, err: "" });
+        await list(repo, { visibility: "private", push_to: "github.com/me/other" });
+        const drift = await record();
+        expect(drift.err).toContain(
+          "board/records is in a repo the manifest declares private, but a plain",
+        );
+        expect(drift.code).toBe(1);
+        await list(repo, { visibility: "public", push_to: "github.com/me/notes" });
+        const open = await record();
+        expect(open.err).toContain("board/records is not in a repo the manifest declares private");
+        expect(open.code).toBe(1);
+      });
+    });
+
+    it("records in a records/ that is a private repo of its own inside a public one", async () => {
+      const { repo, git, record } = await nested("board/records");
+      await git("board/records", "remote", "add", "origin", "https://github.com/me/notes.git");
+      const list = async (push_to?: string) => {
+        const manifest = await readManifest(basouPaths(repo));
+        const repos = [
+          { path: ".", visibility: "public" as const },
+          {
+            path: "board/records",
+            visibility: "private" as const,
+            ...(push_to ? { push_to } : {}),
+          },
+        ];
+        await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+      };
+      await list("github.com/me/notes");
+      expect(await record({ board: "board/board.yaml" })).toMatchObject({ code: 0, err: "" });
+      // As before the key existed: by the repo around the board.
+      await list();
+      expect(await record({ board: "board/board.yaml" })).toMatchObject({
+        code: 1,
+        err: expect.stringContaining("is not in a repo the manifest declares private"),
+      });
+    });
+
+    // The repo around it pushes to github.com/me/plan throughout.
+    it.each([
+      ["a second entry for the same repo", "./", "github.com/me/other", undefined],
+      ["the repo, past an entry for a directory in it", "board", undefined, "github.com/me/other"],
+      ["the repo, past an entry for records/", "board/records", undefined, "github.com/me/other"],
+      ["an entry for a directory in the repo", "board", "github.com/me/other", undefined],
+      ["an entry for records/", "board/records", "github.com/me/other", undefined],
+    ])("holds a record to the push_to of %s", async (_, path, push_to, around) => {
+      const { repo, record } = await nested("elsewhere");
+      await mkdir(join(repo, "board", "records"));
+      const list = async (inner?: string, outer?: string) => {
+        const manifest = await readManifest(basouPaths(repo));
+        const entry = (at: string, to?: string) => ({
+          path: at,
+          visibility: "private" as const,
+          ...(to !== undefined ? { push_to: to } : {}),
+        });
+        const repos = [entry(".", outer), entry(path, inner)];
+        await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+      };
+      await list(push_to, around);
+      const { code, err } = await record();
+      expect(err).toContain(
+        "board/records is in a repo the manifest declares private, but a plain `git push` there goes somewhere",
+      );
+      expect(code).toBe(1);
+      const agrees = "github.com/me/plan";
+      await list(push_to && agrees, around && agrees);
+      expect(await record()).toMatchObject({ code: 0, err: "" });
+    });
+
+    it("refuses records in a plain directory listed as public, once an entry declares push_to", async () => {
+      const { repo, record } = await nested("elsewhere", "github.com/me/plan");
+      await mkdir(join(repo, "board", "records"));
+      const manifest = await readManifest(basouPaths(repo));
+      const repos = [
+        ...(manifest.repos ?? []),
+        { path: "board/records", visibility: "public" as const },
+      ];
+      await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+      expect(await record()).toMatchObject({
+        code: 1,
+        err: expect.stringContaining("is not in a repo the manifest declares private"),
+      });
+    });
+
+    it("records as before in a records/ listed as public when no entry declares push_to", async () => {
+      const { repo, record } = await nested("board/records");
+      const manifest = await readManifest(basouPaths(repo));
+      const repos = [
+        ...(manifest.repos ?? []),
+        { path: "board/records", visibility: "public" as const },
+      ];
+      await writeManifest(basouPaths(repo), { ...manifest, repos }, { force: true });
+      expect(await record()).toMatchObject({ code: 0, err: "" });
+    });
   });
 
   it("refuses records in a repo inside the private one that the manifest does not declare private", async () => {

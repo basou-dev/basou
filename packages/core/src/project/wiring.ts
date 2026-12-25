@@ -36,6 +36,12 @@ export type RepoWiringFacts = {
    * risk / unknown verdicts. Absent => the default `hub` behavior, unchanged.
    */
   self?: boolean | undefined;
+  /**
+   * True when a plain `git push` of this repo goes somewhere its declared
+   * `push_to` does not cover. It is then judged as public: `private` was
+   * declared of the place it was meant to go.
+   */
+  pushesElsewhere?: boolean | undefined;
   /** False when the repo path could not be resolved / is not a usable git repo. */
   reachable: boolean;
   /** Per instruction-file facts (omitted/empty when unreachable). */
@@ -49,6 +55,11 @@ export type RepoWiringFacts = {
 export type WiringRisk = {
   repo: string;
   visibility: Extract<RepoVisibility, "public" | "future-public">;
+  /**
+   * Set when `visibility` is not what the manifest says but how the repo is
+   * treated: it would push somewhere its `push_to` does not cover.
+   */
+  pushesElsewhere?: true;
   file: string;
 };
 
@@ -86,7 +97,8 @@ function isPublicFacing(v: RepoVisibility | undefined): v is "public" | "future-
  * files is `incomplete` (a wiring gap, not a privacy problem). A `self` repo is
  * reported as `self` and bypasses the risk / unknown verdicts entirely — its
  * instruction files are committed by design — though a genuinely missing one is
- * still surfaced as `incomplete`. `ok` is true only when nothing is at risk,
+ * still surfaced as `incomplete`. A repo that would push elsewhere than it
+ * declares is judged as public. `ok` is true only when nothing is at risk,
  * every repo is judgeable, and every repo is reachable.
  */
 export function summarizeWiring(facts: RepoWiringFacts[]): WiringSummary {
@@ -101,15 +113,23 @@ export function summarizeWiring(facts: RepoWiringFacts[]): WiringSummary {
       unreachable.push(f.path);
       continue;
     }
+    const raised = f.pushesElsewhere === true && !isPublicFacing(f.visibility);
+    const visibility = raised ? "public" : f.visibility;
     if (f.self === true) {
       // A `self` repo's tracked instruction files are intentional (committed,
       // shared), so they are never a privacy risk and need no visibility verdict.
       self.push(f.path);
-    } else if (isPublicFacing(f.visibility)) {
+    } else if (isPublicFacing(visibility)) {
       for (const file of f.instructionFiles) {
-        if (file.tracked) risks.push({ repo: f.path, visibility: f.visibility, file: file.name });
+        if (!file.tracked) continue;
+        risks.push({
+          repo: f.path,
+          visibility,
+          ...(raised ? { pushesElsewhere: true } : {}),
+          file: file.name,
+        });
       }
-    } else if (f.visibility === undefined) {
+    } else if (visibility === undefined) {
       unknown.push(f.path);
     }
     const missing = f.instructionFiles.filter((file) => !file.present).map((file) => file.name);

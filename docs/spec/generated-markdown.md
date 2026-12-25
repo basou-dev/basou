@@ -354,6 +354,15 @@ workspace and match no registered workspace's source roots, when there are any
 It is about the whole machine, not this workspace. `basou orient` and the
 SessionStart hook show it; the file as `basou refresh` writes it does not.
 
+**Repositories that may push elsewhere.** `## Where you are now` ends, when
+there are any, with how many of the workspace's repositories may push elsewhere
+than their `push_to` says: those that would, one whose `push_to` basou cannot
+read, and one git failed on ([schemas
+§4.3](schemas.md#43-where-a-repository-is-pushed-push_to)). The line holds a
+number and no name or place, so it is never withheld; `basou project check`
+names them. git runs only for a repository that declares `push_to`. `basou
+orient`, the SessionStart hook and the file `basou refresh` writes all show it.
+
 **Open tracks lead the forward section.** `## Where you are heading` opens
 with `### Open tracks (shown until closed) (N)` when any track is open. The
 tracks are chosen and ordered as in `handoff.md` (§10.3), newest first; when

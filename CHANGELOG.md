@@ -3,6 +3,27 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Added
+
+- **`push_to` in the manifest says where a repository is meant to be pushed**,
+  as `<host>/<owner>` (`push_to: github.com/my-org` under an entry of `repos`),
+  and basou says when git would push it somewhere else. A person writes it;
+  basou never does. `basou project check` lists, for every declared repository,
+  where a plain `git push` goes, from the branch checked out and from a new one,
+  and whether that agrees, with a `push` field in its `--json` output. The
+  position a session starts with holds one line with the number of repositories
+  that do not agree or could not be compared. No push is stopped, and no host is
+  asked anything. Until the two agree, `basou project wiring` judges such a
+  repository as public and `basou board record` refuses to write into it, into one
+  it could not compare, or into a repository inside it that the manifest does not
+  list and that does not agree either, without `--not-private`, whatever its
+  `visibility` says. A manifest without `push_to` behaves as before, but for the
+  new part of `basou project check`. [Schemas
+  §4.3](docs/spec/schemas.md#43-where-a-repository-is-pushed-push_to) has the
+  rules.
+
 ## 1.11.0 — 2026-12-25
 
 ### Added
