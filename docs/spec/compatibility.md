@@ -812,7 +812,8 @@ Within `1.x`:
    record` comes to refuse (6) moves an invocation from `0` to non-zero.
    The changelog says when a release does either.
 8. **`basou board record` refuses, from `1.12.0`, a repository that declares
-   `push_to` and is not known to push there** ([board.md](board.md)). Only a
+   `push_to` and is not known to push there**, or whose `records/` is in a git
+   repository inside it that is not ([board.md](board.md)). Only a
    manifest that declares `push_to` can meet it, so an invocation that succeeded
    before goes on succeeding until someone writes the key.
 9. **What basou never creates in a board's `records/`** — anything there

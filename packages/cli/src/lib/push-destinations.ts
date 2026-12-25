@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   type BasouPaths,
   isPushUnconfirmed,
@@ -33,7 +33,7 @@ export async function gatherPushFacts(root: string, entry: RepoEntry): Promise<R
     const targets = await readPushTargets(real);
     if (targets === null) {
       // git calls a broken `.git` no repository too.
-      return { ...base, state: existsSync(join(real, ".git")) ? "failed" : "unreachable" };
+      return { ...base, state: holdsDotGit(real) ? "failed" : "unreachable" };
     }
     return targets.length === 0
       ? { ...base, state: "no_remote" }
@@ -41,6 +41,13 @@ export async function gatherPushFacts(root: string, entry: RepoEntry): Promise<R
   } catch {
     return { ...base, state: "failed" };
   }
+}
+
+/** Whether `dir`, or a directory above it, has a `.git`: git looks for one there too. */
+function holdsDotGit(dir: string): boolean {
+  if (existsSync(join(dir, ".git"))) return true;
+  const above = dirname(dir);
+  return above !== dir && holdsDotGit(above);
 }
 
 /**
@@ -55,6 +62,18 @@ export async function judgeDeclaredPush(
 ): Promise<RepoPushVerdict | undefined> {
   if (entry.push_to === undefined) return undefined;
   return judgePushDestination(await gatherPushFacts(root, entry));
+}
+
+/**
+ * The same declaration, held against where a push from `dir`, a directory in
+ * that repo, goes. Another place than the repo's own when `dir` is in a git
+ * repository inside it: what is written there is that one's to push.
+ */
+export async function judgeDeclaredPushFrom(
+  dir: string,
+  entry: RepoEntry,
+): Promise<RepoPushVerdict | undefined> {
+  return judgeDeclaredPush(dir, { ...entry, path: "." });
 }
 
 /**

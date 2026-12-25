@@ -54,7 +54,7 @@ import {
 } from "../lib/error-render.js";
 import { findForeignWorkspaceFields } from "../lib/foreign-workspace-warn.js";
 import { probeStaleness } from "../lib/provenance-actions.js";
-import { judgeDeclaredPush } from "../lib/push-destinations.js";
+import { judgeDeclaredPush, judgeDeclaredPushFrom } from "../lib/push-destinations.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import { BASOU_BUILD, BASOU_CLI_VERSION } from "../program.js";
 import type { ImportContext } from "./import.js";
@@ -825,7 +825,8 @@ function errorCode(error: unknown): string | undefined {
 // records/ beside a file named board.yaml (one board a directory), never under
 // a .basou/ directory, and, unless --not-private, inside a repo the manifest
 // declares private and that pushes where it declares, if it does declare that,
-// since a record holds what the trail holds.
+// since a record holds what the trail holds. A git repository inside that one
+// which the manifest does not list is held to the same `push_to`.
 async function checkRecordsPlace(
   loaded: LoadedBoard,
   recordsDir: string,
@@ -879,6 +880,25 @@ async function checkRecordsPlace(
             : "git could not say where a push there goes, to compare with its `push_to`";
       throw new RecordRefusal(
         `${displayPath(shown)} is in a repo the manifest declares private, but ${why}, and a record holds what the trail holds (open tracks, time worked, model names). See \`basou project check\` and fix it, or pass --not-private to record there anyway. Nothing was written.`,
+      );
+    }
+    // The repo itself agrees, so what does not is one inside it. `records/` can
+    // be that one's root: git is asked there once it exists.
+    const made = await lstat(recordsDir).then(
+      (entry) => entry.isDirectory(),
+      () => false,
+    );
+    const from = await judgeDeclaredPushFrom(
+      made ? join(dir, basename(recordsDir)) : dir,
+      holder.repo,
+    );
+    if (from !== undefined && isPushUnconfirmed(from)) {
+      const why =
+        from.status === "drift"
+          ? "a plain `git push` there goes somewhere the `push_to` of that repo does not cover"
+          : "git could not say where a push there goes, to compare with the `push_to` of that repo";
+      throw new RecordRefusal(
+        `${displayPath(shown)} is in a git repository the manifest does not list, inside a repo it declares private, and ${why}, and a record holds what the trail holds (open tracks, time worked, model names). List that repository in the manifest's \`repos\`, fix its remote, or pass --not-private to record there anyway. Nothing was written.`,
       );
     }
   }

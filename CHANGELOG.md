@@ -16,9 +16,10 @@ All notable changes to **basou** are recorded here. The project follows
   position a session starts with holds one line with the number of repositories
   that do not agree or could not be compared. No push is stopped, and no host is
   asked anything. Until the two agree, `basou project wiring` judges such a
-  repository as public and `basou board record` refuses to write into it, or into
-  one it could not compare, without `--not-private`, whatever its `visibility`
-  says. A manifest without `push_to` behaves as before, but for the new part of
+  repository as public and `basou board record` refuses to write into it, into one
+  it could not compare, or into a repository inside it that the manifest does not
+  list and that does not agree either, without `--not-private`, whatever its
+  `visibility` says. A manifest without `push_to` behaves as before, but for the new part of
   `basou project check`. [Schemas
   §4.3](docs/spec/schemas.md#43-where-a-repository-is-pushed-push_to) has the
   rules.

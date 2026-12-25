@@ -178,8 +178,10 @@ repositories do not agree or could not be compared
 repository drifts, `basou project wiring` judges it as public, and gives
 `"visibility": "public"` with `"pushesElsewhere": true` in its `risks`, whatever
 the manifest says: `private` was declared of the place it was meant to go. `basou
-board record` does not write a record into it, nor into one it could not compare
-([board.md](board.md)). Nothing else changes: `basou project gitignore` still
+board record` does not write a record into it, nor into one it could not compare,
+nor into a git repository inside it that the manifest does not list and that does
+not agree with its `push_to` ([board.md](board.md)). `basou project check` does
+not look for such a repository. Nothing else changes: `basou project gitignore` still
 goes by `visibility` alone, since it writes to the repository.
 
 **A value basou does not read.** Any value loads, an empty one and a list
