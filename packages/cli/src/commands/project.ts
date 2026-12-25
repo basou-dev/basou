@@ -1137,7 +1137,7 @@ function renderPushDestinations(push: PushDestinationSummary): string[] {
   list(
     "⚠️ `push_to` is not `<host>/<owner>` (such as `github.com/my-org`), so nothing was compared",
     of("invalid"),
-    () => "",
+    (r) => (r.destinations.length === 0 ? "" : ` — pushes to ${showDestinations(r)}`),
   );
   // git failing on a repo that declares nothing is said too, but not as a
   // warning: there was nothing to compare.
@@ -1151,7 +1151,10 @@ function renderPushDestinations(push: PushDestinationSummary): string[] {
   list(
     "ℹ️ No `push_to` declared",
     [...of("undeclared"), ...failed.filter((r) => r.declared === undefined)],
-    (r) => (r.status === "failed" ? "" : ` — pushes to ${showDestinations(r)}`),
+    (r) =>
+      r.status === "failed"
+        ? " — git could not say where it would push"
+        : ` — pushes to ${showDestinations(r)}`,
   );
   list("ℹ️ No remote to push to", of("no_remote"), (r) =>
     r.declared === undefined ? "" : ` — declared ${displayText(r.declared)}`,

@@ -135,10 +135,10 @@ policies:
 
 `repos[].push_to`, from `1.12.0`, is `<host>/<owner>`: the host as the remote's
 URL has it, with no scheme, user or port. A longer path narrows it, down to one
-repository (`github.com/my-org/app`). It is an intent a person writes. basou
-never writes it, and never copies git's remote into the manifest:
-`project.repository_url` was such a copy, nothing read it, and it went stale
-without a word when a repository moved, so `0.31.0` removed it.
+repository (`github.com/my-org/app`), and a space in it is written `%20`. It is
+an intent a person writes. basou never writes it, and never copies git's remote
+into the manifest: `project.repository_url` was such a copy, nothing read it, and
+it went stale without a word when a repository moved, so `0.31.0` removed it.
 
 For a private repository, write the path down to the repository. An owner alone
 covers every repository it has, a public one included, so a remote that points at
@@ -163,10 +163,12 @@ since work is often pushed from a branch made after the check.
   in another way.
 
 Not looked at: another remote, such as the one a fork came from; another branch
-with a setting of its own; a remote or a URL named on the command line; the
-`GIT_*` variables of the environment, such as `GIT_CONFIG_GLOBAL`, which basou
-runs git without. basou asks the host nothing, so it does not say whether the
-repository there is private.
+with a setting of its own; what `includeIf.onbranch` includes for the branch
+checked out and not for a new one, which is read as if it were for both; a
+remote or a URL named on the command line; the `GIT_*` variables of the
+environment, such as `GIT_CONFIG_GLOBAL`, which basou runs git without. basou
+asks the host nothing, so it does not say whether the repository there is
+private.
 
 An alias from `~/.ssh/config` is a host like any other here, and is known on
 that machine only. In a manifest several machines share, give the remotes the

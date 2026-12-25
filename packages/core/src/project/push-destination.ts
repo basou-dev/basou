@@ -85,9 +85,11 @@ function declaredSegments(declared: string): string[] {
 /**
  * What a declaration never holds, and a place basou shows never does either: in
  * a path it is most often a user, a password or a token out of place (no
- * `https://` before them, say, or percent-encoded), and both are printed.
+ * `https://` before them, say, or percent-encoded), and both are printed. The
+ * encoding is looked for as written: one part of it that is not valid would
+ * otherwise keep the rest from being read.
  */
-const NOT_IN_A_NAME = /[:@?]/;
+const NOT_IN_A_NAME = /[:@?]|%(?:3a|40|3f)/i;
 
 /** Whether `segment` can stand between two slashes of an address. */
 function isPlainSegment(segment: string): boolean {
@@ -102,8 +104,8 @@ function isPlainSegment(segment: string): boolean {
  * So is anything that is no string, and the nothing of a line not finished yet.
  */
 export function isPushDeclaration(value: unknown): value is string {
-  if (typeof value !== "string" || /[\s\p{C}\\:@?#]/u.test(value)) return false;
-  if (NOT_IN_A_NAME.test(decoded(value) ?? "")) return false;
+  if (typeof value !== "string" || /[\s\p{C}\\#]/u.test(value)) return false;
+  if (NOT_IN_A_NAME.test(value)) return false;
   const parts = declaredSegments(value);
   return parts.length >= 2 && parts.every(isPlainSegment);
 }
@@ -196,7 +198,11 @@ function isPlainPart(part: string): boolean {
 export function isUnderDeclaration(destination: PushDestination, declared: string): boolean {
   if (destination.kind !== "address") return false;
   const actual = destination.address.toLowerCase().split("/");
-  return declaredSegments(declared).every((part, index) => actual[index] === part.toLowerCase());
+  // A space is written `%20` in a declaration, and an address shows it as the
+  // URL's form has it: undone over http, as written in the scp-like form.
+  return declaredSegments(declared).every((part, index) =>
+    [part, decoded(part)].some((name) => name?.toLowerCase() === actual[index]),
+  );
 }
 
 /** Judge one repo's facts. */

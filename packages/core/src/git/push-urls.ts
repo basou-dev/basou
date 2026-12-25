@@ -65,10 +65,12 @@ export async function readPushTargets(repoRoot: string): Promise<PushTarget[] | 
     const remote = chosen ?? (remotes.length === 1 ? remotes[0] : undefined) ?? "origin";
     // A remote with no URL is one git was only told something about (`prune`,
     // say, for every repository). It is no remote to fall back on; chosen by
-    // name, it is one if it has a `pushurl`.
+    // name, it is one if it has a `pushurl`, or a `vcs`.
+    const helper = last(`remote.${remote}.vcs`) ?? "";
     const usable =
       urlsIn(settings, `remote.${remote}.url`).length > 0 ||
-      (chosen !== undefined && urlsIn(settings, `remote.${remote}.pushurl`).length > 0);
+      (chosen !== undefined &&
+        (helper !== "" || urlsIn(settings, `remote.${remote}.pushurl`).length > 0));
     if (!remotes.includes(remote) || !usable) {
       // git takes a chosen name that is no remote as the URL itself.
       return chosen === undefined
@@ -76,10 +78,7 @@ export async function readPushTargets(repoRoot: string): Promise<PushTarget[] | 
         : { remote: null, urls: [rewriteForPush(chosen, settings)], branches };
     }
     // `vcs` names a helper program: git hands it the push, whatever the URL says.
-    const helper = last(`remote.${remote}.vcs`);
-    if (helper !== undefined && helper !== "") {
-      return { remote, urls: [`${helper}::`], branches };
-    }
+    if (helper !== "") return { remote, urls: [`${helper}::`], branches };
     const urls = (await git.raw(["remote", "get-url", "--push", "--all", remote]))
       .split("\n")
       .filter((url) => url !== "");

@@ -774,7 +774,7 @@ describe("the line on repos that may push elsewhere, wherever the position is wr
   it("reaches the session through the hook, past a workspace named like one of its words", async () => {
     const repo = await declaring({ path: ".", push_to: "github.com/other" });
     const portfolio = join(repo, "portfolio.yaml");
-    await writeFile(portfolio, `workspaces:\n  - path: ${repo}\n  - path: /elsewhere/manifest\n`);
+    await writeFile(portfolio, `workspaces:\n  - path: ${repo}\n  - path: /elsewhere/push_to\n`);
     const { body } = await renderRegisteredWorkspacePosition(repo, portfolio);
     expect(body.split("\n")).toContain(line(1));
   });

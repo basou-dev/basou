@@ -55,6 +55,7 @@ describe("isPushDeclaration", () => {
       "github.com/my-org/.git",
       "me%3As3cret%40github.com/my-org",
       "github.com/my-org/app%3Ftoken%3Ds3cret",
+      "me%3as3cret%40github.com/100%",
       null,
       5,
       true,
@@ -165,6 +166,7 @@ describe("readPushDestination", () => {
       "ssh://git@github.com/my-org/app?token=s3cret",
       "git@github.com:my-org/app?token=s3cret",
       "git@github.com:me%3As3cret%40github.com/my-org/app",
+      "git@github.com:me%3as3cret%40100%/my-org/app",
     ]) {
       expect(readPushDestination(url), url).toEqual({ kind: "unreadable" });
     }
@@ -230,6 +232,18 @@ describe("judgePushDestination", () => {
     expect(status("gitlab.example/g", "git@gitlab.example:g/sub/app.git")).toBe("match");
     expect(status("github.com/my-org/app", "git@github.com:my-org/app.git")).toBe("match");
     expect(status("github.com/my-org/app.git", "git@github.com:my-org/app")).toBe("match");
+  });
+
+  it("matches a name with a space in it, written %20 in the declaration", () => {
+    for (const url of [
+      "https://git.example/o/My%20App.git",
+      "ssh://git@git.example/o/My%20App",
+      "git@git.example:o/My%20App",
+      "git@git.example:o/My App",
+    ]) {
+      expect(status("git.example/o/My%20App", url), url).toBe("match");
+      expect(status("git.example/o/My%20Other", url), url).toBe("drift");
+    }
   });
 
   it("tells a name that ends in .GIT from one that does not, as the address does", () => {

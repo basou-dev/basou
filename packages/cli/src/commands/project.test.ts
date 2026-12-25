@@ -753,7 +753,7 @@ describe("basou project check: push destinations", () => {
       "  Fix the remote, or `push_to` if the repo moved.",
       "  Until they agree, `basou project wiring` treats such a repo as public and `basou board record` does not write into it, whatever its `visibility` says.",
       "⚠️ `push_to` is not `<host>/<owner>` (such as `github.com/my-org`), so nothing was compared: 1",
-      "- ../typo",
+      "- ../typo — pushes to github.com/my-org/typo (origin)",
       "⚠️ git could not say where it would push: 1",
       "- ../broken — declared github.com/my-org",
       "✅ Would push where declared: 2",
@@ -761,7 +761,7 @@ describe("basou project check: push destinations", () => {
       "- ../app — github.com/My-Org/app (origin)",
       "ℹ️ No `push_to` declared: 2",
       "- ../plain — pushes to a path on this machine (origin)",
-      "- ../broken2",
+      "- ../broken2 — git could not say where it would push",
       "ℹ️ No remote to push to: 1",
       "- ../fresh — declared github.com/my-org",
       "ℹ️ Not a git repository on this machine: 2",
@@ -878,7 +878,7 @@ describe("basou project check: push destinations", () => {
       expect(result.push?.ok).toBe(false);
       expect(pushSection(text).slice(1)).toEqual([
         "⚠️ `push_to` is not `<host>/<owner>` (such as `github.com/my-org`), so nothing was compared: 1",
-        "- .",
+        "- . — pushes to github.com/me/host (origin)",
       ]);
     }
   });
@@ -955,9 +955,15 @@ describe("basou project check: push destinations", () => {
     await declare([{ path: "." }, { path: "../app", push_to: "github.com/my-org" }]);
     vi.spyOn(console, "log").mockImplementation(() => {});
     await doRunProjectRename("../app", "../app2", { apply: true }, { cwd: host() });
+    const paths = basouPaths(host());
+    const renamed = await readManifest(paths);
+    expect(renamed.repos?.[1]).toEqual({ path: "../app2", push_to: "github.com/my-org" });
+    // Something for sync to write: a repo that is no source root yet.
+    await writeManifest(paths, { ...renamed, import: { source_roots: ["."] } }, { force: true });
     await doRunProjectSync({ apply: true }, { cwd: host() });
-    const manifest = await readManifest(basouPaths(host()));
-    expect(manifest.repos?.[1]).toEqual({ path: "../app2", push_to: "github.com/my-org" });
+    const synced = await readManifest(paths);
+    expect(synced.import?.source_roots).toEqual([".", "../app2"]);
+    expect(synced.repos).toEqual(renamed.repos);
   });
 });
 

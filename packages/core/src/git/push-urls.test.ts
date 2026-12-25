@@ -117,9 +117,13 @@ describe("readPushTargets", () => {
     expect(await readPushTargets(repo)).toEqual([
       { remote: "origin", urls: ["tool::"], branches: both },
     ]);
-    // git has nowhere to push to when that is all the remote says.
+    // Without a URL git goes to it only when the config chooses it by name.
     await git("config", "--unset", "remote.origin.url");
     expect(await readPushTargets(repo)).toEqual([]);
+    await git("config", "branch.Topic/One.remote", "origin");
+    expect(await readPushTargets(repo)).toEqual([
+      { remote: "origin", urls: ["tool::"], branches: ["current"] },
+    ]);
   });
 
   it("gives where a push goes, not where a fetch comes from: every pushurl, and pushInsteadOf", async () => {
