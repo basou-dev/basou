@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  vite: ^6.4.4
+  vite: ^6.4.6
   '@microsoft/api-extractor>minimatch': ^11.0.8
 
 importers:
@@ -32,7 +32,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@types/node@22.12.0)(@vitest/coverage-v8@4.1.12)(vite@6.4.5(@types/node@22.12.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@22.12.0)(@vitest/coverage-v8@4.1.12)(vite@6.4.6(@types/node@22.12.0)(yaml@2.9.1))
 
   packages/basou:
     dependencies:
@@ -891,7 +891,7 @@ packages:
     resolution: {integrity: sha512-fKShNpKZzupWZuY0z7egydvL0sqW4INEZBEExMBMAa6izlENEVHwoXgdaTCaBZ5fwlr4xf2o1wXC83n9RpO+NA==}
     peerDependencies:
       msw: ^2.4.9
-      vite: ^6.4.4
+      vite: ^6.4.6
     peerDependenciesMeta:
       msw:
         optional: true
@@ -1363,8 +1363,8 @@ packages:
     resolution: {integrity: sha512-gptHNQghINnc/vTGIk0SOFGFNXw7JVrlRUtConJRlvaw6DuX0wO5Jeko9sWrMBhh+PsYAZ7oXAiOnf/UKogyiw==}
     engines: {node: '>= 10.0.0'}
 
-  vite@6.4.5:
-    resolution: {integrity: sha512-4enwjFfi4IwtEh0w+jPzpLVOFQiPHmmzPxcHXQOyEur47o6u0jE573DmGpjA+7irXoMLYRZD5ZaFUEneS3abPg==}
+  vite@6.4.6:
+    resolution: {integrity: sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==}
     engines: {node: ^18.0.0 || ^20.0.0 || >=22.0.0}
     hasBin: true
     peerDependencies:
@@ -1419,7 +1419,7 @@ packages:
       '@vitest/ui': 4.1.12
       happy-dom: '*'
       jsdom: '*'
-      vite: ^6.4.4
+      vite: ^6.4.6
     peerDependenciesMeta:
       '@edge-runtime/vm':
         optional: true
@@ -1969,7 +1969,7 @@ snapshots:
       obug: 2.2.1
       std-env: 4.3.0
       tinyrainbow: 3.2.0
-      vitest: 4.1.12(@types/node@22.12.0)(@vitest/coverage-v8@4.1.12)(vite@6.4.5(@types/node@22.12.0)(yaml@2.9.1))
+      vitest: 4.1.12(@types/node@22.12.0)(@vitest/coverage-v8@4.1.12)(vite@6.4.6(@types/node@22.12.0)(yaml@2.9.1))
 
   '@vitest/expect@4.1.12':
     dependencies:
@@ -1980,13 +1980,13 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.0
 
-  '@vitest/mocker@4.1.12(vite@6.4.5(@types/node@22.12.0)(yaml@2.9.1))':
+  '@vitest/mocker@4.1.12(vite@6.4.6(@types/node@22.12.0)(yaml@2.9.1))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 6.4.5(@types/node@22.12.0)(yaml@2.9.1)
+      vite: 6.4.6(@types/node@22.12.0)(yaml@2.9.1)
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -2496,7 +2496,7 @@ snapshots:
 
   universalify@2.0.1: {}
 
-  vite@6.4.5(@types/node@22.12.0)(yaml@2.9.1):
+  vite@6.4.6(@types/node@22.12.0)(yaml@2.9.1):
     dependencies:
       esbuild: 0.25.12
       fdir: 6.5.0(picomatch@4.0.7)
@@ -2509,10 +2509,10 @@ snapshots:
       fsevents: 2.3.3
       yaml: 2.9.1
 
-  vitest@4.1.12(@types/node@22.12.0)(@vitest/coverage-v8@4.1.12)(vite@6.4.5(@types/node@22.12.0)(yaml@2.9.1)):
+  vitest@4.1.12(@types/node@22.12.0)(@vitest/coverage-v8@4.1.12)(vite@6.4.6(@types/node@22.12.0)(yaml@2.9.1)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@6.4.5(@types/node@22.12.0)(yaml@2.9.1))
+      '@vitest/mocker': 4.1.12(vite@6.4.6(@types/node@22.12.0)(yaml@2.9.1))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -2529,7 +2529,7 @@ snapshots:
       tinyexec: 1.3.1
       tinyglobby: 0.2.16
       tinyrainbow: 3.2.0
-      vite: 6.4.5(@types/node@22.12.0)(yaml@2.9.1)
+      vite: 6.4.6(@types/node@22.12.0)(yaml@2.9.1)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 22.12.0
