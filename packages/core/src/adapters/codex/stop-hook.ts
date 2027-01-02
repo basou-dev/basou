@@ -27,6 +27,7 @@ import {
   SCRIPT_TOOL_NAME,
   scanScript,
 } from "./rollout-importer.js";
+import { captureAskIn, capturesLostIn, recordedByHook } from "./tool-reminder.js";
 
 /**
  * What a Codex session's reminder opens with. It reaches the agent with the
@@ -44,6 +45,11 @@ export type CodexStopHookEvaluation = StopHookEvaluation & {
    * read does not hold the start of that turn, all of that part is taken for it.
    */
   addedThisTurn: boolean;
+  /**
+   * Whether basou's PostToolUse hook asked the agent in that turn to record the
+   * work, which {@link captureAskIn} reads.
+   */
+  askedThisTurn: boolean;
 };
 
 /**
@@ -96,6 +102,10 @@ export type CodexStopHookEvaluation = StopHookEvaluation & {
  * count. That covers the reminders the blocking form gave: Codex records those
  * as a user message (`<hook_prompt ...>`).
  *
+ * A record basou's PostToolUse hook made for a command the sandbox refused is
+ * read from the developer message that says so ({@link recordedByHook}): a
+ * script may pass the command in a variable, which the reading above cannot see.
+ *
  * With `forNextMessage`, a capture reminder already given is found by its mark
  * too, and is not given again for the same work. That mark names nothing the
  * rollout could confirm, so it counts only where Codex records what a hook
@@ -143,6 +153,7 @@ export function evaluateCodexStopHook(input: {
       fileCount: 0,
       decisionPointCount: 0,
       addedThisTurn: true,
+      askedThisTurn: false,
     };
   }
 
@@ -162,6 +173,7 @@ export function evaluateCodexStopHook(input: {
   // The newest capture reminder in the rollout, and where the newest turn starts.
   let reminder: RolloutPoint | undefined;
   let turnStart: RolloutPoint = { acts: 0, decisionPoints: 0 };
+  let askedThisTurn = false;
 
   const readCommand = (command: string, callId: unknown, onShip: (act: ShipAct) => void): void => {
     commandCount += 1;
@@ -185,6 +197,7 @@ export function evaluateCodexStopHook(input: {
           scriptShips.clear();
         }
         turnStart = { acts: acts.length, decisionPoints: decisionPointCount };
+        askedThisTurn = false;
       }
       if (readString(payload.type) !== "item_completed") continue;
       const item = isObject(payload.item) ? payload.item : undefined;
@@ -198,8 +211,16 @@ export function evaluateCodexStopHook(input: {
     const payloadType = readString(payload.type);
 
     if (payloadType === "message") {
-      if (isCaptureReminder(payload)) {
-        reminder = { acts: acts.length, decisionPoints: decisionPointCount };
+      for (const text of developerTexts(payload)) {
+        if (holdsCaptureReminder(text)) {
+          reminder = { acts: acts.length, decisionPoints: decisionPointCount };
+        }
+        if (captureAskIn(text) === "asked") askedThisTurn = true;
+        const recorded = recordedByHook(text);
+        // One it could not make counts as the command that tried does above: what
+        // asks for it again is the PostToolUse hook, which knows what came of it.
+        if (recorded.has("capture") || capturesLostIn(text) > 0) captured = true;
+        if (recorded.has("review")) reviewed = true;
       }
       continue;
     }
@@ -326,7 +347,7 @@ export function evaluateCodexStopHook(input: {
     changedSince(turnStart) > 0 ||
     decisionPointCount > turnStart.decisionPoints ||
     acts.slice(turnStart.acts).some((act) => act.kind === "ship");
-  return { ...evaluation, addedThisTurn };
+  return { ...evaluation, addedThisTurn, askedThisTurn };
 }
 
 type ShipAct = Extract<StopHookAct, { kind: "ship" }>;
@@ -390,12 +411,10 @@ export function lastCodexToolActivityAt(
   return running.size > 0 ? now : last;
 }
 
-/** Whether `payload` is the message Codex records basou's capture reminder as. */
-function isCaptureReminder(payload: Record<string, unknown>): boolean {
-  if (readString(payload.role) !== "developer" || !Array.isArray(payload.content)) return false;
-  return payload.content.some((item) =>
-    holdsCaptureReminder((isObject(item) ? readString(item.text) : undefined) ?? ""),
-  );
+/** The texts of a message of the kind Codex records what a hook added as, or none. */
+function developerTexts(payload: Record<string, unknown>): string[] {
+  if (readString(payload.role) !== "developer" || !Array.isArray(payload.content)) return [];
+  return payload.content.flatMap((item) => (isObject(item) ? (readString(item.text) ?? []) : []));
 }
 
 /**

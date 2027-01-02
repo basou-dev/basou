@@ -11,6 +11,7 @@ import {
   appendEventToExistingSession,
   createAdHocSessionWithEvent,
   FailedToFinalizeError,
+  SessionExistsError,
 } from "./ad-hoc-session.js";
 import { type BasouPaths, ensureBasouDirectory } from "./basou-dir.js";
 import { linkYamlFile, overwriteYamlFile } from "./yaml-store.js";
@@ -1007,5 +1008,43 @@ describe("writeEventsBulk error contract", () => {
       expect(captured.message).not.toContain(paths.sessions);
       expect(captured.cause).toBeDefined();
     }
+  });
+});
+
+describe("createAdHocSessionWithEvent with a session id of the caller's", () => {
+  const create = async (title: string) =>
+    createAdHocSessionWithEvent({
+      paths: await setupPaths(),
+      manifest: makeManifest(),
+      label: title,
+      occurredAt: "2026-05-01T00:00:00.000Z",
+      sessionSource: "human",
+      workingDirectory: getWorkDir(),
+      invocation: { command: "basou decision record", args: [] },
+      sessionId: VALID_SES_ID,
+      targetEventBuilders: [
+        buildDecisionTargetEvent(
+          "decision_01HXABCDEF1234567890ABCDE1",
+          title,
+          "2026-05-01T00:00:00.000Z",
+        ),
+      ],
+    });
+
+  it("uses it once, and leaves what is there as it is the second time", async () => {
+    expect((await create("first")).sessionId).toBe(VALID_SES_ID);
+    const folder = join(getWorkDir(), ".basou", "sessions", VALID_SES_ID);
+    const files = () =>
+      Promise.all(["session.yaml", "events.jsonl"].map((name) => readFile(join(folder, name))));
+    const before = await files();
+    await expect(create("second")).rejects.toBeInstanceOf(SessionExistsError);
+    expect(await files()).toEqual(before);
+  });
+
+  it("keeps one of two made at the same time", async () => {
+    const both = await Promise.allSettled([create("one"), create("other")]);
+    expect(both.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
+    const events = await readEventsJsonl(await setupPaths(), VALID_SES_ID);
+    expect(events.filter(({ type }) => type === "decision_recorded")).toHaveLength(1);
   });
 });

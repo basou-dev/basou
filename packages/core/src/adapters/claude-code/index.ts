@@ -59,6 +59,8 @@ export type {
 export {
   DEFAULT_STOP_HOOK_MIN_EDITS,
   evaluateStopHook,
+  runsBasou,
+  runsBasouAlone,
   transcriptStartedAt,
 } from "./stop-hook.js";
 export type { ClaudeTranscriptOwnRecordsOptions } from "./transcript-fork.js";

@@ -4214,6 +4214,29 @@ describe("a Codex session: the notice when a turn ends, and the reminder with th
     expect(await runCodex("stop", recorded)).toBe("");
   });
 
+  it("says so when Codex was asked while it worked in the turn that ends", async () => {
+    const asked = rollout.hookContext("[basou:reminder] Record it. (basou:capture-asked)");
+    const was = (lines: string[], options = {}, ctx = {}) => runCodex("stop", lines, options, ctx);
+    const strings = hookNoticeStrings("en");
+    const missing = { decisions: true, review: false };
+    expect(notice(await was([...worked, asked]))).toBe(strings.askedInTurn);
+    const session = { observedFileCount: 0, language: "ja" as const };
+    expect(notice(await was([...worked, asked], {}, { session }))).toBe(
+      hookNoticeStrings("ja").askedInTurn,
+    );
+    // It is asked with the next message, as the line says, and not again after that.
+    expect(promptContext(await runCodex("prompt", [...worked, asked]))).toContain("edited 2 files");
+    // Asked in an earlier turn; of a review it was not asked; or nothing will ask again.
+    const later = [...worked, asked, rollout.turn(), rollout.patched("/w/proj/c.ts")];
+    expect(notice(await was(later))).toBe(strings.unrecorded(missing, "next_message"));
+    expect(notice(await was([...shipped, asked], { requireReview: true }))).toBe(
+      strings.unrecorded({ decisions: true, review: true }, "next_message"),
+    );
+    expect(notice(await was([...worked, asked], {}, { codexHooksPath: "/absent" }))).toBe(
+      strings.unrecorded(missing, "not_running"),
+    );
+  });
+
   it("names only what is still owed when the capture reminder was given and a review is owed", async () => {
     const text = promptContext(await runCodex("prompt", worked));
     const lines = [...worked, rollout.turn(), rollout.hookContext(text)];
@@ -4618,7 +4641,7 @@ describe("hook install / uninstall / status codex --stop", () => {
     logs.length = 0;
     await doRunCodexHookUninstall({ hooks: hooksPath });
     expect(out()).toContain(
-      "No basou Codex SessionStart hook, Stop hook or UserPromptSubmit hook found; nothing removed.",
+      "No basou Codex SessionStart hook, Stop hook, UserPromptSubmit hook or PostToolUse hook found; nothing removed.",
     );
   });
 

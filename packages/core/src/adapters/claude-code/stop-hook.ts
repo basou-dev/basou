@@ -153,6 +153,61 @@ function pushesBranch(words: ReadonlyArray<string>): boolean {
   });
 }
 
+/** What may stand before a program's name and leaves it the program that runs. */
+const WRAPPER =
+  /^(?:[A-Za-z_]\w*=.*|command|env|exec|nohup|sudo|time|if|then|elif|else|while|until|do|!|\{)$/s;
+
+/**
+ * The commands of a line ({@link shellCommandsOf}) from the program on, without
+ * what only wraps one (`A=1`, `command`, `then`) and without the program's path.
+ */
+function programsOf(line: string): string[][] {
+  return shellCommandsOf(line).flatMap((words) => {
+    const at = words.findIndex((word) => !WRAPPER.test(word));
+    if (at < 0) return [];
+    const [program = "", ...rest] = words.slice(at);
+    return [[program.slice(program.lastIndexOf("/") + 1), ...rest]];
+  });
+}
+
+/** Whether a command line runs `git` or `gh`, whatever for. */
+export function runsGit(command: string): boolean {
+  if (!/git|gh/.test(command)) return false;
+  return programsOf(command).some(([program]) => program === "git" || program === "gh");
+}
+
+/** Whether a command line runs the basou command `name` (`decision capture`), by either form. */
+export function runsBasou(command: string, name: string): boolean {
+  return programsOf(command).some(([program, ...rest]) => {
+    const words =
+      program === "node" && /cli\/dist\/index\.js$/.test(rest[0] ?? "") ? rest.slice(1) : rest;
+    if (program !== "basou" && words === rest) return false;
+    return name.split(" ").every((word, at) => words[at] === word);
+  });
+}
+
+/** What a line may run beside basou to give it its text or to move about: none runs another program. */
+const PLAIN_PROGRAMS = new Set(
+  "basou cat printf echo cd pwd true false test [ : set export exit sleep head tail grep tee jq ls mkdir rm for done fi case esac }".split(
+    " ",
+  ),
+);
+
+/**
+ * Whether nothing but basou, and what {@link PLAIN_PROGRAMS} names, can have
+ * printed what a command line printed. A test run beside it could print
+ * anything, a line that reads as basou's own included.
+ */
+export function runsBasouAlone(command: string): boolean {
+  return programsOf(command).every(
+    ([program = "", entry = ""]) =>
+      PLAIN_PROGRAMS.has(program) || (program === "node" && /cli\/dist\/index\.js$/.test(entry)),
+  );
+}
+
+/** Stands among the commands of a line for one it runs in backquotes, which is not read. */
+const BACKQUOTED = "`";
+
 /** What stands for the output of a `$( )`: something, though not known what. */
 const SUBSTITUTED = "$()";
 
@@ -161,8 +216,9 @@ const SUBSTITUTED = "$()";
  * taken off. It reads as much of the shell as an agent's command lines use:
  * quotes, a backslash (a line it continues included), comments, heredocs, whose
  * text belongs to no command, and `$( )`, whose commands stand beside the others
- * and which leaves {@link SUBSTITUTED} where it was. Nothing is expanded, and a
- * redirect stays among the words.
+ * and which leaves {@link SUBSTITUTED} where it was. What is in backquotes is not
+ * read, and {@link BACKQUOTED} stands for it. Nothing is expanded, and a redirect
+ * stays among the words.
  */
 function shellCommandsOf(line: string): string[][] {
   const commands: string[][] = [];
@@ -172,7 +228,7 @@ function shellCommandsOf(line: string): string[][] {
     let words: string[] = [];
     let word: string | undefined;
     let depth = 0;
-    const heredocs: string[] = [];
+    const heredocs: Array<{ delimiter: string; quoted: boolean }> = [];
     const endWord = (): void => {
       if (word !== undefined) words.push(word);
       word = undefined;
@@ -206,6 +262,7 @@ function shellCommandsOf(line: string): string[][] {
             word += SUBSTITUTED;
             at = read(at + 2, true);
           } else {
+            if (line[at] === "`") commands.push([BACKQUOTED]);
             word += line[at];
             at += 1;
           }
@@ -224,16 +281,26 @@ function shellCommandsOf(line: string): string[][] {
         );
         endWord();
         words.push("<<");
-        if (opener !== null) heredocs.push(opener[1] ?? opener[2] ?? opener[3] ?? "");
+        if (opener !== null) {
+          heredocs.push({
+            delimiter: opener[1] ?? opener[2] ?? opener[3] ?? "",
+            quoted: /['"\\]/.test(opener[0]),
+          });
+        }
         at += opener?.[0].length ?? 2;
       } else if (char === "\n") {
         endCommand();
         at += 1;
-        for (const delimiter of heredocs.splice(0)) at = afterHeredoc(line, at, delimiter);
+        for (const { delimiter, quoted } of heredocs.splice(0)) {
+          const text = at;
+          at = afterHeredoc(line, at, delimiter);
+          // The shell runs what such a text holds, as it does in double quotes.
+          if (!quoted && /`|\$\(/.test(line.slice(text, at))) commands.push([BACKQUOTED]);
+        }
       } else if (char === ")" && nested && depth === 0) {
         endCommand();
         return at + 1;
-      } else if (/[;&|()]/.test(char)) {
+      } else if (/[;&|()]/.test(char) && !isRedirect(line, at)) {
         if (char === "(") depth += 1;
         if (char === ")") depth -= 1;
         endCommand();
@@ -242,6 +309,7 @@ function shellCommandsOf(line: string): string[][] {
         endWord();
         at += 1;
       } else {
+        if (char === "`") commands.push([BACKQUOTED]);
         word = (word ?? "") + char;
         at += 1;
       }
@@ -252,6 +320,11 @@ function shellCommandsOf(line: string): string[][] {
 
   read(0, false);
   return commands;
+}
+
+/** Whether the `&` at `at` belongs to a redirect (`2>&1`, `&>log`) and ends no command. */
+function isRedirect(line: string, at: number): boolean {
+  return line[at] === "&" && (/[<>]/.test(line[at - 1] ?? "") || line[at + 1] === ">");
 }
 
 /** Where the line after a heredoc's delimiter starts, given where its text does. */
@@ -404,7 +477,7 @@ export type ReviewGateResult =
   | { fires: false; reason: ReviewGateSilentReason }
   | { fires: true; additionalContext: string };
 
-type StopHookCounts = {
+export type StopHookCounts = {
   /** Bash tool uses (informational — does NOT drive the trigger). */
   commandCount: number;
   /** File edits (Edit / Write / NotebookEdit) — the primary substantive signal. */
@@ -501,7 +574,7 @@ export type TranscriptScan = {
  * they print when the record was made and closing its session failed.
  */
 const RECORDED_ID = "[0-9A-HJKMNP-TV-Z]{26}";
-const CAPTURE_OUTPUT = new RegExp(
+export const CAPTURE_OUTPUT = new RegExp(
   [
     `\\bRecorded (?:note evt|(?:track )?decision|evt)_${RECORDED_ID} in `,
     "\\bCaptured \\d+ decisions? in ",
@@ -509,7 +582,7 @@ const CAPTURE_OUTPUT = new RegExp(
     `\\{"decision_id":"decision_${RECORDED_ID}","event_id":`,
   ].join("|"),
 );
-const REVIEW_OUTPUT = new RegExp(
+export const REVIEW_OUTPUT = new RegExp(
   [
     "\\bRecorded review by ",
     `\\bRecorded evt_${RECORDED_ID} in `,
@@ -733,7 +806,14 @@ export function decideStopHook(
 }
 
 /** A ship act or a file edit, as the review gate sees it, in session order. */
-export type StopHookAct = { kind: "ship"; id: string | undefined } | { kind: "edit" };
+export type StopHookAct =
+  | {
+      kind: "ship";
+      id: string | undefined;
+      /** A second id a mark for this ship carries, where another reading goes by that one. */
+      alsoId?: string;
+    }
+  | { kind: "edit" };
 
 /**
  * Decide whether a finished turn warrants a review nudge. It is given once per
@@ -788,8 +868,14 @@ function evaluateReviewGate(input: {
   if (input.reviewed) return { fires: false, reason: "already_reviewed" };
 
   const newest = input.acts[newestShip];
-  const shipId = newest?.kind === "ship" ? newest.id : undefined;
-  return { fires: true, additionalContext: renderReviewNudge(shipId, input.handedOver) };
+  const shipIds = newest?.kind === "ship" ? [newest.id, newest.alsoId] : [];
+  return {
+    fires: true,
+    additionalContext: renderReviewNudge(
+      shipIds.filter((id) => id !== undefined),
+      input.handedOver,
+    ),
+  };
 }
 
 /**
@@ -805,14 +891,20 @@ export function collectReviewReminderMarks(
   records: ReadonlyArray<Record<string, unknown>>,
   skip: (record: Record<string, unknown>) => boolean = () => false,
 ): Set<string> {
-  const ids = new Set<string>();
+  return new Set(reviewReminderMarksByText(records, skip).flat());
+}
+
+/** The same ids, kept apart by the text that holds them. */
+export function reviewReminderMarksByText(
+  records: ReadonlyArray<Record<string, unknown>>,
+  skip: (record: Record<string, unknown>) => boolean = () => false,
+): string[][] {
+  const marks: string[][] = [];
   const visit = (value: unknown, depth: number): void => {
     if (typeof value === "string") {
       if (!value.includes(REVIEW_REMINDER_MARK)) return;
-      for (const match of value.matchAll(REVIEW_REMINDER_MARK_PATTERN)) {
-        const id = match[1];
-        if (id !== undefined) ids.add(id);
-      }
+      const ids = [...value.matchAll(REVIEW_REMINDER_MARK_PATTERN)].map((match) => match[1]);
+      marks.push(ids.filter((id) => id !== undefined));
       return;
     }
     if (depth >= MARK_SCAN_MAX_DEPTH) return;
@@ -826,7 +918,7 @@ export function collectReviewReminderMarks(
     if (skip(record)) continue;
     visit(record, 0);
   }
-  return ids;
+  return marks;
 }
 
 /**
@@ -865,6 +957,39 @@ function renderNudge(
   fileCountFromObservation: boolean,
   handover: StopHookSessionScan["handover"],
 ): string {
+  const once = handover === undefined ? [] : [renderOnce(handover)];
+  const when = handover !== undefined ? "before your final reply" : "now";
+  return [
+    ...describeUnrecordedWork(counts, fileCountFromObservation, (handover?.ships ?? 0) > 0),
+    ...once,
+    `If meaningful decisions were made (the chosen approach, rejected alternatives, and why) or there is a clear next step, capture them ${when} so the next session can resume correctly:`,
+    CAPTURE_DECISIONS_HOW,
+    "  - Next step: pass what you would do next to `basou note` on stdin through a quoted heredoc, with the text on its own lines:",
+    ...NOTE_HEREDOC_HOW,
+    handover !== undefined
+      ? "If nothing is worth capturing, record nothing and leave it out of your reply — do not invent decisions."
+      : "If nothing is worth capturing, just stop — do not invent decisions.",
+  ].join("\n");
+}
+
+/** How a capture reminder asks for decisions. */
+export const CAPTURE_DECISIONS_HOW =
+  '  - Decisions: run `basou decision capture` and pipe a JSON array (one object per decision; "title" and "kind" required, plus optional rationale/alternatives/rejected_reason/linked_files). "kind" names the vessel: "track" for an unfinished strategic direction that must resurface until closed, "decision" for a settled point-in-time call.';
+
+/** The lines that show how a note is passed so that the shell runs none of it. */
+export const NOTE_HEREDOC_HOW: ReadonlyArray<string> = [
+  "      basou note <<'EOF'",
+  "      <what you would do next>",
+  "      EOF",
+  "    Quote the delimiter and keep the text off the <<'EOF' line: inside double quotes, in an unquoted heredoc, or on that same line, the shell runs backticks and $(...) in the text as commands. In double quotes or an unquoted heredoc their output is then recorded in place of the text.",
+];
+
+/** The lines a capture reminder opens with: what the session did, and that nothing says so. */
+export function describeUnrecordedWork(
+  counts: StopHookCounts,
+  fileCountFromObservation: boolean,
+  shipped = false,
+): string[] {
   const did: string[] = [];
   if (counts.commandCount > 0) {
     did.push(`ran ${counts.commandCount} ${counts.commandCount === 1 ? "command" : "commands"}`);
@@ -875,7 +1000,7 @@ function renderNudge(
     const n = counts.decisionPointCount;
     did.push(`answered ${n} open-ended ${n === 1 ? "question" : "questions"}`);
   }
-  if ((handover?.ships ?? 0) > 0) did.push("shipped work (a push / PR / merge)");
+  if (shipped) did.push("shipped work (a push / PR / merge)");
   // A count git observed is not this session's own claim: it is what changed
   // in the repositories while the session ran, whoever changed it.
   const lead =
@@ -889,23 +1014,7 @@ function renderNudge(
         `Since it started, git shows ${files} changed in the workspace's repositories; changes made by others in that time are counted too.`,
       ]
     : [];
-  const once = handover === undefined ? [] : [renderOnce(handover)];
-  const when = handover !== undefined ? "before your final reply" : "now";
-  return [
-    lead,
-    ...observed,
-    ...once,
-    `If meaningful decisions were made (the chosen approach, rejected alternatives, and why) or there is a clear next step, capture them ${when} so the next session can resume correctly:`,
-    '  - Decisions: run `basou decision capture` and pipe a JSON array (one object per decision; "title" and "kind" required, plus optional rationale/alternatives/rejected_reason/linked_files). "kind" names the vessel: "track" for an unfinished strategic direction that must resurface until closed, "decision" for a settled point-in-time call.',
-    "  - Next step: pass what you would do next to `basou note` on stdin through a quoted heredoc, with the text on its own lines:",
-    "      basou note <<'EOF'",
-    "      <what you would do next>",
-    "      EOF",
-    "    Quote the delimiter and keep the text off the <<'EOF' line: inside double quotes, in an unquoted heredoc, or on that same line, the shell runs backticks and $(...) in the text as commands. In double quotes or an unquoted heredoc their output is then recorded in place of the text.",
-    handover !== undefined
-      ? "If nothing is worth capturing, record nothing and leave it out of your reply — do not invent decisions."
-      : "If nothing is worth capturing, just stop — do not invent decisions.",
-  ].join("\n");
+  return [lead, ...observed];
 }
 
 /** How often the reminder comes, in the line that carries its mark. */
@@ -931,14 +1040,15 @@ function renderOnce(handover: NonNullable<StopHookSessionScan["handover"]>): str
  * reply instead of a review on the spot, and never says "just stop" (see
  * {@link renderNudge}).
  */
-function renderReviewNudge(shipId: string | undefined, handedOver: boolean): string {
+function renderReviewNudge(shipIds: ReadonlyArray<string>, handedOver: boolean): string {
+  const marks = shipIds.map((id) => `${REVIEW_REMINDER_MARK}:${id}`).join(", ");
   const lead =
-    shipId === undefined
+    shipIds.length === 0
       ? [
           "This session shipped code (a push / PR / merge) after substantive edits but recorded no review.",
         ]
       : [
-          `This session shipped code (a push / PR / merge) after substantive edits but recorded no review (${REVIEW_REMINDER_MARK}:${shipId}).`,
+          `This session shipped code (a push / PR / merge) after substantive edits but recorded no review (${marks}).`,
           "Once this reminder is in the session's record, it is not repeated for this ship. It comes again only for a later ship made after further file edits (edits made with the edit tools; a change made through the shell is not counted). If a review is still running, record it when it returns; do not wait for this reminder to come back.",
         ];
   return [

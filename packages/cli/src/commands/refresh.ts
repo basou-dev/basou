@@ -8,7 +8,7 @@ import {
 } from "@basou/core";
 import { type Command, InvalidArgumentError } from "commander";
 import { describeRolloutCounts, nodeZstd, rolloutNotes } from "../lib/codex-rollouts.js";
-import { isVerbose, renderCliError } from "../lib/error-render.js";
+import { type ErrorClassifier, isVerbose, renderCliError } from "../lib/error-render.js";
 import { warnIfPositionNamesOtherWorkspaces } from "../lib/foreign-workspace-warn.js";
 import { warnIfObservationsRefused } from "../lib/observation-warn.js";
 import {
@@ -17,6 +17,7 @@ import {
   refreshAll,
   reimportChangeOf,
 } from "../lib/provenance-actions.js";
+import { writeRefusedUnderCodex } from "../lib/record-handoff.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import { droppedFileChangesText, type ImportContext, reimportFallText } from "./import.js";
 import {
@@ -142,10 +143,27 @@ export async function runRefresh(options: RefreshOptions, ctx: RefreshContext = 
       await doRunRefresh(options, ctx);
     }
   } catch (error: unknown) {
-    renderCliError(error, { verbose: isVerbose(options) });
+    renderCliError(error, {
+      verbose: isVerbose(options),
+      classifiers: [refusedUnderCodexClassifier],
+    });
     process.exitCode = 1;
   }
 }
+
+/**
+ * A refresh that Codex's sandbox stops ends at the first file it writes, in
+ * words that say nothing of the sandbox ("Failed to acquire lock"). Say what
+ * stopped it, and that it costs nothing: unlike a record a command could not
+ * make, all a refresh writes can be made again.
+ */
+const refusedUnderCodexClassifier: ErrorClassifier = {
+  match: (error) => writeRefusedUnderCodex(error) !== undefined,
+  additionalLines: (error) => [
+    `Not refreshed: this command may not write to the workspace's store (${writeRefusedUnderCodex(error)}), which Codex's sandbox usually keeps commands from.`,
+    "No record is lost by this. A refresh only reads the tools' own session logs and the records already in the store, and the next one that may write there, in another session or run by the user, catches up. In this turn, do not run it again and do not ask for wider access.",
+  ],
+};
 
 /**
  * `basou refresh --portfolio`: refresh every workspace in
@@ -170,6 +188,7 @@ export async function doRunRefreshPortfolio(
     | { label: string; path: string; status: "ok"; result: RefreshResult }
     | { label: string; path: string; status: "failed"; error: string }
   > = [];
+  let refused: Error | undefined;
 
   for (const ws of workspaces) {
     const label = ws.label ?? ws.path;
@@ -187,6 +206,7 @@ export async function doRunRefreshPortfolio(
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       rollup.push({ label, path: ws.path, status: "failed", error: message });
+      if (error instanceof Error && refusedUnderCodexClassifier.match(error)) refused ??= error;
       if (options.json !== true) {
         console.log(`\n## ${label} (${ws.path})`);
         console.log(`  failed: ${message}`);
@@ -202,6 +222,10 @@ export async function doRunRefreshPortfolio(
     console.log(
       `\nportfolio: ${ok}/${rollup.length} refreshed${failed > 0 ? `, ${failed} failed` : ""}.`,
     );
+  }
+  // Once for all of them: what keeps the command from one store keeps it from most.
+  if (refused !== undefined) {
+    for (const line of refusedUnderCodexClassifier.additionalLines(refused)) console.error(line);
   }
   if (rollup.some((r) => r.status === "failed")) process.exitCode = 1;
 }

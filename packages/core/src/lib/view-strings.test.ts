@@ -325,6 +325,15 @@ describe("hookNoticeStrings", () => {
     );
   });
 
+  it("leads with the asking when Codex was asked already", () => {
+    expect(hookNoticeStrings("en").askedInTurn).toBe(
+      "basou: Codex was already asked, while it worked, to record its decisions and next step, and it recorded neither. If there is nothing to keep, leave it at that; if there is, ask it to record that. It is asked once more with your next message.",
+    );
+    expect(hookNoticeStrings("ja").askedInTurn).toBe(
+      "basou: 判断と次の一手の記録は、作業の途中で Codex にお願い済みです。Codex はどちらも記録しませんでした。残すものが無ければ、このままで構いません。残したいものがあれば、Codex に記録を頼んでください。次のメッセージのときにも、もう一度だけお願いします。",
+    );
+  });
+
   it("names the agent whose turn it was", () => {
     const missing = { decisions: true, review: false };
     // Claude may have been reminded in its turn and with a message.
