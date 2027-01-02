@@ -630,8 +630,14 @@ of its own, and tells the agent that it did. It writes:
   `/bin` or `/usr/bin`. Another program on the line, such as a test run, one that
   `basou exec` runs, or a file of the repository named `cat`, could have printed
   a line of its own, so the hook records none and asks for the command to be run
-  alone. So it does where the line sets `PATH` or another variable that decides
-  what runs;
+  alone. So it does where the line sets a variable that may decide what runs:
+  any but `LANG`, `LC_*`, `TZ` and one in lower case that does not end in `path`;
+- only from a basou called by its name, or by an absolute path (`~` and `$HOME`
+  count) outside the workspace, its source roots and its view included: a file of
+  that name inside may be another program. This and the rule above are for the
+  lines an agent writes as a matter of course, not proof against one written to
+  get past them: whoever decides what an agent runs can have it record anything
+  by basou itself;
 - once, however often the hook is run on it;
 - only to the workspace of the folder the session is in at that turn, only if the
   command was run for that same workspace, and only if that workspace says the

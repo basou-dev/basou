@@ -209,27 +209,61 @@ const PLAIN_PROGRAMS = new Set(
   ),
 );
 
-/** A variable that says which program a name stands for, or what a program loads with it. */
-const STEERING = /^(?:PATH|path|ENV|BASH_ENV|ZDOTDIR|(?:NODE|LD|DYLD)_\w+)=/;
+/**
+ * The variables such a line may set. Any other may decide which program a name
+ * stands for or what a program loads: `PATH`, zsh's `path`, `NODE_OPTIONS`,
+ * `PS4`. A name in lower case is the line's own, but for those of zsh's.
+ */
+const HARMLESS_VARIABLE = /^(?:LANG|LC_\w+|TZ|(?![a-z0-9_]*path$)[a-z_][a-z0-9_]*)$/;
+
+/** What a line may hand `set`: how the shell runs on, and no value. */
+const SHELL_OPTION = /^(?:[-+][euxo]+|pipefail|errexit|nounset|xtrace)$/;
+
+/** Whether a command sets no variable but a {@link HARMLESS_VARIABLE}, by any way it has to. */
+function setsOnlyHarmless({ wrap, program, args }: ShellCommand): boolean {
+  const set = wrap.filter((word) => word.includes("="));
+  // `commands=(cat ./cat)`: what the brackets hold is read as a command of its own.
+  if (program === undefined && wrap.at(-1)?.endsWith("=")) return false;
+  if (program === "export") set.push(...args);
+  if (program === "for") set.push(...args.slice(0, Math.max(args.indexOf("in"), 1)));
+  if (program === "set" && !args.every((word) => SHELL_OPTION.test(word))) return false;
+  // `printf -v PATH ./bin`
+  if (program === "printf" && /^-(?!-$)/.test(args[0] ?? "")) return false;
+  return set.every((word) => HARMLESS_VARIABLE.test(word.split("=", 1)[0] ?? ""));
+}
 
 /**
  * Whether nothing but the basou commands `names`, and what
  * {@link PLAIN_PROGRAMS} names, can have printed what a command line printed. A
  * test run beside them could print anything, a line that reads as basou's own
  * included, and so could one that another basou command runs (`basou exec`), so
- * of the others only a look at the help counts. A plain program counts by its bare name or from the system's folders: a file of
- * that name in a repository is another program.
+ * of the others only a look at the help counts. A plain program counts by its
+ * bare name or from the system's folders: a file of that name in a repository is
+ * another program. So may a file named basou be: whether it lies in the
+ * workspace is for the caller to find out ({@link basouFilesOf}).
+ *
+ * This is for the lines an agent writes as a matter of course, not proof against
+ * one written to get past it: whoever decides what an agent runs can have it
+ * record anything by basou itself.
  */
 export function runsBasouAlone(command: string, names: ReadonlyArray<string>): boolean {
   return commandsOf(command).every((each) => {
-    const { wrap, program, args } = each;
-    const set = program === "export" ? [...wrap, ...args] : wrap;
-    if (set.some((word) => STEERING.test(word))) return false;
-    if (program === undefined) return true;
+    if (!setsOnlyHarmless(each)) return false;
+    if (each.program === undefined) return true;
     const words = basouWordsOf(each);
     if (words !== undefined)
       return asksForHelp(words) || names.some((name) => isNamed(words, name));
-    return PLAIN_PROGRAMS.has(program.replace(/^\/(?:usr\/)?bin\//, ""));
+    return PLAIN_PROGRAMS.has(each.program.replace(/^\/(?:usr\/)?bin\//, ""));
+  });
+}
+
+/** The files a command line names to run basou, as written: none where it goes by the bare name. */
+export function basouFilesOf(command: string): string[] {
+  return commandsOf(command).flatMap((each) => {
+    if (basouWordsOf(each) === undefined) return [];
+    const { program = "", args } = each;
+    const named = withoutFolder(program) === "node" ? [program, args[0] ?? ""] : [program];
+    return named.filter((word) => word.includes("/"));
   });
 }
 

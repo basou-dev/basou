@@ -31,6 +31,7 @@ export type {
   StopHookUpsert,
 } from "./adapters/claude-code/index.js";
 export {
+  basouFilesOf,
   buildStopHookCommand,
   CLAUDE_IMPORT_SOURCE,
   CLAUDE_MESSAGE_REMINDER_LEAD,

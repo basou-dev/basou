@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CAPTURE_REMINDER_MARK, runsBasou, runsBasouAlone } from "../claude-code/stop-hook.js";
+import {
+  basouFilesOf,
+  CAPTURE_REMINDER_MARK,
+  runsBasou,
+  runsBasouAlone,
+} from "../claude-code/stop-hook.js";
 import { CODEX_REMINDER_LEAD, evaluateCodexStopHook } from "./stop-hook.js";
 import {
   bearsOnCodexReminder,
@@ -675,6 +680,9 @@ describe("the calls a reminder looks at", () => {
       "/bin/cat a | /opt/x/bin/basou note",
       "/usr/bin/printf a | basou note 'PATH=x is set'",
       "export LANG=C; LC_ALL=C basou note x",
+      "set -euo pipefail; title=a; export body='PATH=x'; TZ=UTC basou note \"$title\"",
+      "for f in PATH b; do cat $f; done | basou note",
+      "printf -- '- a\\n- b\\n' | basou note",
       "basou decision --help 2>&1 | head; basou note x",
       "cd a && cat b.json | basou decision capture 2>&1 | tail -3",
       "if true; then LANG=C command basou note; fi",
@@ -710,9 +718,26 @@ describe("the calls a reminder looks at", () => {
       "PATH=./bin; cat a | basou note",
       "export LANG=C PATH=./bin; cat a | basou note",
       "NODE_OPTIONS='--require ./x.js' basou note x",
+      "export PATH+=:./bin; cat a | basou note",
+      "for PATH in ./bin; do cat a | basou note; done",
+      "for path in ./bin; do cat a | basou note; done",
+      "for x PATH in a ./bin; do cat a | basou note; done",
+      "printf -v PATH ./bin; cat a | basou note",
+      "set -A path ./bin; cat a | basou note",
+      "commands=(cat ./bin/cat); cat a | basou note",
+      "PS4='$(./x)'; set -x; basou note x",
+      "HOME=/w ~/bin/basou note x",
     ]) {
       expect(runsBasouAlone(line, NAMES), line).toBe(false);
     }
+  });
+
+  it("names the files a line runs basou by", () => {
+    expect(
+      basouFilesOf(
+        "cd /a && ./bin/basou note; basou note; /x/node '/y z/cli/dist/index.js' note; node ~/cli/dist/index.js -h; /w/cat a",
+      ),
+    ).toEqual(["./bin/basou", "/x/node", "/y z/cli/dist/index.js", "~/cli/dist/index.js"]);
   });
 
   it("knows the first call of a turn to finish", () => {

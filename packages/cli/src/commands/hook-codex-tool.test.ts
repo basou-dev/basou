@@ -713,6 +713,61 @@ asUser("a record Codex's sandbox refused", () => {
     expect((await call("Bash", "cat a | basou note 2>&1", done)).text).toContain("Recorded note");
   });
 
+  it("is not taken from a file of the workspace that has basou's name", async () => {
+    await turn();
+    const done = { id: "exec-1", output: await refused(note("made"), "exec-1") };
+    const [outside, declared] = [join(dir, "outside"), join(dir, "declared")];
+    for (const folder of [root, outside, declared]) {
+      await mkdir(join(folder, "cli/dist"), { recursive: true });
+    }
+    await symlink(root, join(dir, "link"));
+    await mkdir(join(outside, "$x"));
+    const manifest = await readManifest(basouPaths(root));
+    const import_ = { source_roots: [".", "../declared"] };
+    await writeManifest(basouPaths(root), { ...manifest, import: import_ }, { force: true });
+    for (const command of [
+      `${root}/cli/basou note`,
+      `${root}/cli/basou --help; basou note`,
+      `${declared}/cli/basou note`,
+      `${dir}/link/cli/basou note`,
+      `${outside}/../${root.slice(dir.length + 1)}/cli/basou note`,
+      `node ${root}/cli/dist/index.js note`,
+      `${root}/cli/node ${outside}/cli/dist/index.js note`,
+      // Where these lie is not known.
+      "./cli/basou note",
+      // A folder by that name is where this process runs, too.
+      "src/basou note",
+      "node cli/dist/index.js note",
+      `${outside}/$x/basou note`,
+      `${dir}/nowhere/basou note`,
+    ]) {
+      const said = await call("Bash", command, done);
+      expect(said.text, command).toContain(
+        "Not recorded: the note: the command line runs a basou that lies in this session's workspace",
+      );
+      expect(said.text, command).toContain("Run only 'basou note' once more, by its name without");
+      expect(said.notice, command).toBeDefined();
+    }
+    expect(await sessions()).toEqual([]);
+    const home = process.env.HOME;
+    process.env.HOME = dir;
+    try {
+      for (const command of [
+        `${outside}/cli/basou note`,
+        `node ${outside}/cli/dist/index.js note`,
+        'node "$HOME/outside/cli/dist/index.js" note',
+        "~/outside/cli/basou note",
+      ]) {
+        expect((await call("Bash", command, done)).text, command).toContain("[basou] Recorded");
+      }
+      expect((await call("Bash", "~/declared/cli/basou note", done)).text).toContain(
+        "Not recorded",
+      );
+    } finally {
+      process.env.HOME = home;
+    }
+  });
+
   it("goes only to a workspace that says the session's folder is its own", async () => {
     // Made in the folder itself: a link, and a setting of its git repository.
     const linking = join(dir, "linking");
@@ -751,7 +806,8 @@ asUser("a record Codex's sandbox refused", () => {
       expect(said.notice, command).toBeDefined();
     }
     expect(await sessions()).toEqual([]);
-    const entry = "/x/@basou/cli/dist/index.js";
+    const entry = join(dir, "x/@basou/cli/dist/index.js");
+    await mkdir(join(entry, ".."), { recursive: true });
     const forms = [
       "if true; then LANG=C command basou note; fi",
       `cd a && node '${entry}' note <<'EOF'\nx\nEOF`,

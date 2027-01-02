@@ -57,6 +57,7 @@ export type {
   StopHookSilentReason,
 } from "./stop-hook.js";
 export {
+  basouFilesOf,
   DEFAULT_STOP_HOOK_MIN_EDITS,
   evaluateStopHook,
   runsBasou,

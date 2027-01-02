@@ -1,8 +1,11 @@
+import { homedir } from "node:os";
+import { dirname, isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   assertBasouRootSafe,
   assertSessionStoreSafe,
   assertTaskStoreSafe,
+  basouFilesOf,
   basouPaths,
   type Event,
   FailedToFinalizeError,
@@ -29,6 +32,7 @@ import {
   readHandoffs,
   storeKey,
 } from "./record-handoff.js";
+import { claimsFolder, realpathOrNull } from "./registered-workspaces.js";
 
 /** The workspace a handed-over record may go to, or why there is none. */
 export type HandoffPlace =
@@ -53,6 +57,22 @@ export type TakenHandoffs = {
   /** Whether a record was lost, so that the user is told too. */
   lost: boolean;
 };
+
+/**
+ * Whether a file a command line runs as basou may be the workspace's: one a
+ * repository holds under that name is another program. Where the path cannot be
+ * told (relative to a folder the line moved to, or filled in by the shell), it
+ * may be.
+ */
+async function mayRunOwnBasou(command: string, root: string): Promise<boolean> {
+  for (const file of basouFilesOf(command)) {
+    const path = file.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/)/, () => homedir());
+    if (!isAbsolute(path) || /[$`*?[\]{}]/.test(path)) return true;
+    const folder = await realpathOrNull(dirname(path));
+    if (folder === null || (await claimsFolder(root, folder))) return true;
+  }
+  return false;
+}
 
 /**
  * Write the records a finished command handed over (`record-handoff.ts`), or say
@@ -88,6 +108,8 @@ export async function takeHandoffs(input: {
   };
   const alone = runsBasouAlone(input.command, RECORD_COMMANDS);
   const place = handoffs.length > 0 ? await input.place() : null;
+  const ownBasou =
+    place !== null && "root" in place && (await mayRunOwnBasou(input.command, place.root));
   const patience = { left: TASK_LOCK_TRIES };
   for (const handoff of handoffs) {
     const { name, kind } = RECORDS[handoff.command];
@@ -116,6 +138,14 @@ export async function takeHandoffs(input: {
         handoff.command,
         `${name}: the command was run for another workspace than this session's, and basou's hook writes only to this session's`,
         LEAVE_IT,
+      );
+      continue;
+    }
+    if (ownBasou) {
+      lose(
+        handoff.command,
+        `${name}: the command line runs a basou that lies in this session's workspace, or at a path basou's hook cannot place, and what that prints is not for it to record`,
+        `Run only 'basou ${handoff.command}' once more, by its name without a path, and nothing that is already recorded. If that is not recorded either, leave it. ${SAY_SO}`,
       );
       continue;
     }
