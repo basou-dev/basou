@@ -9,6 +9,7 @@ export {
   appendEventToExistingSession,
   createAdHocSessionWithEvent,
   FailedToFinalizeError,
+  SessionExistsError,
 } from "./ad-hoc-session.js";
 export type { BasouPaths } from "./basou-dir.js";
 export { basouPaths, ensureBasouDirectory } from "./basou-dir.js";

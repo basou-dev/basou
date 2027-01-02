@@ -57,8 +57,11 @@ export type {
   StopHookSilentReason,
 } from "./stop-hook.js";
 export {
+  basouFilesOf,
   DEFAULT_STOP_HOOK_MIN_EDITS,
   evaluateStopHook,
+  runsBasou,
+  runsBasouAlone,
   transcriptStartedAt,
 } from "./stop-hook.js";
 export type { ClaudeTranscriptOwnRecordsOptions } from "./transcript-fork.js";

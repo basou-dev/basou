@@ -192,6 +192,26 @@ export async function realpathOrNull(p: string): Promise<string | null> {
 }
 
 /**
+ * Whether the workspace at `root` says that `folder` is its own: a folder of its
+ * repository, of a source root its manifest declares, or of its view. Where a
+ * folder leads (a link in it, a setting of its git repository) is for whoever
+ * can write in that folder to say; this is for the workspace to.
+ */
+export async function claimsFolder(root: string, folder: string): Promise<boolean> {
+  const real = await realpathOrNull(folder);
+  const own = await realpathOrNull(root);
+  if (real === null || own === null) return false;
+  if (isInside(real, own)) return true;
+  const manifest = await readManifest(basouPaths(own)).catch(() => undefined);
+  const declared = [...(manifest?.import?.source_roots ?? []), manifest?.workspace.view];
+  for (const path of declared) {
+    const claimed = path === undefined ? null : await realpathOrNull(resolve(own, path));
+    if (claimed !== null && isInside(real, claimed)) return true;
+  }
+  return false;
+}
+
+/**
  * The source roots registered workspaces declare directly inside `folder` that
  * are the top folder of a git repository: the member repositories condition
  * (c) of {@link settleDeclaredFolder} counts. git is asked only about those

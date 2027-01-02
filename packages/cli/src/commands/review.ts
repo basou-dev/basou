@@ -25,6 +25,7 @@ import {
   shortSessionId,
 } from "../lib/error-render.js";
 import { readInputFileText, refuseDashInputFile } from "../lib/input-file.js";
+import { handOverOr, type RecordRequest } from "../lib/record-handoff.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 
 /**
@@ -131,6 +132,8 @@ export type ReviewRecordContext = {
    * not depend on a real stdin stream. Ignored when `--file` is given.
    */
   readInput?: () => Promise<string>;
+  /** Overrides the Codex hooks files a refused record is handed over by (tests). */
+  codexHooksFiles?: ReadonlyArray<string>;
 };
 
 /**
@@ -172,11 +175,6 @@ export async function doRunReviewRecord(
   const raw = await readReviewInput(options, ctx);
   const review = parseReviewRecordInput(raw);
   assertReposCanBind(review);
-  // Resolved here, at the one moment the filesystem state that made the entries
-  // valid is known to hold.
-  const reposResolved = (review.repos ?? [])
-    .map((r) => resolveRepoRoot(r))
-    .filter((r): r is string => r !== null);
 
   if (options.dryRun === true) {
     printReviewPreview(options, review);
@@ -185,39 +183,84 @@ export async function doRunReviewRecord(
 
   const now = ctx.nowProvider !== undefined ? ctx.nowProvider() : new Date();
   const occurredAt = now.toISOString();
-  const manifest = await readManifest(paths);
-  // Sanitize the --file path before it lands in session.yaml invocation.args:
-  // an absolute path would otherwise leak the operator's machine layout into
-  // persisted `.basou/` state (same reason `decision capture` sanitizes it).
-  const invocationArgs =
-    options.file !== undefined
-      ? [
-          "--file",
-          sanitizePath(resolve(cwd, options.file), {
+  const request: RecordRequest = {
+    command: "review record",
+    // Sanitize the --file path before it lands in session.yaml invocation.args:
+    // an absolute path would otherwise leak the operator's machine layout into
+    // persisted `.basou/` state (same reason `decision capture` sanitizes it).
+    ...(options.file !== undefined
+      ? {
+          file: sanitizePath(resolve(cwd, options.file), {
             workingDirectory: repositoryRoot,
             homedir: homedir(),
           }),
-        ]
-      : [];
+        }
+      : {}),
+    input: review,
+  };
+  let recorded: RecordedReview;
+  try {
+    recorded = await recordReview({ repositoryRoot, request, occurredAt });
+  } catch (error: unknown) {
+    throw await handOverOr(error, request, repositoryRoot, {
+      cwd,
+      hooksFiles: ctx.codexHooksFiles,
+    });
+  }
+
+  printReviewResult(options, recorded);
+}
+
+export type RecordedReview = {
+  sessionId: PrefixedId<"ses">;
+  eventId: PrefixedId<"evt">;
+  review: ReviewRecordInput;
+};
+
+/**
+ * Write a review as an ad-hoc session: what `basou review record` does once it
+ * has read the JSON, and what the hook does with a review it was handed
+ * (`lib/record-handoff.ts`), which is why it is checked here too.
+ */
+export async function recordReview(input: {
+  repositoryRoot: string;
+  request: RecordRequest;
+  occurredAt: string;
+  sessionId?: PrefixedId<"ses">;
+}): Promise<RecordedReview> {
+  const { repositoryRoot, request, occurredAt } = input;
+  const review = parseReviewRecordInput(JSON.stringify(request.input) ?? "");
+  assertReposCanBind(review);
+  // Resolved here, at the one moment the filesystem state that made the entries
+  // valid is known to hold.
+  const reposResolved = (review.repos ?? [])
+    .map((r) => resolveRepoRoot(r))
+    .filter((r): r is string => r !== null);
+  const paths = basouPaths(repositoryRoot);
+  const manifest = await readManifest(paths);
   const adHoc = await createAdHocSessionWithEvent({
     paths,
     manifest,
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     label: buildReviewRecordLabel(review),
     occurredAt,
     sessionSource: "human",
     workingDirectory: repositoryRoot,
-    invocation: { command: "basou review record", args: invocationArgs },
+    invocation: {
+      command: "basou review record",
+      args: request.file !== undefined ? ["--file", request.file] : [],
+    },
     targetEventBuilders: [
       (sessionId: PrefixedId<"ses">, eventId: PrefixedId<"evt">) =>
         buildReviewRecordedEvent({ eventId, sessionId, occurredAt, review, reposResolved }),
     ],
   });
 
-  printReviewResult(options, {
+  return {
     sessionId: adHoc.sessionId,
-    eventId: adHoc.targetEventIds[0] as string,
+    eventId: adHoc.targetEventIds[0] as PrefixedId<"evt">,
     review,
-  });
+  };
 }
 
 const REPO_PROBLEM_HINT: Record<RepoPathProblem, string> = {

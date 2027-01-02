@@ -67,6 +67,20 @@ export class FailedToFinalizeError extends Error {
   }
 }
 
+/**
+ * Thrown when {@link CreateAdHocSessionInput.sessionId} names a session the
+ * store already holds. Nothing was written, and what is there was not touched.
+ */
+export class SessionExistsError extends Error {
+  readonly sessionId: PrefixedId<"ses">;
+
+  constructor(sessionId: PrefixedId<"ses">, cause?: unknown) {
+    super("Session already exists", { cause });
+    this.name = "SessionExistsError";
+    this.sessionId = sessionId;
+  }
+}
+
 // ============================================================================
 // Ad-hoc session path
 // ============================================================================
@@ -90,6 +104,12 @@ export type CreateAdHocSessionInput = {
    * Defaults to `null` so existing callers (decision / note) are unchanged.
    */
   taskId?: PrefixedId<"task">;
+  /**
+   * The id the session gets, for a caller that must be able to write the same
+   * record twice and keep one. Minted here when absent. An id the store already
+   * holds throws {@link SessionExistsError}.
+   */
+  sessionId?: PrefixedId<"ses">;
   /**
    * Builds the variant-specific target events. Each builder receives the
    * freshly minted session id and a freshly minted event id (one per
@@ -167,7 +187,7 @@ export async function createAdHocSessionWithEvent(
   }
 
   // 2. ID minting. One target event id per builder; lifecycle ids are fixed.
-  const sessionId = prefixedUlid("ses");
+  const sessionId = input.sessionId ?? prefixedUlid("ses");
   const startedEventId = prefixedUlid("evt");
   const statusToRunningEventId = prefixedUlid("evt");
   const targetEventIds = input.targetEventBuilders.map(() => prefixedUlid("evt"));
@@ -203,8 +223,18 @@ export async function createAdHocSessionWithEvent(
     // 4. Create the session directory (recursive=true so a stripped-down
     //    workspace with `.basou/sessions` missing still recovers).
     try {
-      await mkdir(sessionDir, { recursive: true });
+      if (input.sessionId !== undefined) {
+        // A given id may be in the store already, and the clean-up below removes
+        // the directory: only one this call created may reach it.
+        await mkdir(input.paths.sessions, { recursive: true });
+        await mkdir(sessionDir);
+      } else {
+        await mkdir(sessionDir, { recursive: true });
+      }
     } catch (error: unknown) {
+      if (input.sessionId !== undefined && findErrorCode(error, "EEXIST")) {
+        throw new SessionExistsError(sessionId, error);
+      }
       throw new Error("Failed to create session directory", { cause: error });
     }
 

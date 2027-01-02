@@ -19,6 +19,8 @@
  * owns, preserving everything else byte-for-byte through the round-trip.
  */
 
+import { isDeepStrictEqual } from "node:util";
+
 /**
  * Seconds before Codex kills the hook. `basou orient` reads the store and
  * probes the native logs for staleness; on a large store that is seconds, not
@@ -171,6 +173,58 @@ export type CodexHandlerInstallSpec = CodexHandlerSpec & {
   matcher?: string;
 };
 
+/** A copy of the file to work on, with the list of an event's groups made if there is none. */
+function openEvent(
+  hooksFile: unknown,
+  event: string,
+): { root: CodexHooksFile; hooks: Record<string, unknown>; groups: unknown[] } {
+  const root = cloneHooksFile(hooksFile);
+  if (root.hooks === undefined) {
+    root.hooks = {};
+  } else if (!isRecord(root.hooks)) {
+    throw new Error("The 'hooks' key in the Codex hooks.json is not an object.");
+  }
+  const hooks = root.hooks as Record<string, unknown>;
+  hooks[event] ??= [];
+  const groups = hooks[event];
+  if (!Array.isArray(groups)) {
+    throw new Error(`The 'hooks.${event}' key in the Codex hooks.json is not an array.`);
+  }
+  return { root, hooks, groups };
+}
+
+/**
+ * Register a group of basou's own for one event, whole: {@link upsertCodexHandler}
+ * keeps the matcher and the other fields it finds, which suits a hook that means
+ * the same under any of them. Every other basou handler of the event is removed.
+ *
+ * A group that holds basou's handlers alone is replaced where it is: Codex's
+ * trust goes by position, and moving the groups after it would cost them theirs.
+ */
+export function upsertCodexGroup(
+  hooksFile: unknown,
+  spec: CodexHandlerSpec,
+  own: { matcher: string; handler: Record<string, unknown> },
+): SessionStartHookUpsert {
+  const { root, hooks, groups } = openEvent(hooksFile, spec.event);
+  const handler = { ...own.handler };
+  const group = { matcher: own.matcher, hooks: [handler] };
+  const registered = findCodexHandlers(root, spec).length;
+  const at = groups.findIndex(
+    (found) =>
+      isRecord(found) &&
+      Array.isArray(found.hooks) &&
+      found.hooks.length > 0 &&
+      found.hooks.every((entry) => isOurHandler(entry, spec)),
+  );
+  if (registered === 1 && at >= 0 && isDeepStrictEqual(groups[at], group)) {
+    return { hooksFile: root, action: "unchanged" };
+  }
+  const written = at < 0 ? [...groups, group] : groups.map((kept, i) => (i === at ? group : kept));
+  hooks[spec.event] = withoutHandlers(written, spec, handler);
+  return { hooksFile: root, action: registered === 0 ? "installed" : "updated" };
+}
+
 /**
  * Register (or upgrade in place) basou's handler for one event. Idempotent: an
  * existing basou handler is rewritten to the canonical fields; a foreign
@@ -185,21 +239,7 @@ export function upsertCodexHandler(
   hooksFile: unknown,
   spec: CodexHandlerInstallSpec,
 ): SessionStartHookUpsert {
-  const root = cloneHooksFile(hooksFile);
-
-  if (root.hooks === undefined) {
-    root.hooks = {};
-  } else if (!isRecord(root.hooks)) {
-    throw new Error("The 'hooks' key in the Codex hooks.json is not an object.");
-  }
-  const hooks = root.hooks as Record<string, unknown>;
-
-  if (hooks[spec.event] === undefined) {
-    hooks[spec.event] = [];
-  } else if (!Array.isArray(hooks[spec.event])) {
-    throw new Error(`The 'hooks.${spec.event}' key in the Codex hooks.json is not an array.`);
-  }
-  const groups = hooks[spec.event] as unknown[];
+  const { root, hooks, groups } = openEvent(hooksFile, spec.event);
 
   for (const group of groups) {
     if (!isRecord(group) || !Array.isArray(group.hooks)) continue;

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   access,
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
@@ -385,6 +386,65 @@ describe("basou refresh", () => {
     expect(process.exitCode).toBe(1);
     expect(errSpy.mock.calls.flat().join(" ")).toContain("Workspace not initialized");
   });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "says under Codex that the sandbox may be what stopped it, and that no record is lost",
+    async () => {
+      const repo = await setupInitedRepo();
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const said = async (call: string): Promise<string> => {
+        errSpy.mockClear();
+        vi.stubEnv("CODEX_TOOL_CALL_ID", call);
+        await chmod(join(repo, ".basou"), 0o555);
+        try {
+          await runRefresh({}, ctxFor(repo));
+        } finally {
+          await chmod(join(repo, ".basou"), 0o755);
+          vi.unstubAllEnvs();
+        }
+        expect(process.exitCode).toBe(1);
+        return errSpy.mock.calls.flat().join("\n");
+      };
+      const plain = await said("");
+      expect(plain).not.toContain("Codex");
+      const told = await said("exec-1");
+      expect(told.startsWith(`${plain}\nNot refreshed: `)).toBe(true);
+      expect(told).toMatch(/workspace's store \(E\w+\), which Codex's sandbox usually/);
+      expect(told).toContain("No record is lost by this.");
+      expect(told).toContain("In this turn, do not run it again");
+      // Once for every workspace of a portfolio, and beside `--json`, not in it.
+      const portfolio = join(repo, "portfolio.yaml");
+      await writeFile(portfolio, `workspaces:\n  - path: ${repo}\n`);
+      const all = { ...ctxFor(repo), portfolioConfigPath: portfolio };
+      vi.stubEnv("CODEX_TOOL_CALL_ID", "exec-1");
+      await chmod(join(repo, ".basou"), 0o555);
+      for (const json of [false, true]) {
+        errSpy.mockClear();
+        const { lines: printed } = await captureLog(() =>
+          runRefresh({ portfolio: true, json }, all),
+        );
+        const lines = errSpy.mock.calls.flat().map(String);
+        expect(lines.filter((line) => line.startsWith("Not refreshed: "))).toHaveLength(1);
+        expect(printed.join("\n")).not.toContain("sandbox");
+      }
+      await chmod(join(repo, ".basou"), 0o755);
+      // What was refused is a read, in a run that writes nothing.
+      await chmod(portfolio, 0o000);
+      errSpy.mockClear();
+      await runRefresh({ portfolio: true, dryRun: true }, all);
+      expect(errSpy.mock.calls.flat().join("\n")).not.toContain("sandbox");
+      expect(errSpy).toHaveBeenCalled();
+      await chmod(portfolio, 0o644);
+      vi.unstubAllEnvs();
+      // Any other failure is none of the sandbox's.
+      vi.stubEnv("CODEX_TOOL_CALL_ID", "exec-1");
+      errSpy.mockClear();
+      await rm(join(repo, ".basou"), { recursive: true });
+      await runRefresh({}, ctxFor(repo));
+      vi.unstubAllEnvs();
+      expect(errSpy.mock.calls.flat().join("\n")).not.toContain("sandbox");
+    },
+  );
 });
 
 // A refresh regenerates the position; the position is then handed to the agent

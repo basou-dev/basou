@@ -3,6 +3,45 @@
 All notable changes to **basou** are recorded here. The project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting with v0.1.0.
 
+## Unreleased
+
+### Added
+
+- **`basou hook install codex --stop --while-working` registers a Codex
+  PostToolUse hook**, `basou hook post-tool-use --codex`, for two things the
+  other hooks cannot do. It reminds the agent while it works, so that a session
+  another thread or agent drives, and one that gets a single message, are asked
+  to record their decisions and next step too, before the final reply; with
+  `--require-review` also a review. And it records what Codex's sandbox kept
+  `basou note`, `basou decision capture`, `basou review record`, `basou task
+  new` or `basou task status` from recording, in the workspace of the folder the
+  session is in. Only a workspace registered in `~/.basou/portfolio.yaml` is
+  reminded or written to, and written to only where it declares that folder
+  (`import.source_roots` or `workspace.view`, or a folder of its repository).
+  Without `--while-working` install registers what it did, and Codex asks you to
+  review the new hook once. [CLI
+  commands](docs/spec/cli-commands.md#151-top-level-command-groups) has the
+  rules, and `docs/spec/compatibility.md` what bounds them ("Reminders that hold
+  no turn: when one is given may improve").
+
+### Changed
+
+- **Where that hook is registered, the five commands it records for say more when
+  Codex's sandbox does not let them write.** They still exit 1 and record nothing
+  by themselves, but the error names the sandbox as the cause and carries the
+  record on a line for the hook, in place of `Failed to acquire lock`. Nothing
+  changes for them without the hook, outside Codex, or when the write is allowed.
+- `basou refresh`, when a command that Codex runs is refused the write, adds to
+  the error that the sandbox may be the cause and that no record is lost.
+- `basou task status` refuses a change that is not allowed before it takes the
+  task's lock, so that it says so where the store cannot be written too.
+- The line the Codex Stop hook shows says that Codex was asked already, when that
+  hook asked it in the turn that ends and it recorded nothing.
+- `basou hook status codex` also reports the PostToolUse hook, or that it can be
+  registered.
+- In a session where that hook recorded something, the Codex Stop and
+  UserPromptSubmit hooks take it for recorded.
+
 ## 1.12.0 — 2026-12-26
 
 ### Added

@@ -24,6 +24,7 @@ import {
   shortSessionId,
 } from "../lib/error-render.js";
 import { readInputFileText, refuseDashInputFile } from "../lib/input-file.js";
+import { handOverOr, type RecordRequest } from "../lib/record-handoff.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 
 // Single words that are almost certainly a mistyped subcommand rather than a
@@ -68,6 +69,8 @@ export type NoteContext = {
    * nor `--file` is given.
    */
   readInput?: () => Promise<string>;
+  /** Overrides the Codex hooks files a refused record is handed over by (tests). */
+  codexHooksFiles?: ReadonlyArray<string>;
 };
 
 // Where the note text came from. Only text read from stdin or a file has its
@@ -169,40 +172,7 @@ export async function doRunNote(
   if (source === "stdin" && body.trim().length === 0) {
     throw new Error(NO_INPUT_HINT);
   }
-  // parseBody rejects an empty argument at the command line and the check just
-  // above rejects empty stdin, so this is the only empty-body check for text
-  // from --file and for a programmatic call. Whitespace-only is treated as
-  // empty (mirrors `basou session note`).
-  if (body.trim().length === 0) {
-    throw new Error("Note body must not be empty");
-  }
-  // Footgun guard: `basou note` takes the note text as a positional argument and
-  // has no subcommands, so `basou note list` silently records a note whose body
-  // is the single word "list" (which then surfaces as orientation's next step).
-  // Refuse a body that is exactly one subcommand-like word — no one means to
-  // record that as a note — and point at the right form. A real note with more
-  // than one word, or that word in a phrase, is unaffected.
-  const reserved = body.trim().toLowerCase();
-  if (NOTE_SUBCOMMAND_LOOKALIKES.has(reserved)) {
-    throw new Error(
-      `'basou note' records a free-text note and has no '${body.trim()}' subcommand. ` +
-        "To record a note, pass its full text, e.g. on stdin through a quoted heredoc, " +
-        `with the text on its own lines:\n${HEREDOC_EXAMPLE}`,
-    );
-  }
-  // A note of just `-` would surface as the next step and says nothing. As an
-  // argument it is almost always an attempt to read stdin, so point at the form
-  // that does (omitting the argument); from stdin or --file the text itself is
-  // the problem.
-  if (reserved === "-") {
-    throw new Error(
-      source === "argument"
-        ? "'basou note -' does not read stdin; it would record '-' as the note. " +
-            `To pass the note on stdin, omit the argument:\n${HEREDOC_EXAMPLE}`
-        : "The note text is just '-', which would be recorded as the next step. " +
-            `Write the note itself, e.g.:\n${HEREDOC_EXAMPLE}`,
-    );
-  }
+  assertNoteBody(body, source);
 
   // View-aware resolution so `basou note` works from a workspace-view dir
   // (redirects to the planning repo), matching orient / refresh / session.
@@ -241,29 +211,113 @@ export async function doRunNote(
     return;
   }
 
+  const request: RecordRequest = {
+    command: "note",
+    ...(source === "argument" ? { argument: true as const } : {}),
+    ...(source === "file" && options.file !== undefined
+      ? { file: recordedFilePath(options.file, cwd, repositoryRoot) }
+      : {}),
+    input: body,
+  };
+  let recorded: RecordedNote;
+  try {
+    recorded = await recordNote({ repositoryRoot, request, occurredAt });
+  } catch (error: unknown) {
+    throw await handOverOr(error, request, repositoryRoot, {
+      cwd,
+      hooksFiles: ctx.codexHooksFiles,
+    });
+  }
+  printNoteResult(options, {
+    mode: "ad-hoc",
+    sessionId: recorded.sessionId,
+    eventId: recorded.eventId,
+    sessionStatus: "completed",
+    body,
+  });
+}
+
+export type RecordedNote = { sessionId: PrefixedId<"ses">; eventId: PrefixedId<"evt"> };
+
+/**
+ * Write a note as an ad-hoc session: what `basou note` does once it has the
+ * text, and what the hook does with one it was handed (`lib/record-handoff.ts`),
+ * which is why the text is checked here too. `request.input` is the text.
+ */
+export async function recordNote(input: {
+  repositoryRoot: string;
+  request: RecordRequest;
+  occurredAt: string;
+  sessionId?: PrefixedId<"ses">;
+}): Promise<RecordedNote> {
+  const { repositoryRoot, request, occurredAt } = input;
+  const body = request.input;
+  if (typeof body !== "string") throw new Error("Note body must be text");
+  assertNoteBody(body, request.argument === true ? "argument" : "stdin");
+  const paths = basouPaths(repositoryRoot);
   const manifest = await readManifest(paths);
   const adHoc = await createAdHocSessionWithEvent({
     paths,
     manifest,
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     label: buildAdHocLabel(body),
     occurredAt,
     sessionSource: "human",
     workingDirectory: repositoryRoot,
+    // The argv as the note was passed: the text itself for an argument, the
+    // path for --file, and nothing for stdin.
     invocation: {
       command: "basou note",
-      args: noteInvocationArgs({ body, source, file: options.file, cwd, repositoryRoot }),
+      args:
+        request.argument === true
+          ? [body]
+          : request.file !== undefined
+            ? ["--file", request.file]
+            : [],
     },
     targetEventBuilders: [
       (sessionId, eventId) => buildNoteEvent({ eventId, sessionId, occurredAt, body }),
     ],
   });
-  printNoteResult(options, {
-    mode: "ad-hoc",
-    sessionId: adHoc.sessionId,
-    eventId: adHoc.targetEventIds[0] as string,
-    sessionStatus: "completed",
-    body,
-  });
+  return { sessionId: adHoc.sessionId, eventId: adHoc.targetEventIds[0] as PrefixedId<"evt"> };
+}
+
+/** Refuse text that is no note, naming the form that is. */
+function assertNoteBody(body: string, source: NoteBodySource): void {
+  // parseBody rejects an empty argument at the command line and doRunNote
+  // rejects empty stdin, so this is the only empty-body check for text from
+  // --file and for a programmatic call. Whitespace-only is treated as empty
+  // (mirrors `basou session note`).
+  if (body.trim().length === 0) {
+    throw new Error("Note body must not be empty");
+  }
+  // Footgun guard: `basou note` takes the note text as a positional argument and
+  // has no subcommands, so `basou note list` silently records a note whose body
+  // is the single word "list" (which then surfaces as orientation's next step).
+  // Refuse a body that is exactly one subcommand-like word — no one means to
+  // record that as a note — and point at the right form. A real note with more
+  // than one word, or that word in a phrase, is unaffected.
+  const reserved = body.trim().toLowerCase();
+  if (NOTE_SUBCOMMAND_LOOKALIKES.has(reserved)) {
+    throw new Error(
+      `'basou note' records a free-text note and has no '${body.trim()}' subcommand. ` +
+        "To record a note, pass its full text, e.g. on stdin through a quoted heredoc, " +
+        `with the text on its own lines:\n${HEREDOC_EXAMPLE}`,
+    );
+  }
+  // A note of just `-` would surface as the next step and says nothing. As an
+  // argument it is almost always an attempt to read stdin, so point at the form
+  // that does (omitting the argument); from stdin or --file the text itself is
+  // the problem.
+  if (reserved === "-") {
+    throw new Error(
+      source === "argument"
+        ? "'basou note -' does not read stdin; it would record '-' as the note. " +
+            `To pass the note on stdin, omit the argument:\n${HEREDOC_EXAMPLE}`
+        : "The note text is just '-', which would be recorded as the next step. " +
+            `Write the note itself, e.g.:\n${HEREDOC_EXAMPLE}`,
+    );
+  }
 }
 
 function buildNoteEvent(input: {
@@ -352,31 +406,16 @@ async function readStdinToEnd(): Promise<string> {
 }
 
 /**
- * The argv recorded on the ad-hoc session, matching how the note was actually
- * passed: the text itself for an argument, the (sanitized) path for `--file`,
- * and nothing for stdin. The `--file` path is recorded the way `sanitizePath`
+ * A `--file` path as the session's invocation holds it, the way `sanitizePath`
  * records every path (as `basou review record` does): relative to the workspace
  * when inside it, `~/`-relative inside the home directory, and as given
  * otherwise.
  */
-function noteInvocationArgs(input: {
-  body: string;
-  source: NoteBodySource;
-  file: string | undefined;
-  cwd: string;
-  repositoryRoot: string;
-}): string[] {
-  if (input.source === "argument") return [input.body];
-  if (input.source === "file" && input.file !== undefined) {
-    return [
-      "--file",
-      sanitizePath(resolve(input.cwd, input.file), {
-        workingDirectory: input.repositoryRoot,
-        homedir: homedir(),
-      }),
-    ];
-  }
-  return [];
+function recordedFilePath(file: string, cwd: string, repositoryRoot: string): string {
+  return sanitizePath(resolve(cwd, file), {
+    workingDirectory: repositoryRoot,
+    homedir: homedir(),
+  });
 }
 
 function parseBody(raw: string): string {

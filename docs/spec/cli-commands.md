@@ -51,7 +51,8 @@ basou hook install [claude|codex]    # register the Claude Code PostToolUse,
                                      #   UserPromptSubmit, Stop and SessionStart hooks
                                      #   (default) or the Codex SessionStart hook (with
                                      #   --stop, its Stop and UserPromptSubmit hooks
-                                     #   too), once, in the tool's user config
+                                     #   too; with --while-working besides, its
+                                     #   PostToolUse hook), once, in the tool's user config
 basou hook status [claude|codex]     # is it registered (codex: and has Codex trusted it yet)
 basou hook uninstall [claude|codex]
 basou hook stop | session-start | user-prompt-submit | post-tool-use
@@ -498,9 +499,9 @@ agent was reminded and still recorded nothing. The files a turn changed are
 told as below: one that only git shows, seen changed before, brings no line.
 
 `--require-review` and `--min-edits <n>` pass through to both hooks. Without
-`--stop` the install registers the SessionStart hook alone, and leaves either
-of these hooks already there as it is. `basou hook uninstall codex` removes all
-three. Codex records its trust for each hook apart, so both ask to be reviewed;
+`--stop` the install registers the SessionStart hook alone, and leaves any
+of the others already there as it is. `basou hook uninstall codex` removes them
+all. Codex records its trust for each hook apart, so both ask to be reviewed;
 `basou hook status codex` reports each one and its trust.
 
 The line says that Codex is reminded with the next message only while a
@@ -563,7 +564,117 @@ runs on its own (Codex sends it with `transcript_path` null: drafting
 suggestions for a project, predicting the next message) they neither remind nor
 observe. Codex runs the UserPromptSubmit hook for a message sent as the user's,
 not for one that another thread or agent sends a session: one driven that way
-is reminded when the user next writes to it.
+is reminded when the user next writes to it, or while it works by the hook
+below.
+
+**A Codex session that another one drives, or that may not write to the store:
+one more hook, only when asked for.** `basou hook install codex --stop
+--while-working` also registers a **PostToolUse hook** that runs `basou hook
+post-tool-use --codex`. Codex runs it after a shell command, a patch and an
+answer to `request_user_input`, whoever sent the turn's message. It does two
+things, both only in a session whose folder is in a workspace registered in
+`~/.basou/portfolio.yaml`.
+
+*It reminds the agent while it works*, beside the tool's result, to record
+before its final reply and to put the whole answer in that reply. What is owed
+is judged as above, with these differences:
+
+- it goes by the command lines Codex recorded as run, each with its outcome. One
+  that failed shipped nothing, and one in a part of a script that never ran is no
+  command. A line of several commands has the outcome it ends with (`git push &&
+  npm test` whose tests fail counts as no push). Whether one recorded something
+  is told by what it printed;
+- it asks for a record once in a turn, for the work since the newest reminder,
+  whichever hook gave it. It asks after a patch, an answer or a command that
+  runs `git` or `gh`. A file written through the shell brings a reminder on only
+  from the next such command, which is when basou looks at what git shows; a
+  reminder that comes for another reason before that counts it as well, so that
+  it is not asked for again. When the agent was asked this way and recorded
+  nothing, the next message asks once more, or, where the agent tried and could
+  not, the next turn's first call does, once. It says that the earlier record
+  was not saved where basou's hook said so then, and where the command handed
+  its record over and nothing says what became of it, how to look first. The
+  line the Stop hook shows at the end of such a turn says that Codex was asked
+  already, unless a review that it was not asked for is owed too;
+- after the first call of a turn to finish, whatever it is, it asks for what
+  earlier turns left owed, and hands over protocols that changed after the
+  session started, unless the turn's message brought them. Protocols too long to
+  go beside a tool's result (about 24,000 bytes with the rest) wait for the next
+  message;
+- with `--require-review` it asks for a review once per ship, telling apart two
+  pushes that one script made.
+
+It gives no reminder in a subagent, in a session Codex runs for itself (a
+review, a compaction), for a tool that Codex says ran on another machine
+(0.180.0 does, 0.169.1 does not), or where Codex's approval policy is another
+than `never` or `on-request`: there a command it asks for could stop the session
+to wait for somebody.
+
+*It records what Codex's sandbox kept a command from recording.* A Codex session
+may write only in the folders its sandbox allows, and the workspace's `.basou`
+is often not among them. Where a hooks file registers this hook (the user's, or
+one in a `.codex` folder of the project), `basou note`, `basou decision
+capture`, `basou review record`, `basou task new` and `basou task status` check
+what they were given, fail to write it, and then print it on one line of stderr
+that opens with `[basou:handoff]`, and exit 1.
+Codex hands a command's output to the hook, which runs outside the sandbox. The
+hook makes the checks again, records it as the command would have, in a session
+of its own, and tells the agent that it did. It writes:
+
+- only what one of those five commands could have recorded, and only from the
+  output of the very call that printed the line: the same line in a file or in
+  another call's output records nothing;
+- only when the command line that ended runs that command, and beside it nothing
+  but the five, a look at basou's own `--help`, and the shell's own means of
+  giving them text (`cat`, `printf`, `cd`, a pipe), called by name or from
+  `/bin` or `/usr/bin`. Another program on the line, such as a test run, one that
+  `basou exec` runs, or a file of the repository named `cat`, could have printed
+  a line of its own, so the hook records none and asks for the command to be run
+  alone. So it does where the line sets a variable that may decide what runs:
+  any but `LANG`, `LC_*`, `TZ` and one in lower case that does not end in `path`;
+- only from a basou called by its name, or by an absolute path (`~` and `$HOME`
+  count) outside the workspace, its source roots and its view included: a file of
+  that name inside may be another program. This and the rule above are for the
+  lines an agent writes as a matter of course, not proof against one written to
+  get past them: whoever decides what an agent runs can have it record anything
+  by basou itself;
+- once, however often the hook is run on it;
+- only to the workspace of the folder the session is in at that turn, only if the
+  command was run for that same workspace, and only if that workspace says the
+  folder is its own: one in its repository, in a source root of its manifest
+  (`import.source_roots`) or in its view (`workspace.view`). A link or a git
+  setting in the folder that leads to a workspace is not enough.
+
+The id of a task it made is in what it tells the agent. A task settles neither
+reminder: they ask for decisions, a next step and a review.
+
+Otherwise, and when the line did not arrive whole (Codex cuts long output at
+about 10,000 tokens) or came from a version of basou that writes it in another
+form, it records nothing, tells the agent why, and shows the user one line. It
+tells the agent not to run the command again in that turn, or, where that can
+help (a line that was cut, one that another program could have printed), to run
+it once more by itself. Where the hook cannot tell whether a record was made, as
+when another command keeps hold of the task, it says that instead. When Codex
+ends the hook before it could say what became of a record (it is given 10
+seconds), neither is told, and the command's error asks the agent to leave it
+and to say so. This part works under every approval policy and in a subagent.
+With `--session`, which adds to a session already in the store, `basou note` and
+the two task commands hand nothing over. Without the hook nothing is handed over
+or recorded, and the commands fail with the error they always had.
+
+`basou refresh` hands nothing over either: it is too much work for a hook, and all
+it writes can be made again. Refused under Codex, with the hook or without it, it
+says after its error that the sandbox may be the cause, and that no record is
+lost: the next refresh that may write there catches up. With `--portfolio` it says
+so once, on stderr, after all the workspaces.
+
+`--while-working` needs `--stop`, and is refused in an install for Claude Code.
+An install with `--stop` and without it takes the hook out and says so: `--stop`
+alone registers what it always did. Install writes this hook's entry whole each
+time, the tools it runs after included. When Codex imported Claude Code's hooks,
+basou's PostToolUse command for Claude Code may be in the file as well: it says
+nothing in a Codex session, install and uninstall leave it, and `basou hook
+status codex` says that it is there.
 
 **The forms without `--notice`.** `basou hook stop --block` in a Codex session
 does what it did in 1.8 and 1.9, where `basou hook install codex --stop`
@@ -578,8 +689,8 @@ every one registered. For target `codex`, `basou hook install` accepts
 `--block`, says on stderr that it has no effect there, and registers the same
 hooks. `basou hook stop` with neither flag writes what it writes for Claude
 Code, which reaches no Codex session. `--notice` and `--block` together are a
-usage error. `basou hook post-tool-use` is for Claude Code only, and says
-nothing beside a Codex rollout.
+usage error. `basou hook post-tool-use` without `--codex` is for Claude Code
+only, and says nothing beside a Codex rollout.
 
 The face paths stay hard-coded: a configurable path would let basou append to
 arbitrary files.

@@ -46,9 +46,10 @@ export type ReminderHookOptions = {
  */
 export function buildReminderHookCommand(
   handler: "post-tool-use" | "user-prompt-submit",
-  options: ReminderHookOptions & { shipBy?: string },
+  options: ReminderHookOptions & { shipBy?: string; codex?: boolean },
 ): string {
   const flags: string[] = [];
+  if (options.codex === true) flags.push("--codex");
   if (options.shipBy !== undefined) flags.push(`--ship-by ${options.shipBy}`);
   if (options.requireReview === true) flags.push("--require-review");
   if (options.minEdits !== undefined) flags.push(`--min-edits ${options.minEdits}`);

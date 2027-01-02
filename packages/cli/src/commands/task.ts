@@ -4,6 +4,7 @@ import {
   assertBasouRootSafe,
   assertLockStoreSafe,
   basouPaths,
+  type CreateTaskResult,
   createTaskWithEvent,
   deleteTask,
   displayProse,
@@ -35,6 +36,7 @@ import {
   type TaskStatus,
   TaskStatusSchema,
   TaskWriteAfterEventError,
+  type UpdateTaskStatusResult,
   updateTaskStatusWithEvent,
 } from "@basou/core";
 import { type Command, InvalidArgumentError } from "commander";
@@ -49,6 +51,7 @@ import {
   shortTaskId,
 } from "../lib/error-render.js";
 import { refuseDashInputFile } from "../lib/input-file.js";
+import { handOverOr, type RecordRequest } from "../lib/record-handoff.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 
 const STATUS_VALUES = TaskStatusSchema.options;
@@ -133,6 +136,8 @@ export type TaskContext = {
   cwd?: string;
   /** Defaults to `() => new Date()`. Injectable for tests. */
   nowProvider?: () => Date;
+  /** Overrides the Codex hooks files a refused record is handed over by (tests). */
+  codexHooksFiles?: ReadonlyArray<string>;
 };
 
 export function registerTaskCommand(program: Command): void {
@@ -308,7 +313,6 @@ export async function doRunTaskNew(options: TaskNewOptions, ctx: TaskContext): P
 
   const now = ctx.nowProvider !== undefined ? ctx.nowProvider() : new Date();
   const occurredAt = now.toISOString();
-  const taskId = prefixedUlid("task");
 
   if (options.session !== undefined) {
     const sessionId = (await resolveSessionId(paths, options.session)) as PrefixedId<"ses">;
@@ -317,7 +321,7 @@ export async function doRunTaskNew(options: TaskNewOptions, ctx: TaskContext): P
       paths,
       occurredAt,
       sessionId,
-      taskId,
+      taskId: prefixedUlid("task"),
       title: options.title,
       ...(options.label !== undefined ? { label: options.label } : {}),
       initialStatus,
@@ -340,20 +344,23 @@ export async function doRunTaskNew(options: TaskNewOptions, ctx: TaskContext): P
     return;
   }
 
-  const manifest = await readManifest(paths);
-  const result = await createTaskWithEvent({
-    mode: "ad-hoc",
-    paths,
-    manifest,
-    occurredAt,
-    taskId,
+  const task: NewTask = {
     title: options.title,
     ...(options.label !== undefined ? { label: options.label } : {}),
-    initialStatus,
+    status: initialStatus,
+    ...(options.completedAt !== undefined ? { completed_at: options.completedAt } : {}),
     description,
-    workingDirectory: repositoryRoot,
-    ...(options.completedAt !== undefined ? { completedAt: options.completedAt } : {}),
-  });
+  };
+  const request: RecordRequest = { command: "task new", input: task };
+  let result: CreateTaskResult;
+  try {
+    result = await recordNewTask({ repositoryRoot, request, occurredAt });
+  } catch (error: unknown) {
+    throw await handOverOr(error, request, repositoryRoot, {
+      cwd,
+      hooksFiles: ctx.codexHooksFiles,
+    });
+  }
   printTaskNewResult(options, {
     mode: "ad-hoc",
     taskId: result.taskId,
@@ -367,6 +374,59 @@ export async function doRunTaskNew(options: TaskNewOptions, ctx: TaskContext): P
     ...(options.completedAt !== undefined ? { completedAt: options.completedAt } : {}),
     descriptionLength: description.length,
   });
+}
+
+/** A task as `basou task new` was given it. */
+type NewTask = {
+  title: string;
+  label?: string;
+  status: TaskStatus;
+  completed_at?: string;
+  description: string;
+};
+
+/**
+ * Write a new task with an ad-hoc session of its own: what `basou task new`
+ * does once it has read its options, and what the hook does with a task it was
+ * handed (`lib/record-handoff.ts`), which is why it is checked here too.
+ * `request.input` is a {@link NewTask}.
+ */
+export async function recordNewTask(input: RecordTaskInput): Promise<CreateTaskResult> {
+  const { repositoryRoot, request, occurredAt } = input;
+  const task = fieldsOf(request.input) as Partial<NewTask>;
+  const initialStatus = TaskStatusSchema.parse(task.status);
+  if (typeof task.description !== "string") throw new Error("Task description must be text");
+  if (task.completed_at !== undefined && !isTerminalStatusForCli(initialStatus)) {
+    throw new Error("--completed-at requires --status done or cancelled");
+  }
+  const paths = basouPaths(repositoryRoot);
+  // The title, the label and the time are checked by the call itself, before it
+  // writes anything.
+  return createTaskWithEvent({
+    mode: "ad-hoc",
+    paths,
+    manifest: await readManifest(paths),
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+    occurredAt,
+    taskId: prefixedUlid("task"),
+    title: task.title as string,
+    ...(task.label !== undefined ? { label: task.label } : {}),
+    initialStatus,
+    description: task.description,
+    workingDirectory: repositoryRoot,
+    ...(task.completed_at !== undefined ? { completedAt: task.completed_at } : {}),
+  });
+}
+
+type RecordTaskInput = {
+  repositoryRoot: string;
+  request: RecordRequest;
+  occurredAt: string;
+  sessionId?: PrefixedId<"ses">;
+};
+
+function fieldsOf(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
 function isTerminalStatusForCli(status: TaskStatus): boolean {
@@ -805,16 +865,19 @@ export async function doRunTaskStatus(
     return;
   }
 
-  const manifest = await readManifest(paths);
-  const result = await updateTaskStatusWithEvent({
-    mode: "ad-hoc",
-    paths,
-    manifest,
-    occurredAt,
-    taskId,
-    newStatus,
-    workingDirectory: repositoryRoot,
-  });
+  const request: RecordRequest = {
+    command: "task status",
+    input: { task_id: taskId, new_status: newStatus },
+  };
+  let result: UpdateTaskStatusResult;
+  try {
+    result = await recordTaskStatus({ repositoryRoot, request, occurredAt });
+  } catch (error: unknown) {
+    throw await handOverOr(error, request, repositoryRoot, {
+      cwd,
+      hooksFiles: ctx.codexHooksFiles,
+    });
+  }
   printTaskStatusResult(options, {
     mode: "ad-hoc",
     taskId: result.taskId,
@@ -823,6 +886,27 @@ export async function doRunTaskStatus(
     sessionStatus: result.sessionStatus,
     previousStatus: result.previousStatus,
     newStatus: result.newStatus,
+  });
+}
+
+/**
+ * Change a task's status: what `basou task status` and the hook both do, as
+ * {@link recordNewTask} is. `request.input` is `{ task_id, new_status }`.
+ */
+export async function recordTaskStatus(input: RecordTaskInput): Promise<UpdateTaskStatusResult> {
+  const { repositoryRoot, request, occurredAt } = input;
+  const { task_id: taskId, new_status: newStatus } = fieldsOf(request.input);
+  const paths = basouPaths(repositoryRoot);
+  return updateTaskStatusWithEvent({
+    mode: "ad-hoc",
+    paths,
+    manifest: await readManifest(paths),
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+    occurredAt,
+    // The id's form is checked by the call itself, before it is made a path.
+    taskId: taskId as PrefixedId<"task">,
+    newStatus: TaskStatusSchema.parse(newStatus),
+    workingDirectory: repositoryRoot,
   });
 }
 

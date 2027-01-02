@@ -551,14 +551,15 @@ From `1.10.0` in a Codex session, and from `1.11.0` in a Claude Code session,
 something not recorded, and `basou hook user-prompt-submit` hands the agent the
 reminder with the next message. From `1.11.0`, `basou hook post-tool-use` hands
 a Claude Code session the reminder beside a tool's result, while the agent is
-still working. Which work owes a reminder, in which directories, what counts as
-new work since the last one, which turns show the line, and which part of the
-session is read are the same kind of judgement as the [review
+still working, and from `1.13.0`, with `--codex`, a Codex session. Which work
+owes a reminder, in which directories, what counts as new work since the last
+one, which turns show the line, and which part of the session is read are the
+same kind of judgement as the [review
 reminder](#the-stop-hooks-review-reminder-the-flag-is-guaranteed-when-it-is-given-may-improve)'s,
 and **may change within a `1.x` line** in either direction. For the review
 reminder that `--require-review` adds to any of them, the section above holds,
-except its item 3: that one is about the Stop hook that speaks to the agent, and
-item 1 here takes its place. What bounds these:
+except its item 3: that one is about the Stop hook that speaks to the agent,
+and item 1 here takes its place. What bounds these:
 
 1. **None holds the agent or the user.** `basou hook stop --notice` never
    holds a turn and tells the agent nothing. `basou hook user-prompt-submit` and
@@ -572,7 +573,9 @@ item 1 here takes its place. What bounds these:
    `1.10.0` on.** `1.8.0` and `1.9.0` documented and registered the form that
    does. `1.10.0` replaced it, once, because a held turn put the answer the user
    had asked for out of sight. A later minor may register another form only if it
-   reminds the same sessions and keeps item 1. `--block` given with target
+   reminds the same sessions and keeps item 1. The PostToolUse hook that reaches
+   more sessions is registered only with `--while-working`, and `--stop` alone
+   never registers it. `--block` given with target
    `codex` stays accepted, exits 0 and changes nothing that is registered. A hook
    already registered is not rewritten until install is run again, which leaves
    one Stop hook of basou's.
@@ -592,6 +595,23 @@ item 1 here takes its place. What bounds these:
    `1.x` release goes on accepting it, so that a hook already registered runs.
 6. **The changelog lists each change** to when a reminder or the line is given,
    and to what install registers.
+7. **Of these hooks, only `basou hook post-tool-use --codex` makes a record, and
+   only one a command asked for.** Registering the hook (`--while-working`) is
+   what allows this: without it nothing is written, and no command prints a
+   record for it. With it, when Codex's sandbox refuses the write of `basou
+   note`, `basou decision capture`, `basou review record`, `basou task new` or
+   `basou task status`, the command prints the record for the hook and exits
+   with an error, as a refused write always did. The hook writes it as the
+   command would have: at most once for each time the command was run, only from
+   the output of the call that ran it and where that call ran no other program
+   that could have printed the line, and only to the registered workspace of the
+   folder the session is in, where that workspace declares the folder. It
+   records nothing by its own judgement. That the agent is told what became of a
+   record is not guaranteed, since Codex may end the hook first. How the two
+   hand the record over (the line that opens with `[basou:handoff]`) is between
+   basou's own builds and may change at any release, as may the other text of
+   that error; a build that does not know the form of a line writes nothing for
+   it.
 
 ### Observed files: six properties are guaranteed, the attribution may improve
 

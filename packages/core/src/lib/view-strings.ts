@@ -2023,6 +2023,13 @@ export type HookNoticeStrings = {
     reminder: HookReminderState,
     agent?: "Codex" | "Claude",
   ) => string;
+  /**
+   * The same for a turn in which Codex was asked, while it worked, to record its
+   * decisions and next step: that it recorded nothing can be its answer.
+   */
+  askedInTurn: string;
+  /** A record the agent tried to make was lost; the agent was told why. */
+  notRecorded: string;
 };
 
 /**
@@ -2046,6 +2053,10 @@ const HOOK_NOTICE_EN: HookNoticeStrings = {
     };
     return `basou: this session has recorded ${what}. ${then[reminder]}`;
   },
+  askedInTurn:
+    "basou: Codex was already asked, while it worked, to record its decisions and next step, and it recorded neither. If there is nothing to keep, leave it at that; if there is, ask it to record that. It is asked once more with your next message.",
+  notRecorded:
+    "basou: Codex tried to record something in this session, and it was not saved. Codex was told why; if you want it kept, ask it what is missing.",
 };
 
 const HOOK_NOTICE_JA: HookNoticeStrings = {
@@ -2064,6 +2075,10 @@ const HOOK_NOTICE_JA: HookNoticeStrings = {
     };
     return `basou: この会話では、${what}、まだ記録されていません。${then[reminder]}`;
   },
+  askedInTurn:
+    "basou: 判断と次の一手の記録は、作業の途中で Codex にお願い済みです。Codex はどちらも記録しませんでした。残すものが無ければ、このままで構いません。残したいものがあれば、Codex に記録を頼んでください。次のメッセージのときにも、もう一度だけお願いします。",
+  notRecorded:
+    "basou: Codex がこの会話で残そうとした記録は、保存されていません。理由は Codex に伝えました。残したいときは、何が足りないかを Codex に聞いてください。",
 };
 
 /** The notices a hook shows the user, for a resolved view language. */

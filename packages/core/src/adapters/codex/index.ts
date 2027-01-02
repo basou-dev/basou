@@ -48,3 +48,29 @@ export {
   removeCodexStopHook,
   upsertCodexStopHook,
 } from "./stop-hooks-json.js";
+export {
+  buildCodexToolHookCommand,
+  findBasouCodexToolHook,
+  hasClaudeToolHook,
+  removeCodexToolHook,
+  upsertCodexToolHook,
+} from "./tool-hooks-json.js";
+export type {
+  CodexToolCall,
+  CodexToolReminder,
+  CodexTurnContext,
+  RecordedKind,
+} from "./tool-reminder.js";
+export {
+  bearsOnCodexReminder,
+  CODEX_TOOL_REMINDER_LEAD,
+  CODEX_TOOL_REMINDER_RULES,
+  codexTurnContext,
+  evaluateCodexToolReminder,
+  HANDOFF_TAG,
+  isCodexWorkCall,
+  isFirstCodexCallOfTurn,
+  isInternalCodexSession,
+  renderNotRecorded,
+  renderRecorded,
+} from "./tool-reminder.js";

@@ -502,6 +502,20 @@ describe("evaluateCodexStopHook: addedThisTurn", () => {
   });
 });
 
+describe("evaluateCodexStopHook: askedThisTurn", () => {
+  it("is whether the newest turn holds the reminder given while the agent works", () => {
+    const asked = (...records: CodexRolloutRecord[]): boolean =>
+      evaluate([sessionMeta(), turn(), fileChange("/w/a", "/w/b"), ...records]).askedThisTurn;
+    const ask = added("[basou:reminder] Record it. (basou:capture-asked)");
+    expect(asked()).toBe(false);
+    expect(asked(ask)).toBe(true);
+    expect(asked(ask, exec("c1", "ls"))).toBe(true);
+    expect(asked(ask, turn(), exec("c1", "ls"))).toBe(false);
+    expect(asked(added("[basou:reminder] Record it. (basou:capture-reminded)"))).toBe(false);
+    expect(asked(added("basou:capture-asked"))).toBe(false);
+  });
+});
+
 describe("lastCodexToolActivityAt", () => {
   const NOW = "2030-01-01T00:00:00.000Z";
   const at = (records: CodexRolloutRecord[]): string | undefined =>

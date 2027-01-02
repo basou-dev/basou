@@ -1,13 +1,17 @@
 import { execFile } from "node:child_process";
+import { createReadStream } from "node:fs";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   assertBasouRootSafe,
   basouPaths,
+  bearsOnCodexReminder,
   buildCodexPromptHookCommand,
+  buildCodexToolHookCommand,
   buildSessionStartHookCommand,
   buildStopHookCommand,
   CLAUDE_MESSAGE_REMINDER_LEAD,
@@ -15,24 +19,35 @@ import {
   type ClaudeToolCall,
   type ClaudeTranscriptRecord,
   CODEX_REMINDER_LEAD,
+  CODEX_TOOL_REMINDER_LEAD,
+  CODEX_TOOL_REMINDER_RULES,
   type CodexStopHookEvaluation,
+  type CodexToolCall,
+  type CodexTurnContext,
+  codexTurnContext,
   DEFAULT_STOP_HOOK_MIN_EDITS,
   defaultPortfolioConfigPath,
   evaluateClaudeReminder,
   evaluateCodexStopHook,
+  evaluateCodexToolReminder,
   evaluateStopHook,
   type FirstSeenFile,
   findBasouCodexPromptHook,
   findBasouCodexStopHooks,
+  findBasouCodexToolHook,
   findBasouSessionStartHook,
   findBasouStopHookCommands,
   findClaudeReminderHooks,
   findClaudeSessionStartHooks,
   findUnrecognizedSessionStart,
   firstSeenFilesOf,
+  hasClaudeToolHook,
   hookNoticeStrings,
   isClaudeSessionStartMalformed,
   isCodexRollout,
+  isCodexWorkCall,
+  isFirstCodexCallOfTurn,
+  isInternalCodexSession,
   isProtocolUpdateDue,
   isReminderToolCall,
   lastCodexToolActivityAt,
@@ -48,6 +63,7 @@ import {
   protocolSectionsFrom,
   protocolTextMatchesStamp,
   protocolUpdateToken,
+  type RecordedKind,
   readManifest,
   readMarkdownFile,
   readSessionObservation,
@@ -56,6 +72,7 @@ import {
   removeClaudeSessionStartHook,
   removeCodexPromptHook,
   removeCodexStopHook,
+  removeCodexToolHook,
   removeSessionStartHook,
   removeStopHook,
   renderProtocolUpdate,
@@ -68,6 +85,7 @@ import {
   upsertClaudeSessionStartHook,
   upsertCodexPromptHook,
   upsertCodexStopHook,
+  upsertCodexToolHook,
   upsertSessionStartHook,
   upsertStopHook,
   type ViewLanguage,
@@ -87,8 +105,10 @@ import { isVerbose, renderCliError } from "../lib/error-render.js";
 import { classifyFolder, type FolderShapeOptions } from "../lib/folder-shape.js";
 import { preparePositionHandover } from "../lib/foreign-workspace-warn.js";
 import { DEFAULT_TARGET_PATH as PROTOCOL_TARGET_PATH } from "../lib/protocols-config.js";
+import { claimsFolder } from "../lib/registered-workspaces.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import { SESSION_START_NOTICES, sessionStartNotice } from "../lib/session-start-notice.js";
+import { type HandoffPlace, takeHandoffs } from "../lib/take-handoffs.js";
 import { type OrientContext, renderOrientationForRoot } from "./orient.js";
 
 /** Read at most this many trailing bytes of a transcript (keeps the per-turn hook bounded). */
@@ -307,10 +327,11 @@ export function registerHookCommand(program: Command): void {
   hook
     .command("post-tool-use")
     .description(
-      "PostToolUse hook (Claude Code): remind the agent, beside the result of a tool it called, to " +
-        "record decisions and the next step before its final reply (once in a turn), and a review " +
-        "not recorded (--require-review, once per ship). It looks at file edits, answers to " +
-        "AskUserQuestion, and Bash commands that push, open a pull request or merge. Never fails the " +
+      "PostToolUse hook (Claude Code; Codex with --codex): remind the agent, beside the result of a " +
+        "tool it called, to record decisions and the next step before its final reply (once in a " +
+        "turn), and a review not recorded (--require-review, once per ship). It looks at file edits, " +
+        "answers to the tool's questions, and commands that push, open a pull request or merge. With " +
+        "--codex it also records what Codex's sandbox kept a command from recording. Never fails the " +
         "session.",
     )
     .option(
@@ -322,10 +343,12 @@ export function registerHookCommand(program: Command): void {
     // of a Bash command that runs both git and gh, only the hook of the program
     // that ships first speaks.
     .addOption(new Option("--ship-by <program>", "Set by 'basou hook install'").hideHelp())
+    .option("--codex", "The form 'basou hook install codex --stop --while-working' registers")
     .addHelpText("after", HOOK_TOOL_HELP)
-    .action(async (options: RawHookStopOptions & { shipBy?: string }) => {
+    .action(async (options: RawHookStopOptions & { shipBy?: string; codex?: boolean }) => {
       const minEdits = parseMinEdits(options.minEdits);
       await runHookPostToolUse({
+        ...(options.codex === true ? { codex: true } : {}),
         ...(minEdits !== undefined ? { minEdits } : {}),
         ...(options.requireReview === true ? { requireReview: true } : {}),
         ...(options.shipBy !== undefined ? { shipBy: options.shipBy } : {}),
@@ -369,7 +392,9 @@ export function registerHookCommand(program: Command): void {
         "in ~/.codex/hooks.json, which hands each Codex session the position of the workspace it " +
         "was opened in; --stop also registers the Stop hook and the UserPromptSubmit hook there, " +
         "which show you a line when a turn ends with something not recorded and hand the agent the " +
-        "reminder with your next message; neither holds the turn. Codex asks you to review and trust a new or " +
+        "reminder with your next message; --while-working with it registers the PostToolUse hook too, " +
+        "which reminds the agent while it works and records what Codex's sandbox kept a command from " +
+        "recording; none holds the turn. Codex asks you to review and trust a new or " +
         "changed hook once before it runs.",
     )
     .option(
@@ -387,6 +412,10 @@ export function registerHookCommand(program: Command): void {
     .option(
       "--stop",
       "codex: also register the Stop hook and the UserPromptSubmit hook, which remind a session in a registered workspace to record its decisions and next step",
+    )
+    .option(
+      "--while-working",
+      "codex, with --stop: also register the PostToolUse hook, which reminds the agent while it works, in a session that another one drives too, and records what Codex's sandbox kept 'basou note', 'decision capture' or 'review record' from recording",
     )
     .option(
       "--no-session-start",
@@ -432,7 +461,8 @@ export function registerHookCommand(program: Command): void {
       "Remove the basou hooks, leaving other hooks intact. Target `claude` (default): the Stop hook, " +
         "the PostToolUse hook, the UserPromptSubmit hook and the SessionStart hook in " +
         "~/.claude/settings.json. Target `codex`: the SessionStart " +
-        "hook, the Stop hook and the UserPromptSubmit hook in ~/.codex/hooks.json.",
+        "hook, the Stop hook, the UserPromptSubmit hook and the PostToolUse hook in " +
+        "~/.codex/hooks.json.",
     )
     .option("--settings <path>", "claude: override the settings.json path (intended for tests)")
     .option("--hooks <path>", "codex: override the hooks.json path (intended for tests)")
@@ -449,8 +479,8 @@ export function registerHookCommand(program: Command): void {
     .command("status [target]")
     .description(
       "Report whether the basou hooks are registered. Target `claude` (default): the Stop hook and its " +
-        "mode, the PostToolUse hook, the UserPromptSubmit hook and the SessionStart hook. Target `codex`: the SessionStart hook, the Stop hook and " +
-        "the UserPromptSubmit hook, and whether Codex has trusted each yet.",
+        "mode, the PostToolUse hook, the UserPromptSubmit hook and the SessionStart hook. Target `codex`: the SessionStart hook, the Stop hook, " +
+        "the UserPromptSubmit hook and the PostToolUse hook, and whether Codex has trusted each yet.",
     )
     .option("--settings <path>", "claude: override the settings.json path (intended for tests)")
     .option("--hooks <path>", "codex: override the hooks.json path (intended for tests)")
@@ -664,6 +694,36 @@ What was handed over is read back from the session's transcript, so nothing is
 stored elsewhere. It speaks only where 'basou note' would record: in a
 workspace, or in a directory that leads to one. Inside a subagent it says
 nothing.
+
+For Codex, 'basou hook install codex --stop --while-working' registers it with
+--codex in ~/.codex/hooks.json. Codex runs it after a shell command, a patch and
+an answer to its questions, in every session, also one that another thread or
+agent drives, which 'basou hook user-prompt-submit' does not reach. It asks by
+the rules 'basou hook stop --help' gives for Codex, with these differences. It
+goes by the commands that ran, so one that failed counts for nothing. It speaks
+once in a turn, after a patch, an answer or a command that runs git or gh;
+files written through the shell are counted at the next git command. After the
+first call of a turn it also asks for what earlier turns left, and hands over
+protocols that changed, where no message of yours brought that. When the agent
+recorded nothing, your next message asks once more.
+
+With --codex it also writes records. Codex's sandbox may not let a command write
+to the workspace's .basou. Where this hook is registered, 'basou note', 'basou
+decision capture', 'basou review record', 'basou task new' and 'basou task
+status' then fail, and print what they were to record on a line that opens with
+'[basou:handoff]'. The hook runs outside the sandbox: it checks the line, records
+it as the command would have, and tells the agent. It writes only what that very
+call printed, only if the call ran the command that makes such a record and no
+program that could have printed one in its place, once, and only to the workspace
+of the folder the session is in, when that one is registered in
+~/.basou/portfolio.yaml and declares the folder. When it cannot, it tells the
+agent and shows you one line. With --session, which adds to a session already in
+the store, the commands print nothing for the hook. Without this hook they fail as
+they always did.
+
+It gives no reminder in a subagent, in a session Codex runs for itself, for a
+tool that Codex says ran on another machine, or under an approval policy other than 'never'
+and 'on-request', where the commands it asks for could stop and wait for you.
 `;
 
 const HOOK_PROMPT_HELP = `
@@ -704,7 +764,9 @@ or another session's.
 In Codex a change someone else made counts too when git shows it and the session
 has run a tool since. Codex runs this hook for a message sent to the session as
 the user's, not for one that another thread or agent sends it, so a session
-driven that way is reminded when you next write to it yourself.
+driven that way is reminded when you next write to it yourself, or while it works
+where 'basou hook install codex --stop --while-working' registered the hook for
+that.
 `;
 
 /**
@@ -936,13 +998,14 @@ async function codexStopNotice(
   const session = await evaluateCodexSession(fields, records, options, ctx, "notice");
   if (session === null || !session.evaluation.addedThisTurn) return null;
   const { evaluation } = session;
-  const { unrecorded } = hookNoticeStrings(session.language);
+  const { askedInTurn, unrecorded } = hookNoticeStrings(session.language);
   const owed = {
     decisions: evaluation.kind === "nudge",
     review: options.requireReview === true && evaluation.review.fires,
   };
   if (owed.decisions || owed.review) {
     const runs = await codexPromptHookRuns(ctx.codexHooksPath, ctx.codexConfigPath);
+    if (runs && evaluation.askedThisTurn && !owed.review) return askedInTurn;
     return unrecorded(owed, runs ? "next_message" : "not_running");
   }
   return evaluation.kind === "silent" && evaluation.reason === "already_reminded"
@@ -1084,9 +1147,16 @@ export async function doRunHookUserPromptSubmit(
   write(contextOutput("UserPromptSubmit", [CODEX_REMINDER_LEAD, ...parts].join("\n\n")));
 }
 
-/** The output of a hook that adds `text` to the agent's context. */
-function contextOutput(hookEventName: "UserPromptSubmit" | "PostToolUse", text: string): string {
-  return `${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } })}\n`;
+/** The output of a hook that adds `text` to the agent's context, and shows the user `notice`. */
+function contextOutput(
+  hookEventName: "UserPromptSubmit" | "PostToolUse",
+  text: string,
+  notice?: string,
+): string {
+  return `${JSON.stringify({
+    ...(notice !== undefined ? { systemMessage: notice } : {}),
+    hookSpecificOutput: { hookEventName, additionalContext: text },
+  })}\n`;
 }
 
 /**
@@ -1119,6 +1189,8 @@ function claudeContext(lead: string, parts: ReadonlyArray<string>): string | nul
 
 /** Options of `basou hook post-tool-use`. */
 export type HookPostToolUseOptions = HookPromptOptions & {
+  /** The form registered with Codex ({@link doRunHookCodexToolUse}). */
+  codex?: boolean;
   /** Speak for a `Bash` call only when this program runs its first ship act. */
   shipBy?: string;
 };
@@ -1129,7 +1201,7 @@ export async function runHookPostToolUse(
   ctx: HookStopContext = {},
 ): Promise<void> {
   try {
-    await doRunHookPostToolUse(options, ctx);
+    await (options.codex === true ? doRunHookCodexToolUse : doRunHookPostToolUse)(options, ctx);
   } catch {
     // Intentionally silent: a tool's result must never be held up by this hook.
   }
@@ -1177,6 +1249,211 @@ export async function doRunHookPostToolUse(
   const text = claudeContext(CLAUDE_TOOL_REMINDER_LEAD, owedParts(null, evaluation, options));
   if (text === null || (await claudeWorkspaceOf(fields, ctx)) === null) return;
   write(contextOutput("PostToolUse", text));
+}
+
+/**
+ * What basou does after a tool of a Codex session finished: write the record a
+ * command handed over because Codex's sandbox kept it from writing
+ * ({@link takeHandoffs}), and hand the agent what the session owes
+ * ({@link codexToolReminder}).
+ */
+export async function doRunHookCodexToolUse(
+  options: HookPostToolUseOptions,
+  ctx: HookStopContext,
+): Promise<void> {
+  const write = ctx.write ?? ((text) => writeHookOutput(text, ctx.stdout));
+  const fields = await readHookPayload(ctx.readStdin ?? defaultReadStdin);
+  if (fields === null) return;
+  const { tool_name: name, tool_use_id: id, tool_response: response } = fields;
+  if (typeof id !== "string" || id.length === 0 || typeof name !== "string") return;
+  const input = isPlainObject(fields.tool_input) ? fields.tool_input : {};
+  const call: CodexToolCall = { id, name, input, response };
+
+  const rollout = typeof fields.transcript_path === "string" ? fields.transcript_path : "";
+  let read: Promise<CodexTurnContext | undefined> | undefined;
+  const context = (): Promise<CodexTurnContext | undefined> => {
+    read ??= readCodexTurnContext(rollout);
+    return read;
+  };
+  const place = async (): Promise<HandoffPlace> => {
+    if (fields.tool_target_is_remote === true) return { refused: "remote" };
+    const cwd = (await context())?.cwd;
+    if (cwd === undefined) return { refused: "unknown_folder" };
+    const root = await registeredRootFromPayload({ cwd }, ctx.portfolioConfigPath);
+    if (root === null) return { refused: "not_registered" };
+    return (await claimsFolder(root, cwd)) ? { root } : { refused: "not_claimed" };
+  };
+
+  const taken =
+    name === "Bash" && typeof response === "string"
+      ? await takeHandoffs({
+          command: typeof input.command === "string" ? input.command : "",
+          output: response,
+          call: id,
+          place,
+          now: new Date(),
+        })
+      : null;
+  // What became of a record is said whatever happens to the reminder.
+  const reminder = await codexToolReminder({
+    fields,
+    call,
+    rollout,
+    context,
+    recorded: taken?.recorded ?? new Set(),
+    options,
+    ctx,
+  }).catch(() => null);
+  const texts = [...(taken?.texts ?? []), ...(reminder !== null ? [reminder] : [])];
+  if (texts.length === 0) return;
+
+  let notice: string | undefined;
+  if (taken?.lost === true) {
+    const at = await place();
+    const language =
+      "root" in at
+        ? await resolveViewLanguageFromPaths(basouPaths(at.root)).catch(() => "en" as const)
+        : "en";
+    notice = hookNoticeStrings(language).notRecorded;
+  }
+  write(contextOutput("PostToolUse", texts.join("\n\n"), notice));
+}
+
+/** The approval policies under which a reminder's commands hold nobody up. */
+const REMINDED_APPROVAL_POLICIES: ReadonlyArray<string | undefined> = ["never", "on-request"];
+
+/**
+ * How many bytes of reminder go beside a tool's result. The registration lets
+ * Codex pass on more than this (`additionalContextLimit`), so what basou
+ * hands over arrives whole.
+ */
+const CODEX_TOOL_CONTEXT_BYTES = 24_000;
+
+/**
+ * The reminder for a Codex session whose `call` just finished, or `null`. Most
+ * calls owe none and are told apart by the end of the rollout alone: a command
+ * that runs neither `git` nor `gh`, after the turn's first call.
+ *
+ * Silent in a subagent and in a session Codex runs for itself, whose reports go
+ * to another agent; for a tool that ran on another machine; and under an
+ * approval policy where the commands it asks for could stop and wait for
+ * somebody.
+ */
+async function codexToolReminder(input: {
+  fields: Record<string, unknown>;
+  call: CodexToolCall;
+  rollout: string;
+  context: () => Promise<CodexTurnContext | undefined>;
+  recorded: ReadonlySet<RecordedKind>;
+  options: HookPostToolUseOptions;
+  ctx: HookStopContext;
+}): Promise<string | null> {
+  const { fields, call, rollout, options, ctx } = input;
+  if (rollout.length === 0 || fields.tool_target_is_remote === true) return null;
+  if (typeof fields.agent_id === "string" && fields.agent_id.length > 0) return null;
+
+  const work = isCodexWorkCall(call);
+  const end = parseTranscript(await readTranscriptBounded(rollout, MAX_TRANSCRIPT_HEAD_BYTES));
+  let first = isFirstCodexCallOfTurn(end, call);
+  if (first === false && !work) return null;
+  const readTranscript = ctx.readTranscript ?? readTranscriptBounded;
+  let records = parseTranscript(await readTranscript(rollout));
+  first ??= isFirstCodexCallOfTurn(records, call) ?? true;
+  if ((!first && !work) || !isCodexRollout(records)) return null;
+
+  const turn = await input.context();
+  if (turn?.cwd === undefined) return null;
+  if (!REMINDED_APPROVAL_POLICIES.includes(turn.approvalPolicy)) return null;
+  if (isInternalCodexSession(parseTranscript(await readTranscriptHead(rollout)))) return null;
+
+  // The session's folder, not the one the command ran in.
+  const observe = (since?: string) =>
+    (ctx.codexSession ?? codexSessionFromPayload)(
+      { ...fields, cwd: turn.cwd },
+      ctx.portfolioConfigPath,
+      since,
+    );
+  const judge = (observedFiles: ReadonlyArray<FirstSeenFile> = []) => {
+    const { capture, review } = evaluateCodexToolReminder({
+      records,
+      call,
+      recorded: input.recorded,
+      observedFiles,
+      ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
+    });
+    return [capture, options.requireReview === true ? review : null].filter(
+      (text) => text !== null,
+    );
+  };
+  // Files written through the shell show only in git, and after a command that
+  // runs it is when they are looked for.
+  const looked = work && call.name === "Bash";
+  const session = await observe(looked ? new Date().toISOString() : undefined);
+  if (session === null) return null;
+  let owed = judge(session.observedFiles);
+  if (owed.length > 0) {
+    // Before anything is said: what was recorded before the part of a long
+    // rollout read so far, and what git shows now, so that the work covered here
+    // is not taken for new work later.
+    records = [...(await earlierCodexRecords(rollout)), ...records];
+    const now = looked ? session : await observe(new Date().toISOString());
+    owed = judge((now ?? session).observedFiles);
+  }
+
+  const update = first
+    ? await evaluateProtocolUpdateGate({
+        transcriptPath: rollout,
+        target: ctx.codexProtocolTargetPath ?? DEFAULT_CODEX_FACE_PATH,
+      })
+    : null;
+  const compose = (parts: string[]) =>
+    [
+      CODEX_TOOL_REMINDER_LEAD,
+      ...parts,
+      ...(owed.length > 0 ? [CODEX_TOOL_REMINDER_RULES] : []),
+    ].join("\n\n");
+  if (update !== null) {
+    const text = compose([update, ...owed]);
+    // One that is too long goes whole with the next message.
+    if (Buffer.byteLength(text) <= CODEX_TOOL_CONTEXT_BYTES) return text;
+  }
+  return owed.length > 0 ? compose(owed) : null;
+}
+
+/** A rollout's newest `turn_context`, reading back only as far as it takes. */
+async function readCodexTurnContext(path: string): Promise<CodexTurnContext | undefined> {
+  if (path.length === 0) return undefined;
+  for (const bytes of [MAX_TRANSCRIPT_HEAD_BYTES, MAX_TRANSCRIPT_BYTES, Number.MAX_SAFE_INTEGER]) {
+    const text = await readTranscriptBounded(path, bytes).catch(() => "");
+    const context = codexTurnContext(parseTranscript(text));
+    if (context !== undefined) return context;
+  }
+  return undefined;
+}
+
+/**
+ * The records of a long rollout that {@link readTranscriptBounded} leaves out
+ * and that bear on what was asked and recorded. Read line by line: the file can
+ * be far larger than what is kept of it.
+ */
+async function earlierCodexRecords(path: string): Promise<ClaudeTranscriptRecord[]> {
+  const { size } = await stat(path);
+  const end = size - MAX_TRANSCRIPT_BYTES;
+  if (end <= 0) return [];
+  const kept: string[] = [];
+  const input = createReadStream(path);
+  let at = 0;
+  try {
+    for await (const line of createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY })) {
+      // The line the bound falls in is not in the other part either.
+      if (at > end) break;
+      at += Buffer.byteLength(line) + 1;
+      if (bearsOnCodexReminder(line)) kept.push(line);
+    }
+  } finally {
+    input.destroy();
+  }
+  return parseTranscript(kept.join("\n"));
 }
 
 /**
@@ -1864,6 +2141,8 @@ type RawHookInstallOptions = {
   sessionStart?: boolean;
   /** codex: also register the Stop hook. */
   stop?: boolean;
+  /** codex, with `stop`: also register the PostToolUse hook. */
+  whileWorking?: boolean;
   settings?: string;
   /** codex: override the hooks.json path (tests). */
   hooks?: string;
@@ -1883,6 +2162,8 @@ export type HookInstallOptions = {
   noSessionStart?: boolean;
   /** codex: also register the Stop hook. */
   stop?: boolean;
+  /** codex, with `stop`: also register the PostToolUse hook. */
+  whileWorking?: boolean;
   settings?: string;
   hooks?: string;
   codexConfig?: string;
@@ -1918,6 +2199,7 @@ function normalizeInstallOptions(raw: RawHookInstallOptions): HookInstallOptions
   if (raw.requireReview === true) out.requireReview = true;
   if (raw.sessionStart === false) out.noSessionStart = true;
   if (raw.stop === true) out.stop = true;
+  if (raw.whileWorking === true) out.whileWorking = true;
   if (raw.settings !== undefined) out.settings = raw.settings;
   if (raw.hooks !== undefined) out.hooks = raw.hooks;
   if (raw.codexConfig !== undefined) out.codexConfig = raw.codexConfig;
@@ -1995,6 +2277,11 @@ export async function doRunHookInstall(
 ): Promise<void> {
   const settingsPath = options.settings ?? DEFAULT_CLAUDE_SETTINGS_PATH;
   const cliEntry = (ctx.resolveCliEntry ?? resolveCliEntry)();
+  if (options.whileWorking === true) {
+    throw new Error(
+      "--while-working is for codex. For Claude Code, 'basou hook install' registers the hook that reminds the agent while it works without it.",
+    );
+  }
   const gates = {
     ...(options.requireReview === true ? { requireReview: true } : {}),
     ...(options.minEdits !== undefined ? { minEdits: options.minEdits } : {}),
@@ -2083,8 +2370,8 @@ type RegisteredReminders = {
   stop: string | null;
 };
 
-/** The gates hooks ask for, as an install takes them. */
-type GateFlags = { review: ReadonlyArray<string>; minEdits: ReadonlyArray<string> };
+/** What hooks were installed with, as the options an install takes. */
+type GateFlags = Record<"whileWorking" | "review" | "minEdits", ReadonlyArray<string>>;
 
 function registeredClaudeHooks(settings: unknown): RegisteredReminders {
   const { toolUse, prompt } = findClaudeReminderHooks(settings);
@@ -2107,6 +2394,10 @@ function gateFlagsOf({ commands, stop }: RegisteredReminders): GateFlags {
     (command) => / --min-edits (\d+)\b/.exec(command)?.[1] ?? [],
   );
   return {
+    // Only Codex's PostToolUse command carries the flag, as install writes it.
+    whileWorking: commands.some((command) => /\spost-tool-use\s.*--codex\b/s.test(command))
+      ? ["--while-working"]
+      : [],
     review: commands.some((command) => / --require-review\b/.test(command))
       ? ["--require-review"]
       : [],
@@ -2125,10 +2416,10 @@ function claudeInstallCommand(registered: RegisteredReminders): string {
 }
 
 function registeredCodexHooks(hooksFile: unknown): RegisteredReminders {
-  const prompt = findBasouCodexPromptHook(hooksFile);
+  const others = [findBasouCodexPromptHook(hooksFile), findBasouCodexToolHook(hooksFile)];
   return {
-    commands: [...findBasouCodexStopHooks(hooksFile), ...(prompt === null ? [] : [prompt])].map(
-      (hook) => hook.command,
+    commands: [...findBasouCodexStopHooks(hooksFile), ...others].flatMap((hook) =>
+      hook === null ? [] : [hook.command],
     ),
     stop: codexStopHookOf(hooksFile)?.command ?? null,
   };
@@ -2136,25 +2427,26 @@ function registeredCodexHooks(hooksFile: unknown): RegisteredReminders {
 
 /** {@link claudeInstallCommand} for Codex, where no form that is installed holds a turn. */
 function codexStopInstallCommand(hooksFile: unknown): string {
-  const { review, minEdits } = gateFlagsOf(registeredCodexHooks(hooksFile));
-  return ["basou hook install codex --stop", ...review, ...minEdits].join(" ");
+  const { whileWorking, review, minEdits } = gateFlagsOf(registeredCodexHooks(hooksFile));
+  return ["basou hook install codex --stop", ...whileWorking, ...review, ...minEdits].join(" ");
 }
 
-/** `install` with the options this run was given, and the gates to `keep` besides. */
+/** `install` with the options this run was given, and those to `keep` besides. */
 function installAgain(
   install: string,
   options: HookInstallOptions,
-  keep: GateFlags = { review: [], minEdits: [] },
+  keep: GateFlags = { whileWorking: [], review: [], minEdits: [] },
 ): string {
   return [
     install,
+    ...(options.whileWorking === true ? ["--while-working"] : keep.whileWorking),
     ...(options.requireReview === true ? ["--require-review"] : keep.review),
     ...(options.minEdits !== undefined ? [`--min-edits ${options.minEdits}`] : keep.minEdits),
     ...(options.noSessionStart === true ? ["--no-session-start"] : []),
   ].join(" ");
 }
 
-/** The gates an install took away because it was not told to keep them, if any. */
+/** What an install took away because it was not told to keep it, if anything. */
 function describeDroppedGates(
   before: RegisteredReminders,
   options: HookInstallOptions,
@@ -2162,6 +2454,7 @@ function describeDroppedGates(
 ): string[] {
   const had = gateFlagsOf(before);
   const dropped = [
+    ...(options.whileWorking === true ? [] : had.whileWorking),
     ...(options.requireReview === true ? [] : had.review),
     ...(options.minEdits !== undefined ? [] : had.minEdits),
   ];
@@ -2805,6 +3098,11 @@ export async function doRunCodexHookInstall(
   const hooksPath = options.hooks ?? DEFAULT_CODEX_HOOKS_PATH;
   const cliEntry = (ctx.resolveCliEntry ?? resolveCliEntry)();
   const command = buildSessionStartHookCommand({ cliEntry });
+  if (options.whileWorking === true && options.stop !== true) {
+    throw new Error(
+      "--while-working adds to what --stop registers. Run 'basou hook install codex --stop --while-working'.",
+    );
+  }
   if (options.block === true) {
     // Said, not refused: 1.x accepts the flag here and exits 0.
     console.error(
@@ -2816,8 +3114,10 @@ export async function doRunCodexHookInstall(
   const { raw, parsed } = await readHooksFile(hooksPath);
   const sessionStart = upsertSessionStartHook(parsed, command);
   // The Stop hook and the UserPromptSubmit hook only when asked, and always
-  // both: the first shows the user a notice, the second reminds the agent.
-  // Without --stop the install is what it has always been, and either hook
+  // both: the first shows the user a notice, the second reminds the agent. The
+  // PostToolUse hook only when asked for besides: it reaches sessions the two do
+  // not, so --stop alone registers what it always did, and takes that one away.
+  // Without --stop the install is what it has always been, and any of them
   // already there is left as it is. Never with --block, whatever the flags say:
   // a held Codex turn ends in a message that takes the answer's place. A Stop
   // hook registered with it is rewritten, which Codex asks to review again.
@@ -2837,13 +3137,22 @@ export async function doRunCodexHookInstall(
     stop !== null
       ? upsertCodexPromptHook(stop.hooksFile, buildCodexPromptHookCommand(gates))
       : null;
-  const hooksFile = prompt?.hooksFile ?? sessionStart.hooksFile;
+  const tool =
+    prompt === null
+      ? null
+      : options.whileWorking === true
+        ? upsertCodexToolHook(prompt.hooksFile, buildCodexToolHookCommand(gates))
+        : removeCodexToolHook(prompt.hooksFile);
+  const hooksFile = tool?.hooksFile ?? sessionStart.hooksFile;
   const newBody = `${JSON.stringify(hooksFile, null, 2)}\n`;
   const parts: CodexInstallPart[] = [{ name: "SessionStart hook", action: sessionStart.action }];
-  if (stop !== null && prompt !== null) {
+  if (stop !== null && prompt !== null && tool !== null) {
     const mode = describeHookGates(options.requireReview === true);
     parts.push({ name: "Stop hook", action: stop.action, mode });
     parts.push({ name: "UserPromptSubmit hook", action: prompt.action, mode });
+    if (tool.action !== "absent") {
+      parts.push({ name: "PostToolUse hook", action: tool.action, mode });
+    }
   }
   const install = `basou hook install codex${stop === null ? "" : " --stop"}`;
   const dropped =
@@ -2880,8 +3189,8 @@ export async function doRunCodexHookInstall(
 
 /** One handler a Codex install registers, and what the install did to it. */
 type CodexInstallPart = {
-  name: "SessionStart hook" | "Stop hook" | "UserPromptSubmit hook";
-  action: "installed" | "updated" | "unchanged";
+  name: "SessionStart hook" | "Stop hook" | "UserPromptSubmit hook" | "PostToolUse hook";
+  action: "installed" | "updated" | "unchanged" | "removed";
   /** For the hooks --stop registers, the gates they apply. */
   mode?: string;
 };
@@ -2899,6 +3208,9 @@ function describeCodexInstallPart(
   const mode = part.mode !== undefined ? ` (${part.mode})` : "";
   if (phase === "unchanged" || part.action === "unchanged") {
     return `The basou Codex ${part.name} is already registered${mode}; no change.`;
+  }
+  if (part.action === "removed") {
+    return `${phase === "dry-run" ? "[dry-run] Would remove" : "Removed"} the basou Codex ${part.name} from ${hooksPath}.`;
   }
   if (phase === "dry-run") {
     return `[dry-run] Would ${part.action === "installed" ? "install" : "update"} the basou Codex ${part.name}${mode} in ${hooksPath}.`;
@@ -2918,27 +3230,16 @@ async function reportCodexHookState(
   options: HookInstallOptions,
 ): Promise<void> {
   let reviewPending = false;
-  const sessionStart = findBasouSessionStartHook(hooksFile);
-  if (sessionStart !== null) {
-    const trust = await codexHookTrustFor(hooksPath, sessionStart, options.codexConfig);
-    console.log(`Codex trust: ${describeCodexHookTrust(trust)}.`);
-    if (trust.status === "untrusted" || trust.status === "modified") reviewPending = true;
-  }
-  const stop = codexStopHookOf(hooksFile);
-  if (stop !== null) {
-    const trust = await codexHookTrustFor(hooksPath, stop, options.codexConfig, "stop");
-    console.log(`Codex trust (Stop hook): ${describeCodexHookTrust(trust)}.`);
-    if (trust.status === "untrusted" || trust.status === "modified") reviewPending = true;
-  }
-  const prompt = findBasouCodexPromptHook(hooksFile);
-  if (prompt !== null) {
-    const trust = await codexHookTrustFor(
-      hooksPath,
-      prompt,
-      options.codexConfig,
-      "user_prompt_submit",
-    );
-    console.log(`Codex trust (UserPromptSubmit hook): ${describeCodexHookTrust(trust)}.`);
+  const registered = [
+    ["", findBasouSessionStartHook(hooksFile), "session_start"],
+    [" (Stop hook)", codexStopHookOf(hooksFile), "stop"],
+    [" (UserPromptSubmit hook)", findBasouCodexPromptHook(hooksFile), "user_prompt_submit"],
+    [" (PostToolUse hook)", findBasouCodexToolHook(hooksFile), "post_tool_use"],
+  ] as const;
+  for (const [name, hook, eventKey] of registered) {
+    if (hook === null) continue;
+    const trust = await codexHookTrustFor(hooksPath, hook, options.codexConfig, eventKey);
+    console.log(`Codex trust${name}: ${describeCodexHookTrust(trust)}.`);
     if (trust.status === "untrusted" || trust.status === "modified") reviewPending = true;
   }
   if (reviewPending) console.log(CODEX_TRUST_NOTE);
@@ -2969,18 +3270,20 @@ export async function doRunCodexHookUninstall(options: HookInstallOptions): Prom
   const sessionStart = removeSessionStartHook(parsed);
   const stop = removeCodexStopHook(sessionStart.hooksFile);
   const prompt = removeCodexPromptHook(stop.hooksFile);
-  if (sessionStart.action === "absent" && stop.action === "absent" && prompt.action === "absent") {
-    console.log(
-      "No basou Codex SessionStart hook, Stop hook or UserPromptSubmit hook found; nothing removed.",
-    );
-    return;
-  }
-  const newBody = `${JSON.stringify(prompt.hooksFile, null, 2)}\n`;
+  const tool = removeCodexToolHook(prompt.hooksFile);
   const removedNames = [
     ...(sessionStart.action === "removed" ? ["SessionStart hook"] : []),
     ...(stop.action === "removed" ? ["Stop hook"] : []),
     ...(prompt.action === "removed" ? ["UserPromptSubmit hook"] : []),
+    ...(tool.action === "removed" ? ["PostToolUse hook"] : []),
   ];
+  if (removedNames.length === 0) {
+    console.log(
+      "No basou Codex SessionStart hook, Stop hook, UserPromptSubmit hook or PostToolUse hook found; nothing removed.",
+    );
+    return;
+  }
+  const newBody = `${JSON.stringify(tool.hooksFile, null, 2)}\n`;
 
   if (options.dryRun === true) {
     for (const name of removedNames) {
@@ -3031,10 +3334,16 @@ export async function doRunCodexHookStatus(options: HookInstallOptions): Promise
   }
   const stop = codexStopHookOf(parsed);
   const prompt = findBasouCodexPromptHook(parsed);
-  if (stop === null && prompt === null) {
+  const tool = findBasouCodexToolHook(parsed);
+  const offerToolHook = (install: string): void =>
+    console.log(
+      `basou Codex PostToolUse hook: not registered (optional). '${install.replace("--stop", "--stop --while-working")}' registers it, to remind the agent while it works, in a session that another one drives too, and to record what Codex's sandbox kept a command from recording.`,
+    );
+  if (stop === null && prompt === null && tool === null) {
     console.log(
       "basou Codex Stop hook and UserPromptSubmit hook: not registered (optional). 'basou hook install codex --stop' registers them, to remind a Codex session to record its decisions and next step.",
     );
+    offerToolHook("basou hook install codex --stop");
   } else {
     const install = codexStopInstallCommand(parsed);
     const describe = (name: string, command: string | undefined, does: string): string =>
@@ -3060,6 +3369,27 @@ export async function doRunCodexHookStatus(options: HookInstallOptions): Promise
         "hands the agent the reminder with your next message",
       ),
     );
+    if (tool === null) {
+      offerToolHook(install);
+    } else {
+      console.log(
+        describe(
+          "PostToolUse hook",
+          tool.command,
+          "reminds the agent while it works, and records what Codex's sandbox kept a command from recording",
+        ),
+      );
+      if (upsertCodexToolHook(parsed, tool.command).action !== "unchanged") {
+        console.log(
+          `Its entry is not as basou writes it, so Codex may run it after other tools, or more than once. '${install}' puts it right.`,
+        );
+      }
+    }
+  }
+  if (hasClaudeToolHook(parsed)) {
+    console.log(
+      `${hooksPath} also holds basou's PostToolUse hook for Claude Code. It does nothing in a Codex session, and basou leaves it as it is.`,
+    );
   }
   await reportCodexHookState(hooksPath, parsed, options);
 }
@@ -3069,7 +3399,7 @@ export async function doRunCodexHookStatus(options: HookInstallOptions): Promise
  * compared against the hash Codex would compute for what is in hooks.json.
  * `eventKey` is the event's key in Codex's trust record: `session_start` for
  * the SessionStart hook, `stop` for the Stop hook, `user_prompt_submit` for the
- * UserPromptSubmit hook.
+ * UserPromptSubmit hook, `post_tool_use` for the PostToolUse hook.
  * Never throws: an unreadable config or a handler shape the hash cannot cover
  * reports `unknown` with the reason.
  */
@@ -3082,7 +3412,7 @@ export async function codexHookTrustFor(
     handler: Record<string, unknown>;
   },
   configPath: string | undefined,
-  eventKey: "session_start" | "stop" | "user_prompt_submit" = "session_start",
+  eventKey: "session_start" | "stop" | "user_prompt_submit" | "post_tool_use" = "session_start",
 ): Promise<ReturnType<typeof judgeCodexHookTrust>> {
   const fields = commandHandlerFields(location.handler);
   if (fields === null)

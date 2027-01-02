@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stringify as stringifyYaml } from "yaml";
-import type { PrefixedId } from "../ids/ulid.js";
+import { type PrefixedId, prefixedUlid } from "../ids/ulid.js";
 import type { Manifest } from "../schemas/manifest.schema.js";
 import { type BasouPaths, ensureBasouDirectory } from "./basou-dir.js";
 import {
@@ -891,6 +891,37 @@ describe("updateTaskStatusWithEvent (transition rules)", () => {
     const doc = await readTaskFile(paths, TASK_ID_A);
     expect(doc.task.task.linked_sessions).toEqual([SES_ID_RUNNING]);
     expect(doc.task.task.status).toBe("done");
+  });
+});
+
+describe("tasks written into a session whose id is given", () => {
+  it("creates and changes a task in it, and refuses an id the store holds", async () => {
+    const paths = await setupPaths();
+    const common = { mode: "ad-hoc" as const, paths, manifest: makeManifest(), occurredAt: OCC_AT };
+    const create = (taskId: typeof TASK_ID_A) =>
+      createTaskWithEvent({
+        ...common,
+        taskId,
+        title: "given",
+        initialStatus: "planned",
+        description: "",
+        workingDirectory: getWorkDir(),
+        sessionId: SES_ID_OTHER,
+      });
+    expect((await create(TASK_ID_A)).sessionId).toBe(SES_ID_OTHER);
+    await expect(create(TASK_ID_B)).rejects.toThrow("Session already exists");
+    await expect(readTaskFile(paths, TASK_ID_B)).rejects.toThrow();
+    const change = (sessionId: typeof SES_ID_OTHER) =>
+      updateTaskStatusWithEvent({
+        ...common,
+        taskId: TASK_ID_A,
+        newStatus: "in_progress",
+        workingDirectory: getWorkDir(),
+        sessionId,
+      });
+    await expect(change(SES_ID_OTHER)).rejects.toThrow("Session already exists");
+    const fresh = prefixedUlid("ses");
+    expect((await change(fresh)).sessionId).toBe(fresh);
   });
 });
 
@@ -2744,7 +2775,50 @@ describe("per-task lock", () => {
     expect(entries).not.toContain(lockFilename(TASK_ID_A));
   });
 
-  it("releases the lock after updateTaskStatusWithEvent throws on a rejected transition", async () => {
+  it("judges a transition again under the lock, and releases it after refusing", async () => {
+    const paths = await setupPaths();
+    await createTaskWithEvent({
+      mode: "ad-hoc",
+      paths,
+      manifest: makeManifest(),
+      occurredAt: OCC_AT,
+      taskId: TASK_ID_A,
+      title: "changed just before the lock",
+      initialStatus: "planned",
+      description: "",
+      workingDirectory: getWorkDir(),
+    });
+    const change = {
+      mode: "ad-hoc" as const,
+      paths,
+      manifest: makeManifest(),
+      occurredAt: "2026-05-12T12:00:00+09:00",
+      taskId: TASK_ID_A,
+      workingDirectory: getWorkDir(),
+    };
+    // Another command finishes the task between the first judgement and the lock.
+    vi.resetModules();
+    vi.doMock("./lockfile.js", async (original) => {
+      const real = await original<typeof import("./lockfile.js")>();
+      return {
+        ...real,
+        acquireLock: async (...args: Parameters<typeof real.acquireLock>) => {
+          vi.doUnmock("./lockfile.js");
+          await updateTaskStatusWithEvent({ ...change, newStatus: "done" });
+          return real.acquireLock(...args);
+        },
+      };
+    });
+    const late = await import("./tasks.js");
+    await expect(
+      late.updateTaskStatusWithEvent({ ...change, newStatus: "in_progress" }),
+    ).rejects.toThrow("Invalid task status transition: done -> in_progress");
+    vi.resetModules();
+    expect(await readdir(paths.locks)).not.toContain(lockFilename(TASK_ID_A));
+    expect((await readTaskFile(paths, TASK_ID_A)).task.task.status).toBe("done");
+  });
+
+  it("takes no lock for a transition that is refused before it", async () => {
     const paths = await setupPaths();
     await createTaskWithEvent({
       mode: "ad-hoc",

@@ -727,6 +727,8 @@ export type CreateAdHocTaskInput = {
    * for non-terminal statuses.
    */
   completedAt?: string;
+  /** See `CreateAdHocSessionInput.sessionId`. */
+  sessionId?: PrefixedId<"ses">;
 };
 
 export type AttachTaskInput = {
@@ -972,6 +974,7 @@ async function createTaskAdHoc(input: CreateAdHocTaskInput): Promise<CreateTaskR
   const adHoc = await createAdHocSessionWithEvent({
     paths: input.paths,
     manifest: input.manifest,
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     label: buildAdHocTaskLabel(input.title, "new"),
     occurredAt: input.occurredAt,
     sessionSource: "human",
@@ -1268,6 +1271,8 @@ export type UpdateAdHocTaskStatusInput = {
   taskId: PrefixedId<"task">;
   newStatus: TaskStatus;
   workingDirectory: string;
+  /** See `CreateAdHocSessionInput.sessionId`. */
+  sessionId?: PrefixedId<"ses">;
 };
 
 export type AttachUpdateTaskStatusInput = {
@@ -1307,6 +1312,10 @@ export async function updateTaskStatusWithEvent(
 ): Promise<UpdateTaskStatusResult> {
   TaskIdSchema.parse(input.taskId);
   await assertTaskStoreSafe(input.paths);
+  // Judged before the lock too: where the store cannot be written, a change that
+  // is not allowed is refused as that, and not as a lock that cannot be taken.
+  const before = await readTaskFile(input.paths, input.taskId);
+  assertTransitionAllowed(before.task.task.status, input.newStatus);
 
   // Per-task lock guards the read-modify-write of task.md against concurrent
   // writers on the same task id (= another `task status` / `task edit` /
@@ -1339,6 +1348,7 @@ async function updateTaskStatusAdHoc(
   const adHoc = await createAdHocSessionWithEvent({
     paths: input.paths,
     manifest: input.manifest,
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     label: buildAdHocTaskLabel(title, "status"),
     occurredAt: input.occurredAt,
     sessionSource: "human",

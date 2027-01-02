@@ -37,6 +37,7 @@ import {
   shortSessionId,
 } from "../lib/error-render.js";
 import { readInputFileText, refuseDashInputFile } from "../lib/input-file.js";
+import { handOverOr, type RecordRequest } from "../lib/record-handoff.js";
 import { resolveBasouRootForCommand } from "../lib/repo-root.js";
 import { registerDecisionGapsCommand } from "./decision-gaps.js";
 
@@ -436,6 +437,8 @@ export type DecisionCaptureContext = {
    * not depend on a real stdin stream. Ignored when `--file` is given.
    */
   readInput?: () => Promise<string>;
+  /** Overrides the Codex hooks files a refused record is handed over by (tests). */
+  codexHooksFiles?: ReadonlyArray<string>;
 };
 
 /** One decision in the capture input: a title plus the optional rich fields. */
@@ -510,38 +513,70 @@ export async function doRunDecisionCapture(
 
   const now = ctx.nowProvider !== undefined ? ctx.nowProvider() : new Date();
   const occurredAt = now.toISOString();
+  const request: RecordRequest = {
+    command: "decision capture",
+    // Sanitize the --file path before it lands in session.yaml invocation.args:
+    // an absolute path would otherwise leak the operator's machine layout into
+    // persisted `.basou/` state, the same reason `working_directory` is
+    // sanitized. Resolve against cwd first so a relative --file is rewritten the
+    // same way readFile resolved it.
+    ...(options.file !== undefined
+      ? {
+          file: sanitizePath(resolve(cwd, options.file), {
+            workingDirectory: repositoryRoot,
+            homedir: homedir(),
+          }),
+        }
+      : {}),
+    input: decisions,
+  };
+  let recorded: RecordedDecisions;
+  try {
+    recorded = await recordDecisions({ repositoryRoot, request, occurredAt });
+  } catch (error: unknown) {
+    throw await handOverOr(error, request, repositoryRoot, {
+      cwd,
+      hooksFiles: ctx.codexHooksFiles,
+    });
+  }
+
+  printCaptureResult(options, recorded);
+}
+
+export type RecordedDecisions = { sessionId: PrefixedId<"ses">; items: CaptureResultItem[] };
+
+/**
+ * Write a batch of decisions as one ad-hoc session: what `basou decision
+ * capture` does once it has read them, and what the hook does with a batch it
+ * was handed (`lib/record-handoff.ts`), which is why they are checked here too.
+ */
+export async function recordDecisions(input: {
+  repositoryRoot: string;
+  request: RecordRequest;
+  occurredAt: string;
+  sessionId?: PrefixedId<"ses">;
+}): Promise<RecordedDecisions> {
+  const { repositoryRoot, request, occurredAt } = input;
+  const { decisions } = parseCaptureInput(JSON.stringify(request.input) ?? "");
   // Mint the decision ids up front, in input order. prefixedUlid is monotonic,
   // so even though every event shares `occurredAt` the ids increase with input
   // order; decisions.md and orient (which sort by occurred_at then decision id)
   // therefore preserve the agent's ordering and treat the last item as latest.
   const decisionIds = decisions.map(() => prefixedUlid("decision"));
 
+  const paths = basouPaths(repositoryRoot);
   const manifest = await readManifest(paths);
-  // Sanitize the --file path before it lands in session.yaml invocation.args:
-  // an absolute path would otherwise leak the operator's machine layout into
-  // persisted `.basou/` state, the same reason `working_directory` is
-  // sanitized. Resolve against cwd first so a relative --file is rewritten the
-  // same way readFile resolved it.
-  const invocationArgs =
-    options.file !== undefined
-      ? [
-          "--file",
-          sanitizePath(resolve(cwd, options.file), {
-            workingDirectory: repositoryRoot,
-            homedir: homedir(),
-          }),
-        ]
-      : [];
   const adHoc = await createAdHocSessionWithEvent({
     paths,
     manifest,
+    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     label: buildCaptureLabel(decisions.length),
     occurredAt,
     sessionSource: "human",
     workingDirectory: repositoryRoot,
     invocation: {
       command: "basou decision capture",
-      args: invocationArgs,
+      args: request.file !== undefined ? ["--file", request.file] : [],
     },
     targetEventBuilders: decisions.map(
       (decision, index) =>
@@ -557,14 +592,14 @@ export async function doRunDecisionCapture(
     ),
   });
 
-  printCaptureResult(options, {
+  return {
     sessionId: adHoc.sessionId,
     items: decisions.map((decision, index) => ({
       decisionId: decisionIds[index] as string,
       eventId: adHoc.targetEventIds[index] as string,
       input: decision,
     })),
-  });
+  };
 }
 
 export type DecisionVoidOptions = {
