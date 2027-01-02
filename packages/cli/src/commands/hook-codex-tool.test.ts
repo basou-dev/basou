@@ -701,10 +701,14 @@ asUser("a record Codex's sandbox refused", () => {
   it("is taken only from a line that runs nothing else that could have printed it", async () => {
     await turn();
     const done = { id: "exec-1", output: await refused(note("made"), "exec-1") };
-    const beside = await call("Bash", "npm test; basou note", done);
-    expect(beside.text).toContain("Not recorded: the note: the command line runs other programs");
-    expect(beside.text).toContain("Run only 'basou note' once more, on a line of its own");
-    expect(beside.notice).toBeDefined();
+    for (const other of ["npm test", "basou exec -- npm test", "./tools/cat a"]) {
+      const beside = await call("Bash", `${other}; basou note`, done);
+      expect(beside.text, other).toContain(
+        "Not recorded: the note: the command line runs something",
+      );
+      expect(beside.text, other).toContain("Run only 'basou note' once more, on a line of its own");
+      expect(beside.notice, other).toBeDefined();
+    }
     expect(await sessions()).toEqual([]);
     expect((await call("Bash", "cat a | basou note 2>&1", done)).text).toContain("Recorded note");
   });

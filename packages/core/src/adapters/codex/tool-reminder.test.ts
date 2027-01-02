@@ -669,15 +669,20 @@ describe("the calls a reminder looks at", () => {
   });
 
   it("knows a line on which nothing but basou can have printed a record", () => {
+    const NAMES = ["note", "decision capture"];
     for (const line of [
       "basou note x",
+      "/bin/cat a | /opt/x/bin/basou note",
+      "/usr/bin/printf a | basou note 'PATH=x is set'",
+      "export LANG=C; LC_ALL=C basou note x",
+      "basou decision --help 2>&1 | head; basou note x",
       "cd a && cat b.json | basou decision capture 2>&1 | tail -3",
       "if true; then LANG=C command basou note; fi",
       "node '/x/@basou/cli/dist/index.js' note <<'EOF'\nrun `npm test` and $(npm test)\nEOF\necho $?",
       "basou note 'see `npm test`' &> log; printf done >&2",
       'basou note "a \\`quoted\\` word"',
     ]) {
-      expect(runsBasouAlone(line), line).toBe(true);
+      expect(runsBasouAlone(line, NAMES), line).toBe(true);
     }
     for (const line of [
       "npm test; basou note x",
@@ -690,8 +695,23 @@ describe("the calls a reminder looks at", () => {
       "basou note <<EOF\n$(npm test)\nEOF",
       "basou note <<EOF\n`npm test`\nEOF",
       "git push && basou note x",
+      // basou itself runs another program, or is not one of those asked about.
+      "basou exec -- npm test; basou note x",
+      "basou run claude-code; basou note x",
+      "basou exec npm --help; basou note x",
+      "basou -v run claude-code -h; basou note x",
+      "basou orient; basou note x",
+      "node /x/@basou/cli/dist/index.js exec -- npm test; basou note x",
+      "basou; basou note x",
+      // A file of the repository that has a plain program's name.
+      "./tools/cat a | basou note",
+      "/w/bin/cat a | basou note",
+      "PATH=./bin:$PATH cat a | basou note",
+      "PATH=./bin; cat a | basou note",
+      "export LANG=C PATH=./bin; cat a | basou note",
+      "NODE_OPTIONS='--require ./x.js' basou note x",
     ]) {
-      expect(runsBasouAlone(line), line).toBe(false);
+      expect(runsBasouAlone(line, NAMES), line).toBe(false);
     }
   });
 

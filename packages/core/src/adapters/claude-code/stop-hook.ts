@@ -157,52 +157,80 @@ function pushesBranch(words: ReadonlyArray<string>): boolean {
 const WRAPPER =
   /^(?:[A-Za-z_]\w*=.*|command|env|exec|nohup|sudo|time|if|then|elif|else|while|until|do|!|\{)$/s;
 
-/**
- * The commands of a line ({@link shellCommandsOf}) from the program on, without
- * what only wraps one (`A=1`, `command`, `then`) and without the program's path.
- */
-function programsOf(line: string): string[][] {
-  return shellCommandsOf(line).flatMap((words) => {
+/** A command of a line: what only wraps it (`A=1`, `command`, `then`), its program as written, and the rest. */
+type ShellCommand = { wrap: string[]; program: string | undefined; args: string[] };
+
+function commandsOf(line: string): ShellCommand[] {
+  return shellCommandsOf(line).map((words) => {
     const at = words.findIndex((word) => !WRAPPER.test(word));
-    if (at < 0) return [];
-    const [program = "", ...rest] = words.slice(at);
-    return [[program.slice(program.lastIndexOf("/") + 1), ...rest]];
+    const [program, ...args] = at < 0 ? [] : words.slice(at);
+    return { wrap: at < 0 ? words : words.slice(0, at), program, args };
   });
+}
+
+function withoutFolder(program: string): string {
+  return program.slice(program.lastIndexOf("/") + 1);
 }
 
 /** Whether a command line runs `git` or `gh`, whatever for. */
 export function runsGit(command: string): boolean {
   if (!/git|gh/.test(command)) return false;
-  return programsOf(command).some(([program]) => program === "git" || program === "gh");
+  return commandsOf(command).some(({ program = "" }) =>
+    /^(?:git|gh)$/.test(withoutFolder(program)),
+  );
 }
 
 /** Whether a command line runs the basou command `name` (`decision capture`), by either form. */
 export function runsBasou(command: string, name: string): boolean {
-  return programsOf(command).some(([program, ...rest]) => {
-    const words =
-      program === "node" && /cli\/dist\/index\.js$/.test(rest[0] ?? "") ? rest.slice(1) : rest;
-    if (program !== "basou" && words === rest) return false;
-    return name.split(" ").every((word, at) => words[at] === word);
-  });
+  return commandsOf(command).some((each) => isNamed(basouWordsOf(each), name));
+}
+
+/** The words a command gives basou, run by either form, or `undefined` when it runs something else. */
+function basouWordsOf({ program = "", args }: ShellCommand): string[] | undefined {
+  const own = withoutFolder(program);
+  if (own === "basou") return args;
+  return own === "node" && /cli\/dist\/index\.js$/.test(args[0] ?? "") ? args.slice(1) : undefined;
+}
+
+function isNamed(words: ReadonlyArray<string> | undefined, name: string): boolean {
+  return words !== undefined && name.split(" ").every((word, at) => words[at] === word);
+}
+
+/** Whether basou only prints its own help, which `basou exec` can leave to the program it runs. */
+function asksForHelp(words: ReadonlyArray<string>): boolean {
+  if (words.includes("exec") || words.includes("run")) return false;
+  return words.includes("--help") || words.includes("-h");
 }
 
 /** What a line may run beside basou to give it its text or to move about: none runs another program. */
 const PLAIN_PROGRAMS = new Set(
-  "basou cat printf echo cd pwd true false test [ : set export exit sleep head tail grep tee jq ls mkdir rm for done fi case esac }".split(
+  "cat printf echo cd pwd true false test [ : set export exit sleep head tail grep tee jq ls mkdir rm for done fi case esac }".split(
     " ",
   ),
 );
 
+/** A variable that says which program a name stands for, or what a program loads with it. */
+const STEERING = /^(?:PATH|path|ENV|BASH_ENV|ZDOTDIR|(?:NODE|LD|DYLD)_\w+)=/;
+
 /**
- * Whether nothing but basou, and what {@link PLAIN_PROGRAMS} names, can have
- * printed what a command line printed. A test run beside it could print
- * anything, a line that reads as basou's own included.
+ * Whether nothing but the basou commands `names`, and what
+ * {@link PLAIN_PROGRAMS} names, can have printed what a command line printed. A
+ * test run beside them could print anything, a line that reads as basou's own
+ * included, and so could one that another basou command runs (`basou exec`), so
+ * of the others only a look at the help counts. A plain program counts by its bare name or from the system's folders: a file of
+ * that name in a repository is another program.
  */
-export function runsBasouAlone(command: string): boolean {
-  return programsOf(command).every(
-    ([program = "", entry = ""]) =>
-      PLAIN_PROGRAMS.has(program) || (program === "node" && /cli\/dist\/index\.js$/.test(entry)),
-  );
+export function runsBasouAlone(command: string, names: ReadonlyArray<string>): boolean {
+  return commandsOf(command).every((each) => {
+    const { wrap, program, args } = each;
+    const set = program === "export" ? [...wrap, ...args] : wrap;
+    if (set.some((word) => STEERING.test(word))) return false;
+    if (program === undefined) return true;
+    const words = basouWordsOf(each);
+    if (words !== undefined)
+      return asksForHelp(words) || names.some((name) => isNamed(words, name));
+    return PLAIN_PROGRAMS.has(program.replace(/^\/(?:usr\/)?bin\//, ""));
+  });
 }
 
 /** Stands among the commands of a line for one it runs in backquotes, which is not read. */

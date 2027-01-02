@@ -625,9 +625,13 @@ of its own, and tells the agent that it did. It writes:
   output of the very call that printed the line: the same line in a file or in
   another call's output records nothing;
 - only when the command line that ended runs that command, and beside it nothing
-  but basou and the shell's own means of giving it text (`cat`, `printf`, `cd`, a
-  pipe). Another program on the line, such as a test run, could have printed a line
-  of its own, so the hook records none and asks for basou to be run alone;
+  but the five, a look at basou's own `--help`, and the shell's own means of
+  giving them text (`cat`, `printf`, `cd`, a pipe), called by name or from
+  `/bin` or `/usr/bin`. Another program on the line, such as a test run, one that
+  `basou exec` runs, or a file of the repository named `cat`, could have printed
+  a line of its own, so the hook records none and asks for the command to be run
+  alone. So it does where the line sets `PATH` or another variable that decides
+  what runs;
 - once, however often the hook is run on it;
 - only to the workspace of the folder the session is in at that turn, only if the
   command was run for that same workspace, and only if that workspace says the

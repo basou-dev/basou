@@ -86,7 +86,7 @@ export async function takeHandoffs(input: {
     taken.texts.push(renderNotRecorded(RECORDS[command].kind, why, then));
     taken.lost = true;
   };
-  const alone = runsBasouAlone(input.command);
+  const alone = runsBasouAlone(input.command, RECORD_COMMANDS);
   const place = handoffs.length > 0 ? await input.place() : null;
   const patience = { left: TASK_LOCK_TRIES };
   for (const handoff of handoffs) {
@@ -102,7 +102,7 @@ export async function takeHandoffs(input: {
     if (!alone) {
       lose(
         handoff.command,
-        `${name}: the command line runs other programs besides basou, and what one of those prints is not for basou's hook to record`,
+        `${name}: the command line runs something besides basou's recording commands, and what that prints is not for basou's hook to record`,
         `Run only 'basou ${handoff.command}' once more, on a line of its own, and nothing that is already recorded. If that is not recorded either, leave it. ${SAY_SO}`,
       );
       continue;
